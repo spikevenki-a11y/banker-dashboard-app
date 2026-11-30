@@ -49,6 +49,8 @@ export type LtLoanFormData = {
   regionName?: string // ______ மண்டல அலுவலகம்
 
   applicationNo?: string
+  /** Applicant photo (data: URL); the box shows "மனுதாரர் புகைப்படம்" when absent */
+  photo?: string
   applicationDate?: string
   loanPurpose?: string
 
@@ -265,6 +267,7 @@ export function buildLtLoanApplicationHtml(d: LtLoanFormData = {}): string {
   .main td.b { font-weight: 700; }
   .main tr.tall td { height: 16mm; }
   .photo { width: 38mm; text-align: center; vertical-align: middle !important; font-weight: 600; }
+  .photo-img { display: block; margin: 0 auto; max-width: 34mm; max-height: 42mm; object-fit: contain; }
   .opt { margin: 0.6mm 0; }
 
   .inner th, .inner td { text-align: center; vertical-align: middle; }
@@ -309,7 +312,7 @@ export function buildLtLoanApplicationHtml(d: LtLoanFormData = {}): string {
   <table class="main">
     <tr><td colspan="5">விண்ணப்பதாரர் விவரம்</td></tr>
     <tr><td class="no">1</td><td class="lbl">உறுப்பினர் எண்</td><td class="colon">:</td><td class="v">${cell(d.membershipNo)}</td>
-        <td class="photo" rowspan="5">மனுதாரர்<br>புகைப்படம்</td></tr>
+        <td class="photo" rowspan="5">${d.photo ? `<img class="photo-img" src="${esc(d.photo)}" alt="மனுதாரர் புகைப்படம்">` : "மனுதாரர்<br>புகைப்படம்"}</td></tr>
     <tr><td class="no">2</td><td class="lbl">பெயர்</td><td class="colon">:</td><td class="v">${cell(d.name)}</td></tr>
     <tr><td class="no">3</td><td class="lbl">தகப்பனார் / கணவர் பெயர்</td><td class="colon">:</td><td class="v">${cell(d.fatherOrHusbandName)}</td></tr>
     <tr><td class="no">4</td><td class="lbl">பிறந்த தேதி / வயது</td><td class="colon">:</td><td class="v">${cell(dobAge)}</td></tr>
