@@ -2,6 +2,9 @@
 
 import { formatDate as formatDisplayDate } from "@/lib/date-format"
 import { useState, useEffect, useCallback } from "react"
+import { popup } from "@/lib/popup"
+import { AccountSearchDialog, type AccountSearchCriteria } from "@/components/account-search-dialog"
+import { AccountSummaryCard } from "@/components/account-summary-card"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -66,6 +69,8 @@ type BorrowingAccount = {
   date_of_sanction: string
   purpose: string
   rate_of_interest: number
+  /** Penal interest rate (% p.a.); null/undefined until scripts/091 is run */
+  penal_interest_rate?: number | string | null
   interest_payable: number
   moratorium_interest: boolean
   number_of_installments: number
@@ -152,6 +157,7 @@ export default function BorrowingsPage() {
   const [dateOfSanction, setDateOfSanction] = useState("")
   const [purpose, setPurpose] = useState("")
   const [rateOfInterest, setRateOfInterest] = useState("")
+  const [penalInterestRate, setPenalInterestRate] = useState("")
   const [numberOfInstallments, setNumberOfInstallments] = useState("")
   const [installmentMonths, setInstallmentMonths] = useState("")
   const [moratoriumMonths, setMoratoriumMonths] = useState("0")
@@ -222,14 +228,6 @@ export default function BorrowingsPage() {
   // Account search popup (shared by Record Drawal and Record Repayment)
   const [isAccountSearchOpen, setIsAccountSearchOpen] = useState(false)
   const [accountSearchTarget, setAccountSearchTarget] = useState<"drawal" | "repayment">("repayment")
-  const [searchLedger, setSearchLedger] = useState("")
-  const [searchName, setSearchName] = useState("")
-  const [searchAccountNo, setSearchAccountNo] = useState("")
-  const [searchOpenDate, setSearchOpenDate] = useState("")
-  const [searchResults, setSearchResults] = useState<BorrowingAccount[]>([])
-  const [isSearchingAccounts, setIsSearchingAccounts] = useState(false)
-  const [hasSearchedAccounts, setHasSearchedAccounts] = useState(false)
-  const [searchValidationError, setSearchValidationError] = useState("")
 
   // Transaction history
   const [transactions, setTransactions] = useState<BorrowingTransaction[]>([])
@@ -433,76 +431,49 @@ export default function BorrowingsPage() {
     return `${dt.getFullYear()}-${m}-${day}`
   }
 
+  // Rate stored as DECIMAL (may arrive as a string); "---" when not set
+  const formatRate = (v: number | string | null | undefined) =>
+    v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? "---" : `${Number(v)}%`
+
   const getLedgerName = (code: string | number | null | undefined) =>
     code != null ? ledgerAccounts.find((l) => String(l.accountcode) === String(code))?.accountname ?? "" : ""
 
   const openAccountSearch = (target: "drawal" | "repayment") => {
     setAccountSearchTarget(target)
-    setSearchAccountNo((target === "drawal" ? drawalAccount : repaymentAccount).trim())
-    setSearchValidationError("")
     setIsAccountSearchOpen(true)
   }
 
-  const resetAccountSearch = () => {
-    setSearchLedger("")
-    setSearchName("")
-    setSearchAccountNo("")
-    setSearchOpenDate("")
-    setSearchResults([])
-    setHasSearchedAccounts(false)
-    setSearchValidationError("")
-  }
+  // Search active borrowing accounts using any combination of filters (shared search popup)
+  const searchBorrowingAccounts = async ({ ledger, name, accountNo, openDate }: AccountSearchCriteria) => {
+    const params = new URLSearchParams({ status: "ACTIVE" })
+    if (accountNo) params.append("accountNumber", accountNo)
+    const res = await fetch(`/api/borrowings?${params}`)
+    const data = await res.json()
+    if (data.error) throw new Error(data.error)
 
-  // Search active borrowing accounts using any combination of filters
-  const searchBorrowingAccounts = async () => {
-    const name = searchName.trim().toLowerCase()
-    const accNo = searchAccountNo.trim()
-    if (!searchLedger && !name && !accNo && !searchOpenDate) {
-      setSearchValidationError("Enter at least one search criterion.")
-      return
-    }
-
-    setSearchValidationError("")
-    setIsSearchingAccounts(true)
-    try {
-      const params = new URLSearchParams({ status: "ACTIVE" })
-      if (accNo) params.append("accountNumber", accNo)
-      const res = await fetch(`/api/borrowings?${params}`)
-      const data = await res.json()
-      if (data.error) throw new Error(data.error)
-
-      const results = (data.accounts || []).filter((a: BorrowingAccount) => {
-        if (searchLedger && String(a.borrowing_head ?? "") !== searchLedger) return false
-        if (searchOpenDate && toYmd(a.date_of_sanction) !== searchOpenDate) return false
-        if (name) {
-          const haystack = [
-            getLedgerName(a.borrowing_head),
-            a.borrowing_agency,
-            a.description,
-            a.purpose,
-            a.reference_number,
-          ]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase()
-          if (!haystack.includes(name)) return false
-        }
-        return true
-      })
-      setSearchResults(results)
-    } catch (error: any) {
-      setSearchResults([])
-      setSearchValidationError(error.message || "Failed to search borrowing accounts.")
-    } finally {
-      setHasSearchedAccounts(true)
-      setIsSearchingAccounts(false)
-    }
+    return (data.accounts || []).filter((a: BorrowingAccount) => {
+      if (ledger && String(a.borrowing_head ?? "") !== ledger) return false
+      if (openDate && toYmd(a.date_of_sanction) !== openDate) return false
+      if (name) {
+        const haystack = [
+          getLedgerName(a.borrowing_head),
+          a.borrowing_agency,
+          a.description,
+          a.purpose,
+          a.reference_number,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+        if (!haystack.includes(name)) return false
+      }
+      return true
+    }) as BorrowingAccount[]
   }
 
   const selectSearchedAccount = (account: BorrowingAccount) => {
     if (accountSearchTarget === "drawal") applyDrawalAccount(account)
     else applyRepaymentAccount(account)
-    setIsAccountSearchOpen(false)
   }
 
   // Calculate principal automatically
@@ -524,6 +495,11 @@ export default function BorrowingsPage() {
       setFormError("Please fill all required fields")
       return
     }
+    const penalRate = penalInterestRate.trim() === "" ? 0 : Number(penalInterestRate)
+    if (!Number.isFinite(penalRate) || penalRate < 0 || penalRate > 100) {
+      setFormError("Penal interest must be a rate between 0 and 100%")
+      return
+    }
 
     setIsSubmitting(true)
     setFormError("")
@@ -541,6 +517,7 @@ export default function BorrowingsPage() {
           date_of_sanction: dateOfSanction,
           purpose,
           rate_of_interest: parseFloat(rateOfInterest) || 0,
+          penal_interest_rate: penalRate,
           number_of_installments: parseInt(numberOfInstallments) || null,
           installment_months: parseInt(installmentMonths) || null,
           moratorium_months: parseInt(moratoriumMonths) || 0,
@@ -565,6 +542,7 @@ export default function BorrowingsPage() {
         amountSanctioned: parseFloat(amountSanctioned),
       })
       setSuccessOpen(true)
+      if (data.warning) popup.warning(data.warning)
       resetAccountForm()
       fetchAccounts()
     } catch (error: any) {
@@ -701,6 +679,7 @@ export default function BorrowingsPage() {
     setAmountSanctioned("")
     setPurpose("")
     setRateOfInterest("")
+    setPenalInterestRate("")
     setNumberOfInstallments("")
     setInstallmentMonths("")
     setMoratoriumMonths("0")
@@ -1052,6 +1031,23 @@ export default function BorrowingsPage() {
                           </div>
 
                           <div className="space-y-2">
+                            <Label>Penal Interest (%)</Label>
+                            <div className="relative">
+                              <Percent className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                              <Input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                max="100"
+                                className="pl-10"
+                                placeholder="0.00"
+                                value={penalInterestRate}
+                                onChange={(e) => setPenalInterestRate(e.target.value)}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="space-y-2">
                             <Label>Reference Number</Label>
                             <Input
                               placeholder="Loan/CC Reference"
@@ -1209,6 +1205,10 @@ export default function BorrowingsPage() {
                             <span className="font-medium">{rateOfInterest ? `${rateOfInterest}%` : "---"}</span>
                           </div>
                           <div className="flex justify-between text-sm">
+                            <span className="text-muted-foreground">Penal Interest</span>
+                            <span className="font-medium">{penalInterestRate ? `${penalInterestRate}%` : "---"}</span>
+                          </div>
+                          <div className="flex justify-between text-sm">
                             <span className="text-muted-foreground">Repayment Type</span>
                             <span className="font-medium">{repaymentType}</span>
                           </div>
@@ -1273,46 +1273,46 @@ export default function BorrowingsPage() {
                             </div>
                           </div>
 
-                          {selectedDrawalAccount && (
-                            <div className="sm:col-span-2 rounded-lg border border-border bg-muted/50 p-4">
-                              <div className="grid grid-cols-2 gap-4 text-sm">
-                                <div>
-                                  <span className="text-muted-foreground">Account Number:</span>
-                                  <p className="font-mono font-medium">{selectedDrawalAccount.account_number}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Ledger:</span>
-                                  <p className="font-medium">{getLedgerName(selectedDrawalAccount.borrowing_head) || "---"}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Type:</span>
-                                  <p className="font-medium">{selectedDrawalAccount.type_of_borrowing === "cash_credit" ? "Cash Credit" : "Term Loan"}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Open Date:</span>
-                                  <p className="font-medium">{formatDate(selectedDrawalAccount.date_of_sanction)}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Sanctioned:</span>
-                                  <p className="font-medium">{formatCurrency(selectedDrawalAccount.amount_sanctioned)}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Current Balance:</span>
-                                  <p className="font-medium text-orange-600">{formatCurrency(selectedDrawalAccount.ledger_balance)}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Available Limit:</span>
-                                  <p className="font-medium text-teal-600">
-                                    {formatCurrency(selectedDrawalAccount.amount_sanctioned - (selectedDrawalAccount.ledger_balance || 0))}
-                                  </p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Interest Rate:</span>
-                                  <p className="font-medium">{selectedDrawalAccount.rate_of_interest}%</p>
-                                </div>
-                              </div>
-                            </div>
-                          )}
+                          {/* {selectedDrawalAccount && (
+                            // <div className="sm:col-span-2 rounded-lg border border-border bg-muted/50 p-4">
+                            //   <div className="grid grid-cols-2 gap-4 text-sm">
+                            //     <div>
+                            //       <span className="text-muted-foreground">Account Number:</span>
+                            //       <p className="font-mono font-medium">{selectedDrawalAccount.account_number}</p>
+                            //     </div>
+                            //     <div>
+                            //       <span className="text-muted-foreground">Ledger:</span>
+                            //       <p className="font-medium">{getLedgerName(selectedDrawalAccount.borrowing_head) || "---"}</p>
+                            //     </div>
+                            //     <div>
+                            //       <span className="text-muted-foreground">Type:</span>
+                            //       <p className="font-medium">{selectedDrawalAccount.type_of_borrowing === "cash_credit" ? "Cash Credit" : "Term Loan"}</p>
+                            //     </div>
+                            //     <div>
+                            //       <span className="text-muted-foreground">Open Date:</span>
+                            //       <p className="font-medium">{formatDate(selectedDrawalAccount.date_of_sanction)}</p>
+                            //     </div>
+                            //     <div>
+                            //       <span className="text-muted-foreground">Sanctioned:</span>
+                            //       <p className="font-medium">{formatCurrency(selectedDrawalAccount.amount_sanctioned)}</p>
+                            //     </div>
+                            //     <div>
+                            //       <span className="text-muted-foreground">Current Balance:</span>
+                            //       <p className="font-medium text-orange-600">{formatCurrency(selectedDrawalAccount.ledger_balance)}</p>
+                            //     </div>
+                            //     <div>
+                            //       <span className="text-muted-foreground">Available Limit:</span>
+                            //       <p className="font-medium text-teal-600">
+                            //         {formatCurrency(selectedDrawalAccount.amount_sanctioned - (selectedDrawalAccount.ledger_balance || 0))}
+                            //       </p>
+                            //     </div>
+                            //     <div>
+                            //       <span className="text-muted-foreground">Interest Rate:</span>
+                            //       <p className="font-medium">{selectedDrawalAccount.rate_of_interest}%</p>
+                            //     </div>
+                            //   </div>
+                            // </div>
+                          )} */}
 
                           <div className="space-y-2">
                             <Label>Drawal Amount *</Label>
@@ -1410,73 +1410,40 @@ export default function BorrowingsPage() {
                   </div>
 
                   <div>
-                    <Card>
-                      <CardHeader>
-                        <CardTitle className="text-lg">Account Summary</CardTitle>
-                      </CardHeader>
-                      <CardContent className="space-y-3">
-                        {selectedDrawalAccount ? (
-                          (() => {
-                            // Display only: shows the effect of the entered amount; the server still validates and posts the drawal
-                            const sanctioned = Number(selectedDrawalAccount.amount_sanctioned) || 0
-                            const balance = Number(selectedDrawalAccount.ledger_balance) || 0
-                            const amount = parseFloat(drawalAmount) || 0
-                            const exceedsLimit = amount > sanctioned - balance
-                            return (
-                              <div className="space-y-2">
-                                <div className="flex justify-between gap-4 text-sm">
-                                  <span className="text-muted-foreground">Account Number</span>
-                                  <span className="font-mono font-medium">{selectedDrawalAccount.account_number}</span>
-                                </div>
-                                <div className="flex justify-between gap-4 text-sm">
-                                  <span className="text-muted-foreground">Ledger</span>
-                                  <span className="text-right font-medium">{getLedgerName(selectedDrawalAccount.borrowing_head) || "---"}</span>
-                                </div>
-                                <div className="flex justify-between gap-4 text-sm">
-                                  <span className="text-muted-foreground">Type</span>
-                                  <span className="font-medium">{selectedDrawalAccount.type_of_borrowing === "cash_credit" ? "Cash Credit" : "Term Loan"}</span>
-                                </div>
-                                <hr className="my-2" />
-                                <div className="flex justify-between gap-4 text-sm">
-                                  <span className="text-muted-foreground">Sanctioned</span>
-                                  <span className="font-medium">{formatCurrency(sanctioned)}</span>
-                                </div>
-                                <div className="flex justify-between gap-4 text-sm">
-                                  <span className="text-muted-foreground">Current Balance</span>
-                                  <span className="font-medium text-orange-600">{formatCurrency(balance)}</span>
-                                </div>
-                                <div className="flex justify-between gap-4 text-sm">
-                                  <span className="text-muted-foreground">Available Limit</span>
-                                  <span className="font-medium text-teal-600">{formatCurrency(sanctioned - balance)}</span>
-                                </div>
-                                <div className="flex justify-between gap-4 text-sm">
-                                  <span className="text-muted-foreground">Drawal Amount</span>
-                                  <span className="font-medium">{amount ? formatCurrency(amount) : "---"}</span>
-                                </div>
-                                <hr className="my-2" />
-                                <div className="flex justify-between gap-4 text-sm font-semibold">
-                                  <span>Balance After Drawal</span>
-                                  <span className="text-orange-600">{amount ? formatCurrency(balance + amount) : "---"}</span>
-                                </div>
-                                <div className="flex justify-between gap-4 text-sm font-semibold">
-                                  <span>Available After Drawal</span>
-                                  <span className={exceedsLimit ? "text-destructive" : "text-teal-600"}>
-                                    {amount ? formatCurrency(sanctioned - balance - amount) : "---"}
-                                  </span>
-                                </div>
-                                {amount > 0 && exceedsLimit && (
-                                  <p className="text-xs text-destructive">Drawal amount exceeds the available limit.</p>
-                                )}
-                              </div>
-                            )
-                          })()
-                        ) : (
-                          <p className="text-sm text-muted-foreground">
-                            Enter or search for a borrowing account to see its summary.
-                          </p>
-                        )}
-                      </CardContent>
-                    </Card>
+                    {(() => {
+                      // Display only: shows the effect of the entered amount; the server still validates and posts the drawal
+                      const acc = selectedDrawalAccount
+                      const sanctioned = Number(acc?.amount_sanctioned) || 0
+                      const balance = Number(acc?.ledger_balance) || 0
+                      const amount = parseFloat(drawalAmount) || 0
+                      const exceedsLimit = amount > sanctioned - balance
+                      return (
+                        <AccountSummaryCard
+                          emptyMessage="Enter or search for a borrowing account to see its summary."
+                          warning={acc && amount > 0 && exceedsLimit ? "Drawal amount exceeds the available limit." : null}
+                          rows={
+                            acc && [
+                              { label: "Account Number", value: acc.account_number, valueClassName: "font-mono font-medium" },
+                              { label: "Ledger", value: getLedgerName(acc.borrowing_head) || "---" },
+                              { label: "Type", value: acc.type_of_borrowing === "cash_credit" ? "Cash Credit" : "Term Loan" },
+                              "divider",
+                              { label: "Sanctioned", value: formatCurrency(sanctioned) },
+                              { label: "Current Balance", value: formatCurrency(balance), valueClassName: "font-medium text-orange-600" },
+                              { label: "Available Limit", value: formatCurrency(sanctioned - balance), valueClassName: "font-medium text-teal-600" },
+                              { label: "Drawal Amount", value: amount ? formatCurrency(amount) : "---" },
+                              "divider",
+                              { label: "Balance After Drawal", value: amount ? formatCurrency(balance + amount) : "---", valueClassName: "text-orange-600", total: true },
+                              {
+                                label: "Available After Drawal",
+                                value: amount ? formatCurrency(sanctioned - balance - amount) : "---",
+                                valueClassName: exceedsLimit ? "text-destructive" : "text-teal-600",
+                                total: true,
+                              },
+                            ]
+                          }
+                        />
+                      )
+                    })()}
                   </div>
                 </div>
               </TabsContent>
@@ -1530,45 +1497,6 @@ export default function BorrowingsPage() {
                               </Button>
                             </div>
                           </div>
-
-                          {selectedRepaymentAccount && (
-                            <div className="sm:col-span-2 rounded-lg border border-border bg-muted/50 p-4">
-                              <div className="grid grid-cols-2 gap-4 text-sm">
-                                <div>
-                                  <span className="text-muted-foreground">Account Number:</span>
-                                  <p className="font-mono font-medium">{selectedRepaymentAccount.account_number}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Ledger:</span>
-                                  <p className="font-medium">{getLedgerName(selectedRepaymentAccount.borrowing_head) || "---"}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Type:</span>
-                                  <p className="font-medium">{selectedRepaymentAccount.type_of_borrowing === "cash_credit" ? "Cash Credit" : "Term Loan"}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Open Date:</span>
-                                  <p className="font-medium">{formatDate(selectedRepaymentAccount.date_of_sanction)}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Outstanding Balance:</span>
-                                  <p className="font-medium text-orange-600">{formatCurrency(selectedRepaymentAccount.ledger_balance)}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Interest Rate:</span>
-                                  <p className="font-medium">{selectedRepaymentAccount.rate_of_interest}%</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Installment Amount:</span>
-                                  <p className="font-medium">{selectedRepaymentAccount.installment_amount ? formatCurrency(selectedRepaymentAccount.installment_amount) : "---"}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Repayment Type:</span>
-                                  <p className="font-medium">{selectedRepaymentAccount.repayment_type || "---"}</p>
-                                </div>
-                              </div>
-                            </div>
-                          )}
 
                           <div className="space-y-2">
                             <Label>Total Repayment Amount *</Label>
@@ -1721,7 +1649,45 @@ export default function BorrowingsPage() {
                     </Card>
                   </div>
 
-                  <div>
+                  <div className="space-y-6">
+                    {(() => {
+                      // Display only: shows the effect of the entered principal; the server still validates and posts the repayment
+                      const acc = selectedRepaymentAccount
+                      const sanctioned = Number(acc?.amount_sanctioned) || 0
+                      const balance = Number(acc?.ledger_balance) || 0
+                      const principal = repaymentAmount ? parseFloat(principalAmount) || 0 : 0
+                      const exceedsBalance = principal > balance
+                      return (
+                        <AccountSummaryCard
+                          emptyMessage="Enter or search for a borrowing account to see its summary."
+                          warning={acc && principal > 0 && exceedsBalance ? "Principal exceeds the outstanding balance." : null}
+                          rows={
+                            acc && [
+                              { label: "Account Number", value: acc.account_number, valueClassName: "font-mono font-medium" },
+                              { label: "Ledger", value: getLedgerName(acc.borrowing_head) || "---" },
+                              { label: "Type", value: acc.type_of_borrowing === "cash_credit" ? "Cash Credit" : "Term Loan" },
+                              { label: "Open Date", value: formatDate(acc.date_of_sanction) },
+                              { label: "Interest Rate", value: `${acc.rate_of_interest}%` },
+                              { label: "Penal Interest", value: formatRate(acc.penal_interest_rate) },
+                              { label: "Repayment Type", value: acc.repayment_type || "---" },
+                              { label: "Installment Amount", value: acc.installment_amount ? formatCurrency(acc.installment_amount) : "---" },
+                              "divider",
+                              { label: "Sanctioned", value: formatCurrency(sanctioned) },
+                              { label: "Outstanding Balance", value: formatCurrency(balance), valueClassName: "font-medium text-orange-600" },
+                              { label: "Principal Repaid", value: principal ? formatCurrency(principal) : "---" },
+                              "divider",
+                              {
+                                label: "Balance After Repayment",
+                                value: principal ? formatCurrency(balance - principal) : "---",
+                                valueClassName: exceedsBalance ? "text-destructive" : "text-orange-600",
+                                total: true,
+                              },
+                            ]
+                          }
+                        />
+                      )
+                    })()}
+
                     <Card>
                       <CardHeader>
                         <CardTitle className="text-lg">Payment Breakdown</CardTitle>
@@ -1757,149 +1723,37 @@ export default function BorrowingsPage() {
               </TabsContent>
             </Tabs>
 
-            {/* Repayment Account Search Dialog */}
-            <Dialog
+            {/* Account Search popup (shared by Record Drawal and Record Repayment) */}
+            <AccountSearchDialog<BorrowingAccount>
               open={isAccountSearchOpen}
-              onOpenChange={(open) => {
-                setIsAccountSearchOpen(open)
-                if (!open) resetAccountSearch()
-              }}
-            >
-              {/* Fixed size: header and search fields stay put, only the results list scrolls.
-                  (overflow-y-auto only takes effect on very short screens, where the fields
-                  and the minimum results height cannot both fit.) */}
-              <DialogContent className="flex w-[calc(100vw-2rem)] max-w-4xl flex-col sm:max-w-4xl h-[min(85vh,720px)] overflow-y-auto">
-                <DialogHeader className="shrink-0">
-                  <DialogTitle className="flex items-center gap-2">
-                    <Search className="h-5 w-5" />
-                    Search Borrowing Account
-                  </DialogTitle>
-                  <DialogDescription>Search active borrowing accounts using any combination of fields</DialogDescription>
-                </DialogHeader>
-
-                <form
-                  className="shrink-0 space-y-4"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    searchBorrowingAccounts()
-                  }}
-                >
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label>Ledger</Label>
-                      <SearchableSelect
-                        value={searchLedger}
-                        onValueChange={setSearchLedger}
-                        placeholder="Select ledger account"
-                        searchPlaceholder="Search ledger..."
-                        options={ledgerAccounts.map((l) => ({
-                          value: String(l.accountcode),
-                          label: l.accountname,
-                        }))}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="search-name">Name</Label>
-                      <Input
-                        id="search-name"
-                        placeholder="Ledger name, description or purpose"
-                        value={searchName}
-                        onChange={(e) => setSearchName(e.target.value)}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="search-account-no">Account Number</Label>
-                      <Input
-                        id="search-account-no"
-                        placeholder="Full or partial account number"
-                        value={searchAccountNo}
-                        onChange={(e) => setSearchAccountNo(e.target.value)}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="search-open-date">Open Date</Label>
-                      <Input
-                        id="search-open-date"
-                        type="date"
-                        value={searchOpenDate}
-                        onChange={(e) => setSearchOpenDate(e.target.value)}
-                      />
-                    </div>
-                  </div>
-
-                  {searchValidationError && (
-                    <p className="text-sm text-destructive">{searchValidationError}</p>
-                  )}
-
-                  <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                    <Button type="button" variant="outline" onClick={resetAccountSearch}>
-                      Clear
-                    </Button>
-                    <Button type="submit" className="gap-2" disabled={isSearchingAccounts}>
-                      {isSearchingAccounts ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                      Search
-                    </Button>
-                  </div>
-                </form>
-
-                {/* Results area: fills the rest of the popup and scrolls on its own */}
-                {!hasSearchedAccounts || searchValidationError || searchResults.length === 0 ? (
-                  <div className="flex min-h-40 flex-1 items-center justify-center rounded-lg border border-dashed border-border px-4 text-center text-sm text-muted-foreground">
-                    {hasSearchedAccounts && !searchValidationError
-                      ? "No matching active borrowing accounts found."
-                      : "Enter one or more search fields and click Search."}
-                  </div>
-                ) : (
-                    <div className="min-h-40 flex-1 overflow-auto rounded-lg border border-border [&>[data-slot=table-container]]:overflow-visible">
-                      <Table>
-                        <TableHeader className="sticky top-0 z-10 bg-background shadow-[inset_0_-1px_0_var(--border)]">
-                          <TableRow>
-                            <TableHead>Account No</TableHead>
-                            <TableHead>Ledger</TableHead>
-                            <TableHead>Type</TableHead>
-                            <TableHead>Open Date</TableHead>
-                            <TableHead className="text-right">Balance</TableHead>
-                            <TableHead className="text-center">Action</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {searchResults.map((acc) => (
-                            <TableRow
-                              key={acc.id}
-                              className="cursor-pointer"
-                              onClick={() => selectSearchedAccount(acc)}
-                            >
-                              <TableCell className="font-mono font-medium">{acc.account_number}</TableCell>
-                              <TableCell>{getLedgerName(acc.borrowing_head) || "---"}</TableCell>
-                              <TableCell>
-                                <Badge className={getTypeBadge(acc.type_of_borrowing)}>
-                                  {acc.type_of_borrowing === "cash_credit" ? "Cash Credit" : "Loan"}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className="whitespace-nowrap">{formatDate(acc.date_of_sanction)}</TableCell>
-                              <TableCell className="text-right font-medium text-orange-600">
-                                {formatCurrency(acc.ledger_balance)}
-                              </TableCell>
-                              <TableCell className="text-center">
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    selectSearchedAccount(acc)
-                                  }}
-                                >
-                                  Select
-                                </Button>
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-                )}
-              </DialogContent>
-            </Dialog>
+              onOpenChange={setIsAccountSearchOpen}
+              title="Search Borrowing Account"
+              description="Search active borrowing accounts using any combination of fields"
+              ledgerOptions={ledgerAccounts.map((l) => ({ value: String(l.accountcode), label: l.accountname }))}
+              initialAccountNo={accountSearchTarget === "drawal" ? drawalAccount : repaymentAccount}
+              search={searchBorrowingAccounts}
+              getKey={(acc) => String(acc.id)}
+              onSelect={selectSearchedAccount}
+              emptyMessage="No matching active borrowing accounts found."
+              columns={[
+                { header: "Account No", className: "font-mono font-medium", cell: (acc) => acc.account_number },
+                { header: "Ledger", cell: (acc) => getLedgerName(acc.borrowing_head) || "---" },
+                {
+                  header: "Type",
+                  cell: (acc) => (
+                    <Badge className={getTypeBadge(acc.type_of_borrowing)}>
+                      {acc.type_of_borrowing === "cash_credit" ? "Cash Credit" : "Loan"}
+                    </Badge>
+                  ),
+                },
+                { header: "Open Date", className: "whitespace-nowrap", cell: (acc) => formatDate(acc.date_of_sanction) },
+                {
+                  header: "Balance",
+                  className: "text-right font-medium text-orange-600",
+                  cell: (acc) => formatCurrency(acc.ledger_balance),
+                },
+              ]}
+            />
 
             {/* GL Batch Selection Dialog (Transfer vouchers) */}
             <Dialog open={isBatchPopupOpen} onOpenChange={setIsBatchPopupOpen}>
@@ -1970,6 +1824,7 @@ export default function BorrowingsPage() {
                   <DialogTitle>Transaction History - {selectedAccountForHistory?.account_number}</DialogTitle>
                   <DialogDescription>
                     {selectedAccountForHistory?.borrowing_agency || "Borrowing Account"} | Balance: {formatCurrency(selectedAccountForHistory?.ledger_balance || 0)}
+                    {" | "}Interest: {formatRate(selectedAccountForHistory?.rate_of_interest)} | Penal Interest: {formatRate(selectedAccountForHistory?.penal_interest_rate)}
                   </DialogDescription>
                 </DialogHeader>
 

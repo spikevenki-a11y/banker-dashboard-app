@@ -47,6 +47,8 @@ import {
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { SearchableSelect } from "@/components/ui/searchable-select"
 import { formatCurrency } from "@/lib/number-format"
+import { AccountSearchDialog, type AccountSearchCriteria } from "@/components/account-search-dialog"
+import { AccountSummaryCard } from "@/components/account-summary-card"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -167,6 +169,13 @@ export default function InvestmentsPage() {
   const [successOpen, setSuccessOpen] = useState(false)
   const [voucherDetails, setVoucherDetails] = useState<VoucherDetails | null>(null)
 
+  // Account number lookup + search popup (shared by Credit and Close, as in Borrowings → Record Drawal)
+  const [isLookingUpCredit, setIsLookingUpCredit] = useState(false)
+  const [isLookingUpClose, setIsLookingUpClose] = useState(false)
+  const [lookupError, setLookupError] = useState("")
+  const [isAccountSearchOpen, setIsAccountSearchOpen] = useState(false)
+  const [accountSearchTarget, setAccountSearchTarget] = useState<"credit" | "close">("credit")
+
   // ── Data fetching ────────────────────────────────────────────────────────────
 
   const fetchAccounts = useCallback(async () => {
@@ -222,43 +231,140 @@ export default function InvestmentsPage() {
     }
   }
 
-  // ── Ledger-filtered account lists ────────────────────────────────────────────
+  // ── Account selection (Account Number field + Search popup) ─────────────────
 
-  const activeAccounts = accounts.filter((a) => a.status === "ACTIVE")
+  const getLedgerName = (code: string | number | null | undefined) =>
+    code != null ? ledgerAccounts.find((l) => String(l.accountcode) === String(code))?.accountname ?? "" : ""
 
-  const creditFilteredAccounts = creditLedger
-    ? activeAccounts.filter((a) => String(a.investment_head) === creditLedger)
-    : activeAccounts
+  // Normalise a date value from the API to YYYY-MM-DD (local time)
+  const toYmd = (d: string | null | undefined) => {
+    if (!d) return ""
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return d
+    const dt = new Date(d)
+    if (isNaN(dt.getTime())) return String(d).slice(0, 10)
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`
+  }
 
-  const closeFilteredAccounts = closeLedger
-    ? activeAccounts.filter((a) => String(a.investment_head) === closeLedger)
-    : activeAccounts
+  // The ledger is derived from the account's investment head, so the credit/close
+  // payloads (ledger_account + account_number) are unchanged.
+  const applyCreditAccount = (acc: InvestmentAccount) => {
+    setCreditAccount(acc.account_number)
+    setCreditLedger(acc.investment_head != null ? String(acc.investment_head) : "")
+    setSelectedCreditAccount(acc)
+  }
 
-  // ── Ledger select handlers ───────────────────────────────────────────────────
-
-  const handleCreditLedgerSelect = (val: string) => {
-    setCreditLedger(val)
-    setCreditAccount("")
+  const clearCreditAccount = () => {
     setSelectedCreditAccount(null)
+    setCreditLedger("")
   }
 
-  const handleCreditAccountSelect = (accNo: string) => {
-    setCreditAccount(accNo)
-    setSelectedCreditAccount(accounts.find((a) => a.account_number === accNo) || null)
+  const applyCloseAccount = (acc: InvestmentAccount) => {
+    setCloseAccount(acc.account_number)
+    setCloseLedger(acc.investment_head != null ? String(acc.investment_head) : "")
+    setSelectedCloseAccount(acc)
+    setClosureAmount(String(acc.ledger_balance))
   }
 
-  const handleCloseLedgerSelect = (val: string) => {
-    setCloseLedger(val)
-    setCloseAccount("")
+  const clearCloseAccount = () => {
     setSelectedCloseAccount(null)
+    setCloseLedger("")
     setClosureAmount("")
   }
 
-  const handleCloseAccountSelect = (accNo: string) => {
-    setCloseAccount(accNo)
-    const acc = accounts.find((a) => a.account_number === accNo) || null
-    setSelectedCloseAccount(acc)
-    if (acc) setClosureAmount(String(acc.ledger_balance))
+  // Typing in the account number field invalidates any loaded account
+  const handleCreditAccountInput = (value: string) => {
+    setCreditAccount(value)
+    if (selectedCreditAccount && selectedCreditAccount.account_number !== value.trim()) clearCreditAccount()
+  }
+
+  const handleCloseAccountInput = (value: string) => {
+    setCloseAccount(value)
+    if (selectedCloseAccount && selectedCloseAccount.account_number !== value.trim()) clearCloseAccount()
+  }
+
+  // Exact account-number lookup; only active accounts can be credited or closed
+  const findActiveInvestment = async (accountNumber: string, action: string): Promise<InvestmentAccount | null> => {
+    const res = await fetch(`/api/investments?accountNumber=${encodeURIComponent(accountNumber)}`)
+    const data = await res.json()
+    if (data.error) throw new Error(data.error)
+    const match = (data.accounts || []).find(
+      (a: InvestmentAccount) => a.account_number?.toLowerCase() === accountNumber.toLowerCase()
+    )
+    if (!match) {
+      setLookupError(`No investment account found with account number "${accountNumber}".`)
+      return null
+    }
+    if (match.status !== "ACTIVE") {
+      setLookupError(`Investment account "${accountNumber}" is ${match.status?.toLowerCase() || "inactive"}. ${action} can only be recorded for active accounts.`)
+      return null
+    }
+    return match
+  }
+
+  const lookupCreditAccount = async (raw: string) => {
+    const accountNumber = raw.trim()
+    if (!accountNumber) return clearCreditAccount()
+    if (selectedCreditAccount?.account_number === accountNumber) return
+    setIsLookingUpCredit(true)
+    try {
+      const acc = await findActiveInvestment(accountNumber, "Credits")
+      if (acc) applyCreditAccount(acc)
+      else clearCreditAccount()
+    } catch (e: any) {
+      clearCreditAccount()
+      setLookupError(e.message || "Failed to load investment account details.")
+    } finally {
+      setIsLookingUpCredit(false)
+    }
+  }
+
+  const lookupCloseAccount = async (raw: string) => {
+    const accountNumber = raw.trim()
+    if (!accountNumber) return clearCloseAccount()
+    if (selectedCloseAccount?.account_number === accountNumber) return
+    setIsLookingUpClose(true)
+    try {
+      const acc = await findActiveInvestment(accountNumber, "Closures")
+      if (acc) applyCloseAccount(acc)
+      else clearCloseAccount()
+    } catch (e: any) {
+      clearCloseAccount()
+      setLookupError(e.message || "Failed to load investment account details.")
+    } finally {
+      setIsLookingUpClose(false)
+    }
+  }
+
+  const openAccountSearch = (target: "credit" | "close") => {
+    setAccountSearchTarget(target)
+    setIsAccountSearchOpen(true)
+  }
+
+  // Search active investment accounts using any combination of filters
+  const searchInvestmentAccounts = async ({ ledger, name, accountNo, openDate }: AccountSearchCriteria) => {
+    const params = new URLSearchParams({ status: "ACTIVE" })
+    if (accountNo) params.append("accountNumber", accountNo)
+    const res = await fetch(`/api/investments?${params}`)
+    const data = await res.json()
+    if (data.error) throw new Error(data.error)
+
+    return (data.accounts || []).filter((a: InvestmentAccount) => {
+      if (ledger && String(a.investment_head ?? "") !== ledger) return false
+      if (openDate && toYmd(a.date_of_investment) !== openDate) return false
+      if (name) {
+        const haystack = [getLedgerName(a.investment_head), a.description, a.reference_number]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+        if (!haystack.includes(name)) return false
+      }
+      return true
+    }) as InvestmentAccount[]
+  }
+
+  const selectSearchedAccount = (acc: InvestmentAccount) => {
+    if (accountSearchTarget === "credit") applyCreditAccount(acc)
+    else applyCloseAccount(acc)
   }
 
   // ── Reset helpers ────────────────────────────────────────────────────────────
@@ -345,6 +451,10 @@ export default function InvestmentsPage() {
   }
 
   const submitCredit = async () => {
+    if (creditAccount.trim() && !selectedCreditAccount) {
+      setFormError("Please enter a valid investment account number")
+      return
+    }
     if (!creditLedger || !creditAccount || !creditAmount || !creditDate) {
       setFormError("Please fill all required fields")
       return
@@ -394,6 +504,10 @@ export default function InvestmentsPage() {
   }
 
   const submitClose = async () => {
+    if (closeAccount.trim() && !selectedCloseAccount) {
+      setFormError("Please enter a valid investment account number")
+      return
+    }
     if (!closeLedger || !closeAccount || !closureAmount || !closeDate) {
       setFormError("Please fill all required fields")
       return
@@ -803,53 +917,40 @@ export default function InvestmentsPage() {
                         <div className="grid gap-4 sm:grid-cols-2">
 
                           <div className="space-y-2 sm:col-span-2">
-                            <Label>Select Ledger *</Label>
-                            <SearchableSelect
-                              value={creditLedger}
-                              onValueChange={handleCreditLedgerSelect}
-                              placeholder="Select ledger account"
-                              searchPlaceholder="Search ledger..."
-                              options={ledgerOptions}
-                            />
-                          </div>
-
-                          <div className="space-y-2 sm:col-span-2">
-                            <Label>Select Account *</Label>
-                            <SearchableSelect
-                              value={creditAccount}
-                              onValueChange={handleCreditAccountSelect}
-                              placeholder={creditLedger ? "Select investment account" : "Select a ledger first"}
-                              searchPlaceholder="Search by account no. or description..."
-                              disabled={!creditLedger}
-                              options={creditFilteredAccounts.map((a) => ({
-                                value: a.account_number,
-                                label: `${a.account_number} — ${a.description || "No description"} (${formatCurrency(a.ledger_balance)})`,
-                              }))}
-                            />
-                          </div>
-
-                          {selectedCreditAccount && (
-                            <div className="sm:col-span-2 rounded-lg border bg-muted/50 p-4">
-                              <div className="grid grid-cols-2 gap-3 text-sm">
-                                <div>
-                                  <span className="text-muted-foreground">Amount Invested</span>
-                                  <p className="font-medium">{formatCurrency(selectedCreditAccount.amount_invested)}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Current Balance</span>
-                                  <p className="font-medium text-emerald-600">{formatCurrency(selectedCreditAccount.ledger_balance)}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Rate of Interest</span>
-                                  <p className="font-medium">{selectedCreditAccount.rate_of_interest ?? "—"}%</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Invested On</span>
-                                  <p className="font-medium">{formatDate(selectedCreditAccount.date_of_investment)}</p>
-                                </div>
+                            <Label htmlFor="credit-account-number">Account Number *</Label>
+                            <div className="flex gap-2">
+                              <div className="relative flex-1">
+                                <Input
+                                  id="credit-account-number"
+                                  placeholder="Enter investment account number"
+                                  value={creditAccount}
+                                  autoComplete="off"
+                                  onChange={(e) => handleCreditAccountInput(e.target.value)}
+                                  onBlur={(e) => lookupCreditAccount(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault()
+                                      lookupCreditAccount(creditAccount)
+                                    }
+                                  }}
+                                />
+                                {isLookingUpCredit && (
+                                  <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
+                                )}
                               </div>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                className="gap-2 shrink-0"
+                                // Keep focus on the input so the blur lookup doesn't fire when opening search
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => openAccountSearch("credit")}
+                              >
+                                <Search className="h-4 w-4" />
+                                Search
+                              </Button>
                             </div>
-                          )}
+                          </div>
 
                           <div className="space-y-2 sm:col-span-2">
                             <Label>Transaction Type *</Label>
@@ -925,7 +1026,40 @@ export default function InvestmentsPage() {
                     </Card>
                   </div>
 
-                  <div>
+                  <div className="space-y-6">
+                    {(() => {
+                      // Display only: shows the effect of the entered amount; the server still validates and posts the credit
+                      const acc = selectedCreditAccount
+                      const invested = Number(acc?.amount_invested) || 0
+                      const balance = Number(acc?.ledger_balance) || 0
+                      const receivable = Number(acc?.interest_receivable) || 0
+                      const amount = parseFloat(creditAmount) || 0
+                      // Interest received does not change the investment balance; a top-up increases it
+                      const balanceAfter = creditType === "CREDIT" ? balance + amount : balance
+                      return (
+                        <AccountSummaryCard
+                          emptyMessage="Enter or search for an investment account to see its summary."
+                          rows={
+                            acc && [
+                              { label: "Account Number", value: acc.account_number, valueClassName: "font-mono font-medium" },
+                              { label: "Ledger", value: getLedgerName(acc.investment_head) || "—" },
+                              { label: "Description", value: acc.description || "—" },
+                              { label: "Reference No", value: acc.reference_number || "—" },
+                              { label: "Invested On", value: formatDate(acc.date_of_investment) },
+                              { label: "Rate of Interest", value: acc.rate_of_interest != null ? `${Number(acc.rate_of_interest)}%` : "—" },
+                              "divider",
+                              { label: "Amount Invested", value: formatCurrency(invested) },
+                              { label: "Current Balance", value: formatCurrency(balance), valueClassName: "font-medium text-emerald-600" },
+                              { label: "Interest Receivable", value: formatCurrency(receivable) },
+                              { label: creditType === "INTEREST" ? "Interest Amount" : "Credit Amount", value: amount ? formatCurrency(amount) : "—" },
+                              "divider",
+                              { label: "Balance After Credit", value: amount ? formatCurrency(balanceAfter) : "—", valueClassName: "text-emerald-600", total: true },
+                            ]
+                          }
+                        />
+                      )
+                    })()}
+
                     <Card>
                       <CardHeader>
                         <CardTitle className="text-lg">Quick Info</CardTitle>
@@ -958,53 +1092,40 @@ export default function InvestmentsPage() {
                         <div className="grid gap-4 sm:grid-cols-2">
 
                           <div className="space-y-2 sm:col-span-2">
-                            <Label>Select Ledger *</Label>
-                            <SearchableSelect
-                              value={closeLedger}
-                              onValueChange={handleCloseLedgerSelect}
-                              placeholder="Select ledger account"
-                              searchPlaceholder="Search ledger..."
-                              options={ledgerOptions}
-                            />
-                          </div>
-
-                          <div className="space-y-2 sm:col-span-2">
-                            <Label>Select Account *</Label>
-                            <SearchableSelect
-                              value={closeAccount}
-                              onValueChange={handleCloseAccountSelect}
-                              placeholder={closeLedger ? "Select investment account" : "Select a ledger first"}
-                              searchPlaceholder="Search by account no. or description..."
-                              disabled={!closeLedger}
-                              options={closeFilteredAccounts.map((a) => ({
-                                value: a.account_number,
-                                label: `${a.account_number} — ${a.description || "No description"} (Balance: ${formatCurrency(a.ledger_balance)})`,
-                              }))}
-                            />
-                          </div>
-
-                          {selectedCloseAccount && (
-                            <div className="sm:col-span-2 rounded-lg border bg-muted/50 p-4">
-                              <div className="grid grid-cols-2 gap-3 text-sm">
-                                <div>
-                                  <span className="text-muted-foreground">Original Amount</span>
-                                  <p className="font-medium">{formatCurrency(selectedCloseAccount.amount_invested)}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Current Balance</span>
-                                  <p className="font-medium text-emerald-600">{formatCurrency(selectedCloseAccount.ledger_balance)}</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Rate of Interest</span>
-                                  <p className="font-medium">{selectedCloseAccount.rate_of_interest ?? "—"}%</p>
-                                </div>
-                                <div>
-                                  <span className="text-muted-foreground">Invested On</span>
-                                  <p className="font-medium">{formatDate(selectedCloseAccount.date_of_investment)}</p>
-                                </div>
+                            <Label htmlFor="close-account-number">Account Number *</Label>
+                            <div className="flex gap-2">
+                              <div className="relative flex-1">
+                                <Input
+                                  id="close-account-number"
+                                  placeholder="Enter investment account number"
+                                  value={closeAccount}
+                                  autoComplete="off"
+                                  onChange={(e) => handleCloseAccountInput(e.target.value)}
+                                  onBlur={(e) => lookupCloseAccount(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault()
+                                      lookupCloseAccount(closeAccount)
+                                    }
+                                  }}
+                                />
+                                {isLookingUpClose && (
+                                  <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
+                                )}
                               </div>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                className="gap-2 shrink-0"
+                                // Keep focus on the input so the blur lookup doesn't fire when opening search
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => openAccountSearch("close")}
+                              >
+                                <Search className="h-4 w-4" />
+                                Search
+                              </Button>
                             </div>
-                          )}
+                          </div>
 
                           <div className="space-y-2">
                             <Label>Closure Amount *</Label>
@@ -1085,8 +1206,46 @@ export default function InvestmentsPage() {
                     </Card>
                   </div>
 
-                  {/* Closure payout summary */}
-                  <div>
+                  {/* Account summary + closure payout summary */}
+                  <div className="space-y-6">
+                    {(() => {
+                      // Display only: shows the effect of the entered amount; the server still validates and posts the closure
+                      const acc = selectedCloseAccount
+                      const invested = Number(acc?.amount_invested) || 0
+                      const balance = Number(acc?.ledger_balance) || 0
+                      const receivable = Number(acc?.interest_receivable) || 0
+                      const amount = parseFloat(closureAmount) || 0
+                      const exceedsBalance = amount > balance
+                      return (
+                        <AccountSummaryCard
+                          emptyMessage="Enter or search for an investment account to see its summary."
+                          warning={acc && amount > 0 && exceedsBalance ? "Closure amount exceeds the current balance." : null}
+                          rows={
+                            acc && [
+                              { label: "Account Number", value: acc.account_number, valueClassName: "font-mono font-medium" },
+                              { label: "Ledger", value: getLedgerName(acc.investment_head) || "—" },
+                              { label: "Description", value: acc.description || "—" },
+                              { label: "Reference No", value: acc.reference_number || "—" },
+                              { label: "Invested On", value: formatDate(acc.date_of_investment) },
+                              { label: "Rate of Interest", value: acc.rate_of_interest != null ? `${Number(acc.rate_of_interest)}%` : "—" },
+                              "divider",
+                              { label: "Amount Invested", value: formatCurrency(invested) },
+                              { label: "Current Balance", value: formatCurrency(balance), valueClassName: "font-medium text-emerald-600" },
+                              { label: "Interest Receivable", value: formatCurrency(receivable) },
+                              { label: "Closure Amount", value: amount ? formatCurrency(amount) : "—" },
+                              "divider",
+                              {
+                                label: "Balance After Closure",
+                                value: amount ? formatCurrency(balance - amount) : "—",
+                                valueClassName: exceedsBalance ? "text-destructive" : "text-emerald-600",
+                                total: true,
+                              },
+                            ]
+                          }
+                        />
+                      )
+                    })()}
+
                     <Card>
                       <CardHeader>
                         <CardTitle className="text-lg">Payout Summary</CardTitle>
@@ -1184,6 +1343,45 @@ export default function InvestmentsPage() {
             </Dialog>
 
             {/* ── Success / Voucher Dialog ── */}
+            {/* Account Search popup (shared by Credit and Close) */}
+            <AccountSearchDialog<InvestmentAccount>
+              open={isAccountSearchOpen}
+              onOpenChange={setIsAccountSearchOpen}
+              title="Search Investment Account"
+              description="Search active investment accounts using any combination of fields"
+              namePlaceholder="Ledger name, description or reference"
+              ledgerOptions={ledgerOptions}
+              initialAccountNo={accountSearchTarget === "credit" ? creditAccount : closeAccount}
+              search={searchInvestmentAccounts}
+              getKey={(acc) => String(acc.id)}
+              onSelect={selectSearchedAccount}
+              emptyMessage="No matching active investment accounts found."
+              columns={[
+                { header: "Account No", className: "font-mono font-medium", cell: (acc) => acc.account_number },
+                { header: "Ledger", cell: (acc) => getLedgerName(acc.investment_head) || "—" },
+                { header: "Description", cell: (acc) => acc.description || "—" },
+                { header: "Open Date", className: "whitespace-nowrap", cell: (acc) => formatDate(acc.date_of_investment) },
+                {
+                  header: "Balance",
+                  className: "text-right font-medium text-emerald-600",
+                  cell: (acc) => formatCurrency(acc.ledger_balance),
+                },
+              ]}
+            />
+
+            {/* Account lookup error */}
+            <AlertDialog open={!!lookupError} onOpenChange={(open) => { if (!open) setLookupError("") }}>
+              <AlertDialogContent className="w-[calc(100vw-2rem)] max-w-md">
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Invalid Account Number</AlertDialogTitle>
+                  <AlertDialogDescription>{lookupError}</AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogAction onClick={() => setLookupError("")}>OK</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+
             <AlertDialog open={successOpen} onOpenChange={setSuccessOpen}>
               <AlertDialogContent className="max-w-md">
                 <AlertDialogHeader>
