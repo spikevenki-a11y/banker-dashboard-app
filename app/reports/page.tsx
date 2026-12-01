@@ -1,7 +1,7 @@
 "use client"
 
 import { formatDate } from "@/lib/date-format"
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -9,6 +9,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import { SearchableSelect } from "@/components/ui/searchable-select"
+import { formatCurrency } from "@/lib/number-format"
 import {
   FileText,
   TrendingUp,
@@ -180,6 +182,48 @@ export default function ReportsPage() {
   const [pvLoading, setPvLoading] = useState(false)
   const [pvError, setPvError] = useState("")
   const [pvData, setPvData] = useState<VoucherData | null>(null)
+  // Vouchers available for the selected date (Voucher Number dropdown)
+  type DateVoucher = { voucherNo: number; voucherType: string | null; status: string | null; amount: number | null }
+  const [pvVouchers, setPvVouchers] = useState<DateVoucher[]>([])
+  const [pvVouchersLoading, setPvVouchersLoading] = useState(false)
+  const [pvVouchersError, setPvVouchersError] = useState("")
+  const pvDateRequest = useRef("") // the date whose voucher list is wanted; older responses are ignored
+
+  async function loadVouchersForDate(date: string) {
+    pvDateRequest.current = date
+    setPvVouchers([])
+    setPvVouchersError("")
+    if (!date) {
+      setPvVouchersLoading(false)
+      return
+    }
+    setPvVouchersLoading(true)
+    try {
+      const res = await fetch(`/api/reports/print-voucher/vouchers?date=${encodeURIComponent(date)}`, {
+        credentials: "include",
+        cache: "no-store",
+      })
+      const data = await res.json().catch(() => null)
+      if (pvDateRequest.current !== date) return // the date changed meanwhile
+      if (!res.ok || !Array.isArray(data?.vouchers)) {
+        setPvVouchersError(data?.error || "Failed to load vouchers for the selected date")
+        return
+      }
+      // Keep only vouchers of the selected date (the API already filters by date)
+      setPvVouchers(data.date === date ? data.vouchers : [])
+    } catch {
+      if (pvDateRequest.current === date) setPvVouchersError("Network error. Please try again.")
+    } finally {
+      if (pvDateRequest.current === date) setPvVouchersLoading(false)
+    }
+  }
+
+  function handlePvDateChange(date: string) {
+    setPvDate(date)
+    setPvVoucherNo("") // a voucher number belongs to its date
+    setPvError("")
+    loadVouchersForDate(date)
+  }
 
   function handleReportClick(report: { name: string; description: string; href: string }) {
     if (report.name === "Print Voucher") {
@@ -188,6 +232,7 @@ export default function ReportsPage() {
       setPvVoucherNo("")
       setPvError("")
       setPvData(null)
+      loadVouchersForDate("")
     } else if (report.href) {
       router.push(report.href)
     }
@@ -202,7 +247,11 @@ export default function ReportsPage() {
       return
     }
     if (!pvVoucherNo || isNaN(Number(pvVoucherNo))) {
-      setPvError("Please enter a valid voucher number")
+      setPvError("Please select a voucher number")
+      return
+    }
+    if (!pvVouchers.some((v) => String(v.voucherNo) === pvVoucherNo)) {
+      setPvError("Please select a voucher number for the selected date")
       return
     }
 
@@ -349,21 +398,50 @@ export default function ReportsPage() {
                   id="pv-date"
                   type="date"
                   value={pvDate}
-                  onChange={(e) => setPvDate(e.target.value)}
+                  onChange={(e) => handlePvDateChange(e.target.value)}
                   disabled={pvLoading}
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="pv-voucher">Voucher Number <span className="text-destructive">*</span></Label>
-                <Input
-                  id="pv-voucher"
-                  type="text"
-                  placeholder="e.g. 1, 2, 3..."
+                <Label>Voucher Number <span className="text-destructive">*</span></Label>
+                <SearchableSelect
                   value={pvVoucherNo}
-                  onChange={(e) => setPvVoucherNo(e.target.value.replace(/[^0-9]/g, ""))}
-                  disabled={pvLoading}
-                  onKeyDown={(e) => { if (e.key === "Enter") fetchVoucher() }}
+                  onValueChange={(v) => { setPvVoucherNo(v); setPvError("") }}
+                  disabled={pvLoading || !pvDate || pvVouchersLoading || pvVouchers.length === 0}
+                  placeholder={
+                    !pvDate
+                      ? "Select a date first"
+                      : pvVouchersLoading
+                        ? "Loading vouchers..."
+                        : pvVouchers.length === 0
+                          ? "No vouchers for this date"
+                          : `Select voucher (${pvVouchers.length} available)`
+                  }
+                  searchPlaceholder="Search voucher no. or type..."
+                  options={pvVouchers.map((v) => ({
+                    value: String(v.voucherNo),
+                    label: [
+                      `No. ${v.voucherNo}`,
+                      v.voucherType,
+                      v.amount ? formatCurrency(v.amount) : null,
+                      v.status,
+                    ].filter(Boolean).join(" · "),
+                  }))}
                 />
+                {pvDate && pvVouchersLoading && (
+                  <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Loader2 className="h-3 w-3 animate-spin" /> Loading vouchers for the selected date...
+                  </p>
+                )}
+                {pvDate && !pvVouchersLoading && pvVouchersError && (
+                  <p className="text-xs text-destructive">
+                    {pvVouchersError}{" "}
+                    <button type="button" className="font-medium underline" onClick={() => loadVouchersForDate(pvDate)}>Retry</button>
+                  </p>
+                )}
+                {pvDate && !pvVouchersLoading && !pvVouchersError && pvVouchers.length === 0 && (
+                  <p className="text-xs text-muted-foreground">No vouchers found for {formatDate(pvDate)}. Choose another date.</p>
+                )}
               </div>
 
               {pvError && (
@@ -377,7 +455,7 @@ export default function ReportsPage() {
                 <Button variant="outline" className="flex-1 bg-transparent" onClick={() => setPrintVoucherOpen(false)} disabled={pvLoading}>
                   Cancel
                 </Button>
-                <Button className="flex-1 gap-2" onClick={fetchVoucher} disabled={pvLoading}>
+                <Button className="flex-1 gap-2" onClick={fetchVoucher} disabled={pvLoading || !pvVoucherNo}>
                   {pvLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
                   {pvLoading ? "Fetching..." : "Fetch Voucher"}
                 </Button>

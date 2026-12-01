@@ -18,6 +18,8 @@ import {
   ShieldAlert,
   Lock,
   Landmark,
+  PiggyBank,
+  Building2,
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react"
@@ -79,6 +81,16 @@ const routes = [
     label: "Borrowings",
     icon: Landmark,
     href: "/bank-level/borrowings",
+  },
+  {
+    label: "Investment",
+    icon: PiggyBank,
+    href: "/bank-level/investments",
+  },
+  {
+    label: "Fixed Assets",
+    icon: Building2,
+    href: "/bank-level/fixed-assets",
   },
   {
     label: "Bank Level",

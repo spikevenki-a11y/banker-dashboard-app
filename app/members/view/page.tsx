@@ -49,6 +49,7 @@ import { Ledger } from "next/font/google"
 import {
   CUSTOMER_IMAGE_ACCEPT,
   CustomerImageFrame,
+  CustomerImageViewer,
   uploadCustomerDocument,
   useCustomerDocuments,
 } from "@/components/customer-photo-signature"
@@ -217,6 +218,10 @@ export default function ViewMemberPage() {
 
   // Photo & signature of the selected member (customer_documents)
   const memberDocs = useCustomerDocuments(selectedMember?.customer_code)
+  // Enlarged photo/signature: one viewer for the member card, one inside the Edit dialog
+  // (so it opens above that dialog)
+  const [viewingImage, setViewingImage] = useState<{ src: string; kind: "photo" | "signature" } | null>(null)
+  const [editViewingImage, setEditViewingImage] = useState<{ src: string; kind: "photo" | "signature" } | null>(null)
   const [docUploading, setDocUploading] = useState<"PHOTO" | "SIGNATURE" | null>(null)
   const [docMsg, setDocMsg] = useState<{ type: "success" | "error"; text: string } | null>(null)
 
@@ -726,8 +731,19 @@ export default function ViewMemberPage() {
 
                   {/* Photo & Signature */}
                   <div className="flex shrink-0 flex-wrap items-end gap-4 border-t pt-4 md:border-t-0 md:border-l md:pl-6 md:pt-0">
-                    <CustomerImageFrame kind="photo" doc={memberDocs.docs.photo} loading={memberDocs.loading} />
-                    <CustomerImageFrame kind="signature" doc={memberDocs.docs.signature} loading={memberDocs.loading} />
+                    <CustomerImageFrame
+                      kind="photo"
+                      doc={memberDocs.docs.photo}
+                      loading={memberDocs.loading}
+                      onEnlarge={(src) => setViewingImage({ src, kind: "photo" })}
+                    />
+                    <CustomerImageFrame
+                      kind="signature"
+                      doc={memberDocs.docs.signature}
+                      loading={memberDocs.loading}
+                      onEnlarge={(src) => setViewingImage({ src, kind: "signature" })}
+                    />
+                    <CustomerImageViewer image={viewingImage} onClose={() => setViewingImage(null)} />
                   </div>
                 </div>
               </CardContent>
@@ -1410,7 +1426,12 @@ export default function ViewMemberPage() {
                       ] as const
                     ).map(({ type, kind, doc }) => (
                       <div key={type} className="flex flex-col items-center gap-2">
-                        <CustomerImageFrame kind={kind} doc={doc} loading={memberDocs.loading} />
+                        <CustomerImageFrame
+                          kind={kind}
+                          doc={doc}
+                          loading={memberDocs.loading}
+                          onEnlarge={(src) => setEditViewingImage({ src, kind })}
+                        />
                         <Button asChild variant="outline" size="sm" className="h-7 text-xs" disabled={docUploading !== null}>
                           <label className={docUploading !== null ? "pointer-events-none opacity-50" : "cursor-pointer"}>
                             {docUploading === type ? (
@@ -1433,6 +1454,7 @@ export default function ViewMemberPage() {
                       </div>
                     ))}
                   </div>
+                  <CustomerImageViewer image={editViewingImage} onClose={() => setEditViewingImage(null)} />
                   <p className="text-[11px] text-muted-foreground">JPEG, PNG or WebP, up to 2 MB. Uploads are saved immediately.</p>
                   {docMsg && (
                     <p

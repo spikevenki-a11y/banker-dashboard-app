@@ -113,6 +113,7 @@ type PropertyDetail = {
   property_type: string
   ownership_type: string
   survey_no: string
+  patta_no?: string | null
   owner_name: string
   address_line1: string
   city: string
@@ -126,6 +127,7 @@ type PropertyDetail = {
   registration_date: string
   document_type: string
   guideline_value: string
+  max_sanction_amount?: string | number | null
   market_value: string
   title_clear: boolean
   legal_opinion_by: string
@@ -409,6 +411,7 @@ function PropertySecurityPanel({ detail, isLand = false }: { detail: PropertyDet
           <InfoRow label="Property Type" value={detail.property_type} />
           <InfoRow label="Ownership Type" value={detail.ownership_type?.replace("_", " ")} />
           <InfoRow label="Survey No" value={detail.survey_no} />
+          <InfoRow label="Patta No" value={detail.patta_no} />
           <InfoRow label="Owner Name" value={detail.owner_name} />
           <InfoRow label="Document Type" value={detail.document_type} />
           <InfoRow label="Registration No" value={detail.registration_no} />
@@ -429,6 +432,10 @@ function PropertySecurityPanel({ detail, isLand = false }: { detail: PropertyDet
           <InfoRow label="Built-up Area (sqft)" value={detail.built_up_area_sqft} />
           <InfoRow label="Land Area (acres)" value={detail.land_area_acres} />
           <InfoRow label="Guideline Value per Acre" value={formatCurrency(detail.guideline_value)} />
+          <InfoRow
+            label="Maximum Sanction Amount"
+            value={detail.max_sanction_amount != null ? formatCurrency(detail.max_sanction_amount) : null}
+          />
           <InfoRow label="Market Value" value={formatCurrency(detail.market_value)} />
           <InfoRow label="Registration Date" value={formatDate(detail.registration_date)} />
         </div>

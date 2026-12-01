@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Landmark, TrendingDown, TrendingUp, Building2, Users, Wallet, PiggyBank, Receipt, DollarSign, Shield, Gift, AlertCircle } from "lucide-react"
+import { TrendingDown, Building2, Users, Wallet, PiggyBank, Receipt, DollarSign, Shield, Gift, AlertCircle } from "lucide-react"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 
 export default function BankLevelPage() {
@@ -30,31 +30,7 @@ export default function BankLevelPage() {
           </CardContent>
         </Card>
 
-        <Card 
-          className="hover:shadow-lg transition-shadow cursor-pointer border-blue-200 hover:border-blue-400"
-          onClick={() => router.push("/bank-level/borrowings")}
-        >
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Borrowing Accounts</CardTitle>
-            <Landmark className="h-4 w-4 text-blue-600" />
-          </CardHeader>
-          <CardContent>
-            <p className="text-xs text-muted-foreground">Borrowing Accounts related transactions</p>
-          </CardContent>
-        </Card>
 
-        <Card
-          className="hover:shadow-lg transition-shadow cursor-pointer border-emerald-200 hover:border-emerald-400"
-          onClick={() => router.push("/bank-level/investments")}
-        >
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Investment</CardTitle>
-            <TrendingUp className="h-4 w-4 text-emerald-600" />
-          </CardHeader>
-          <CardContent>
-            <p className="text-xs text-muted-foreground">Investment related accounts</p>
-          </CardContent>
-        </Card>
 
         <Card 
           className="hover:shadow-lg transition-shadow cursor-pointer border-red-200 hover:border-red-400"
@@ -82,18 +58,6 @@ export default function BankLevelPage() {
           </CardContent>
         </Card>
 
-        <Card
-          className="hover:shadow-lg transition-shadow cursor-pointer border-yellow-200 hover:border-yellow-400"
-          onClick={() => router.push("/bank-level/fixed-assets")}
-        >
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Fixed Assets</CardTitle>
-            <Building2 className="h-4 w-4 text-yellow-600" />
-          </CardHeader>
-          <CardContent>
-            <p className="text-xs text-muted-foreground">Assets Management</p>
-          </CardContent>
-        </Card>
 
         <Card
           className="hover:shadow-lg transition-shadow cursor-pointer border-teal-200 hover:border-teal-400"
