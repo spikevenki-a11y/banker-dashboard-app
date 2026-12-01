@@ -8,6 +8,9 @@
  * page breaks in print. A sheet taller than one page continues on the next page,
  * breaking only between rows, paragraphs and list items so no text line is cut, and
  * never inside a `.keep` block.
+ *
+ * If the document has a `.gen-foot` element (see generated-footer.ts), it is hidden and
+ * its `data-left` / `data-right` text is drawn in the bottom margin of every PDF page.
  */
 
 const MARGIN_MM = 12
@@ -75,6 +78,14 @@ export async function downloadHtmlAsPdf(html: string, fileName: string): Promise
       .sheet.landscape { width: ${A4.h - 2 * MARGIN_MM}mm; }`
     doc.head.appendChild(style)
 
+    // Per-page footer: read its text, then hide the in-sheet copies (drawn per page below)
+    const footEl = doc.querySelector<HTMLElement>(".gen-foot")
+    const footer = footEl
+      ? { left: footEl.dataset.left ?? "", right: footEl.dataset.right ?? "" }
+      : null
+    if (footer) style.textContent += `
+      .gen-foot { display: none !important; }`
+
     await waitForLoad(win, doc)
 
     const sheets = Array.from(doc.querySelectorAll<HTMLElement>("section.sheet"))
@@ -133,6 +144,22 @@ export async function downloadHtmlAsPdf(html: string, fileName: string): Promise
     }
 
     if (!pdf) throw new Error("Nothing to save")
+
+    if (footer) {
+      const pages = pdf.getNumberOfPages()
+      for (let i = 1; i <= pages; i++) {
+        pdf.setPage(i)
+        const w = pdf.internal.pageSize.getWidth()
+        const h = pdf.internal.pageSize.getHeight()
+        const y = h - MARGIN_MM / 2
+        pdf.setFont("helvetica", "normal")
+        pdf.setFontSize(8)
+        pdf.setTextColor(0, 0, 0)
+        pdf.text(footer.left, MARGIN_MM, y, { baseline: "middle" })
+        pdf.text(footer.right, w - MARGIN_MM, y, { baseline: "middle", align: "right" })
+      }
+    }
+
     pdf.save(fileName)
   } finally {
     iframe.remove()

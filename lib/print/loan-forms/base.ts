@@ -36,6 +36,8 @@ export type PrintPerson = {
   occupation?: string
   monthlyIncome?: string | number
   bankAccount?: { bankName?: string; branch?: string; accountNo?: string }
+  /** Photo (data: URL); the photo box shows its label when absent */
+  photo?: string
 }
 
 export type PrintLoan = {
@@ -143,7 +145,11 @@ export function personTable(p: PrintPerson, photoLabel = "மனுதாரர�
     .map(
       ([l, v], i) =>
         `<tr><td class="lbl">${l}</td><td class="v">${cell(v)}</td>${
-          i === 0 ? `<td class="photo" rowspan="${top.length}">${photoLabel}</td>` : ""
+          i === 0
+            ? `<td class="photo" rowspan="${top.length}">${
+                p.photo ? `<img class="photo-img" src="${esc(p.photo)}" alt="${photoLabel.replace(/<br>/g, " ")}">` : photoLabel
+              }</td>`
+            : ""
         }</tr>`
     )
     .join("")
@@ -241,6 +247,7 @@ export function buildLoanApplicationDocument(spec: LoanFormSpec): string {
   .grid.cols1 td.v { height: 10mm; }
   .keep { break-inside: avoid; page-break-inside: avoid; }
   .photo { width: 36mm; text-align: center; vertical-align: middle !important; font-weight: 600; }
+  .photo-img { display: block; margin: 0 auto; max-width: 32mm; max-height: 40mm; object-fit: contain; }
 
   .items th { font-weight: 600; font-size: 9pt; text-align: center; vertical-align: middle; }
   .items td { height: 8mm; }

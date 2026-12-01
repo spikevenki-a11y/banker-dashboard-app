@@ -297,16 +297,22 @@ export default function LoanApplicationPage() {
   const [printApplicationId, setPrintApplicationId] = useState<number | string | null>(null)
   const [isPrinting, setIsPrinting] = useState(false)
 
+  const userFullName = ((user as any)?.fullName as string | undefined) ?? ""
+
   const handlePrintApplicationForm = async () => {
     if (!printOpts) return
     setIsPrinting(true)
     try {
       if (printIsLand) {
-        await printLtLoanApplication(printOpts)
+        await printLtLoanApplication({ ...printOpts, generatedBy: userFullName })
       } else if (printApplicationId == null) {
         popup.error("The application number is not available for printing.")
       } else {
-        await printLoanApplication({ loanApplicationId: printApplicationId, branchName: printOpts.branchName })
+        await printLoanApplication({
+          loanApplicationId: printApplicationId,
+          branchName: printOpts.branchName,
+          generatedBy: userFullName,
+        })
       }
     } catch (e: any) {
       popup.error(e?.message || "Failed to print the application form")
@@ -1747,7 +1753,7 @@ export default function LoanApplicationPage() {
                             </div>
                           )}
                           <div className="space-y-1">
-                            <Label className="text-xs">Guideline Value (₹)</Label>
+                            <Label className="text-xs">Guideline Value per Acre (₹)</Label>
                             <Input className="h-8 text-xs" type="amount" value={securityForm.guideline_value} onChange={(e) => sf("guideline_value", e.target.value)} />
                           </div>
                           {!isLand && (

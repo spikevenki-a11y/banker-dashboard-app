@@ -8,8 +8,9 @@ import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Loader2, User, TrendingUp, TrendingDown, ShieldCheck, Eye, MapPin, Camera, PenTool, Users } from "lucide-react"
+import { Loader2, User, TrendingUp, TrendingDown, ShieldCheck, Eye, MapPin, Users } from "lucide-react"
 import { formatCurrency as fmt } from "@/lib/number-format"
+import { CustomerImageFrame, CustomerImageViewer, useCustomerDocuments } from "@/components/customer-photo-signature"
 
 // Member Summary card + "View Member Details" profile modal.
 // Same layout, fields and behaviour as Fixed Deposits → Create Deposit.
@@ -187,6 +188,10 @@ const sumOpen = (items: AccountAsset[]) =>
   Math.round(items.filter((a) => isOpenAccount(a.status)).reduce((t, a) => t + Number(a.balance || 0), 0) * 100) / 100
 
 export function MemberSummaryCard({ memberInfo }: { memberInfo: MemberSummaryInfo | null }) {
+  // Member photo & signature, loaded by customer code (auth-checked by the documents API)
+  const { docs, loading: docsLoading } = useCustomerDocuments(memberInfo?.customer_code)
+  const [viewing, setViewing] = useState<{ src: string; kind: "photo" | "signature" } | null>(null)
+
   return (
     <Card>
       <CardHeader className="">
@@ -235,24 +240,26 @@ export function MemberSummaryCard({ memberInfo }: { memberInfo: MemberSummaryInf
                 <p className="text-sm font-mono font-semibold">{memberInfo.ledger_folio_number || "---"}</p>
               </div>
             </div>
-            <div className="flex shrink-0 gap-4 sm:flex-col sm:items-end">
-              <div className="flex flex-col items-center gap-1.5">
-                <div className="flex h-20 w-20 items-center justify-center rounded-xl border-2 border-dashed border-muted-foreground/25 bg-muted/30">
-                  <Camera className="h-6 w-6 text-muted-foreground/50" />
-                </div>
-                <span className="text-[11px] font-medium text-muted-foreground">Photo</span>
-              </div>
-              <div className="flex flex-col items-center gap-1.5">
-                <div className="flex h-20 w-20 items-center justify-center rounded-xl border-2 border-dashed border-muted-foreground/25 bg-muted/30">
-                  <PenTool className="h-6 w-6 text-muted-foreground/50" />
-                </div>
-                <span className="text-[11px] font-medium text-muted-foreground">Signature</span>
-              </div>
+            <div className="flex shrink-0 flex-wrap items-start gap-4 sm:flex-col sm:items-end">
+              <CustomerImageFrame
+                kind="photo"
+                doc={docs.photo}
+                loading={docsLoading}
+                onEnlarge={(src) => setViewing({ src, kind: "photo" })}
+              />
+              <CustomerImageFrame
+                kind="signature"
+                doc={docs.signature}
+                loading={docsLoading}
+                onEnlarge={(src) => setViewing({ src, kind: "signature" })}
+                className="sm:items-end"
+              />
             </div>
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">Search a member to see details</p>
         )}
+        <CustomerImageViewer image={viewing} onClose={() => setViewing(null)} />
       </CardContent>
     </Card>
   )

@@ -428,7 +428,7 @@ function PropertySecurityPanel({ detail, isLand = false }: { detail: PropertyDet
           <InfoRow label="Land Area (sqft)" value={detail.land_area_sqft} />
           <InfoRow label="Built-up Area (sqft)" value={detail.built_up_area_sqft} />
           <InfoRow label="Land Area (acres)" value={detail.land_area_acres} />
-          <InfoRow label="Guideline Value" value={formatCurrency(detail.guideline_value)} />
+          <InfoRow label="Guideline Value per Acre" value={formatCurrency(detail.guideline_value)} />
           <InfoRow label="Market Value" value={formatCurrency(detail.market_value)} />
           <InfoRow label="Registration Date" value={formatDate(detail.registration_date)} />
         </div>
@@ -559,6 +559,8 @@ export default function LoanDetailsPage() {
   const [isLoading, setIsLoading] = useState(true)
   const [isPrinting, setIsPrinting] = useState(false)
 
+  const userFullName = ((user as any)?.fullName as string | undefined) ?? ""
+
   const handlePrintApplicationForm = async () => {
     if (!selectedLoan) return
     setIsPrinting(true)
@@ -569,10 +571,15 @@ export default function LoanDetailsPage() {
           loan: selectedLoan,
           land: isLand ? (loanSecurity?.detail as PropertyDetail | null) : null,
           branchName: (user as any)?.branch_name,
+          generatedBy: userFullName,
         })
       } else {
         // Other security types have their own application form
-        await printLoanApplication({ loanApplicationId: selectedLoan.loan_application_id, branchName: (user as any)?.branch_name })
+        await printLoanApplication({
+          loanApplicationId: selectedLoan.loan_application_id,
+          branchName: (user as any)?.branch_name,
+          generatedBy: userFullName,
+        })
       }
     } catch (e: any) {
       popup.error(e?.message || "Failed to print the application form")
