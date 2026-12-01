@@ -97,8 +97,14 @@ export async function POST(req: Request) {
         alt_mobile_no,
         email,
         customer_type,
-        caste_category
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        caste_category,
+        spouse_name,
+        marital_status,
+        occupation,
+        qualification,
+        qualification_details,
+        dccbaccountnumber
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
     `,
       [
         code,
@@ -110,11 +116,20 @@ export async function POST(req: Request) {
         body.alt_phone || null,
         body.email,
         body.customer_type,
-        body.caste_category || null
+        body.caste_category || null,
+        t(body.spouse_name) || null,
+        t(body.marital_status) || null,
+        t(body.occupation) || null,
+        t(body.qualification) || null,
+        t(body.qualification_details) || null,
+        t(body.dccb_account_number) || null,
       ]
     )
 
     /* -------- Insert Address -------- */
+    // The create form sends the permanent address as permanant_* (and permanant_pin_code);
+    // accept both spellings so the permanent address is not silently dropped.
+    const perm = (key: string) => t(body[`permanent_${key}`] ?? body[`permanant_${key}`]) || null
     await client.query(
       `
       INSERT INTO customer_address (
@@ -147,13 +162,13 @@ export async function POST(req: Request) {
         body.district,
         body.state,
         body.pin_code,
-        body.permanent_house_no,
-        body.permanent_street,
-        body.permanent_village,
-        body.permanent_taluk,
-        body.permanent_district,
-        body.permanent_state,
-        body.permanent_pincode,
+        perm("house_no"),
+        perm("street"),
+        perm("village"),
+        perm("taluk"),
+        perm("district"),
+        perm("state"),
+        t(body.permanent_pincode ?? body.permanent_pin_code ?? body.permanant_pin_code) || null,
       ]
     )
 

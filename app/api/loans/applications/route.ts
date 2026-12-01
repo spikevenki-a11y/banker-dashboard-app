@@ -1,5 +1,8 @@
 import { getSession } from "@/lib/auth/session"
-import { getEcDateError, getEcYearsError, calculateEcYears } from "@/lib/land-security"
+import {
+  getEcDateError, getEcYearsError, calculateEcYears,
+  calculatePropertyMaxSanctionAmount, PATTA_NO_MAX_LENGTH, PROPERTY_MAX_SANCTION_LIMIT,
+} from "@/lib/land-security"
 import { calculateAge, getSchemeAgeError } from "@/lib/member-age"
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
@@ -326,6 +329,24 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Land / Building — Patta No (optional text) and Maximum Sanction Amount, which is always
+    // worked out here as Land Area (Acres) × Guideline Value per Acre (never taken from the browser)
+    if ([1, 2].includes(Number(security?.security_type_id))) {
+      security.patta_no = String(security.patta_no ?? "").trim() || null
+      security.max_sanction_amount =
+        calculatePropertyMaxSanctionAmount(security.land_area_acres, security.guideline_value) || null
+      const propertyError =
+        security.patta_no && security.patta_no.length > PATTA_NO_MAX_LENGTH
+          ? `Patta No must not exceed ${PATTA_NO_MAX_LENGTH} characters.`
+          : security.max_sanction_amount && security.max_sanction_amount >= PROPERTY_MAX_SANCTION_LIMIT
+            ? "Maximum Sanction Amount is too large. Please check Land Area (Acres) and Guideline Value per Acre."
+            : ""
+      if (propertyError) {
+        await client.query("ROLLBACK")
+        return NextResponse.json({ error: propertyError }, { status: 400 })
+      }
+    }
+
     // Persist security details if provided
     if (security?.security_type_id) {
       const secRefNo = `SEC-${branchId}-${loanApplicationId}-1`
@@ -432,8 +453,9 @@ export async function POST(request: NextRequest) {
             registration_no, registration_date, document_type,
             guideline_value, market_value, encumbrance_cert_date,
             title_clear, legal_opinion_by, legal_opinion_date,
-            ec_date_from, ec_date_to, vao_details, revenue_village, ec_years_obtained, created_at
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,NOW())`,
+            ec_date_from, ec_date_to, vao_details, revenue_village, ec_years_obtained,
+            patta_no, max_sanction_amount, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,NOW())`,
           [
             securityId,
             isLand ? null : (security.property_type || 'RESIDENTIAL'),
@@ -462,6 +484,8 @@ export async function POST(request: NextRequest) {
             isLand ? (security.vao_details || null) : null,
             isLand ? (security.revenue_village || null) : null,
             isLand && security.ec_years_obtained ? Number(security.ec_years_obtained) : null,
+            security.patta_no,
+            security.max_sanction_amount,
           ]
         )
       } else if (typeId === 7) {

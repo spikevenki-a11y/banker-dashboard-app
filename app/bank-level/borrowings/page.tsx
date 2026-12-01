@@ -1765,8 +1765,11 @@ export default function BorrowingsPage() {
                 if (!open) resetAccountSearch()
               }}
             >
-              <DialogContent className="w-[calc(100vw-2rem)] max-w-4xl max-h-[85vh] overflow-y-auto">
-                <DialogHeader>
+              {/* Fixed size: header and search fields stay put, only the results list scrolls.
+                  (overflow-y-auto only takes effect on very short screens, where the fields
+                  and the minimum results height cannot both fit.) */}
+              <DialogContent className="flex w-[calc(100vw-2rem)] max-w-4xl flex-col sm:max-w-4xl h-[min(85vh,720px)] overflow-y-auto">
+                <DialogHeader className="shrink-0">
                   <DialogTitle className="flex items-center gap-2">
                     <Search className="h-5 w-5" />
                     Search Borrowing Account
@@ -1775,7 +1778,7 @@ export default function BorrowingsPage() {
                 </DialogHeader>
 
                 <form
-                  className="space-y-4"
+                  className="shrink-0 space-y-4"
                   onSubmit={(e) => {
                     e.preventDefault()
                     searchBorrowingAccounts()
@@ -1839,15 +1842,17 @@ export default function BorrowingsPage() {
                   </div>
                 </form>
 
-                {hasSearchedAccounts && !searchValidationError && (
-                  searchResults.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-border py-8 text-center text-sm text-muted-foreground">
-                      No matching active borrowing accounts found.
-                    </div>
-                  ) : (
-                    <div className="overflow-x-auto rounded-lg border border-border">
+                {/* Results area: fills the rest of the popup and scrolls on its own */}
+                {!hasSearchedAccounts || searchValidationError || searchResults.length === 0 ? (
+                  <div className="flex min-h-40 flex-1 items-center justify-center rounded-lg border border-dashed border-border px-4 text-center text-sm text-muted-foreground">
+                    {hasSearchedAccounts && !searchValidationError
+                      ? "No matching active borrowing accounts found."
+                      : "Enter one or more search fields and click Search."}
+                  </div>
+                ) : (
+                    <div className="min-h-40 flex-1 overflow-auto rounded-lg border border-border [&>[data-slot=table-container]]:overflow-visible">
                       <Table>
-                        <TableHeader>
+                        <TableHeader className="sticky top-0 z-10 bg-background shadow-[inset_0_-1px_0_var(--border)]">
                           <TableRow>
                             <TableHead>Account No</TableHead>
                             <TableHead>Ledger</TableHead>
@@ -1892,7 +1897,6 @@ export default function BorrowingsPage() {
                         </TableBody>
                       </Table>
                     </div>
-                  )
                 )}
               </DialogContent>
             </Dialog>

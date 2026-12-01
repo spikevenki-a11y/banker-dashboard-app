@@ -48,17 +48,24 @@ describe("report headers", () => {
     expect(html).toContain("Member Report")
   })
 
-  it("day book (landscape) and cash book (portrait) include the logo at the right", () => {
-    const day = buildDayBookHtml({ date: "2026-11-17", bankName: "Test Bank", groups: [], openingBalance: 0 })
+  it("cash book (portrait) includes the logo at the right", () => {
     const cash = buildCashBookHtml({
       bankName: "Test Bank",
       days: [{ date: "2026-11-17", openingBalance: 0, lines: [] }],
     } as unknown as Parameters<typeof buildCashBookHtml>[0])
-    // Day Book is one landscape sheet, so its PDF download keeps landscape orientation
+    expect(cash).toContain(REPORT_LOGO_PATH)
+    expect(cash.indexOf(REPORT_LOGO_PATH)).toBeGreaterThan(cash.indexOf('class="titles"'))
+  })
+
+  it("day book (Legal landscape) has the logo at the left of the header on every page", () => {
+    const day = buildDayBookHtml({ date: "2026-11-17", bankName: "Test Bank", groups: [], openingBalance: 0 })
+    // Landscape sheets, so the PDF download keeps landscape orientation
     expect(day).toContain('<section class="sheet landscape">')
-    for (const html of [day, cash]) {
-      expect(html).toContain(REPORT_LOGO_PATH)
-      expect(html.indexOf(REPORT_LOGO_PATH)).toBeGreaterThan(html.indexOf('class="titles"'))
-    }
+    expect(day).toContain("size: legal landscape")
+    expect(day).toContain(REPORT_LOGO_PATH)
+    // Bank day-book format: logo first, then the bank name / title
+    expect(day.indexOf(REPORT_LOGO_PATH)).toBeLessThan(day.indexOf('class="titles"'))
+    const sheets = day.split('<section class="sheet landscape">').length - 1
+    expect(day.split(`src="${REPORT_LOGO_PATH}"`).length - 1).toBe(sheets) // one logo per page
   })
 })

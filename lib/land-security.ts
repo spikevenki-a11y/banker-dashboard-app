@@ -46,3 +46,25 @@ export function getEcYearsError(value?: string | number | null): string {
   }
   return ""
 }
+
+// ── Property (Land / Building) Maximum Sanction Amount ──────────────────────────
+
+export const PATTA_NO_MAX_LENGTH = 50
+// security_property_details.max_sanction_amount is NUMERIC(18,2): it must stay below 10^16
+export const PROPERTY_MAX_SANCTION_LIMIT = 1e16
+
+/**
+ * Maximum Sanction Amount = Land Area (Acres) × Guideline Value per Acre, rounded to paise.
+ * Returns 0 when either value is empty, not a number, or not greater than zero.
+ */
+export function calculatePropertyMaxSanctionAmount(
+  landAreaAcres: number | string | null | undefined,
+  guidelineValuePerAcre: number | string | null | undefined
+): number {
+  const toNum = (v: number | string | null | undefined) =>
+    typeof v === "number" ? v : Number(String(v ?? "").replace(/[₹,\s]/g, ""))
+  const acres = toNum(landAreaAcres)
+  const rate = toNum(guidelineValuePerAcre)
+  if (!Number.isFinite(acres) || !Number.isFinite(rate) || acres <= 0 || rate <= 0) return 0
+  return Math.round(acres * rate * 100) / 100
+}

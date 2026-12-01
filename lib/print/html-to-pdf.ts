@@ -50,7 +50,16 @@ function breakOffsets(sheet: HTMLElement): number[] {
   return [...out].sort((a, b) => a - b)
 }
 
-export async function downloadHtmlAsPdf(html: string, fileName: string): Promise<void> {
+export type HtmlToPdfOptions = {
+  /**
+   * The document is already laid out as fixed-size pages (one `<section class="sheet">`
+   * per page, margins included, e.g. the Cash Book on US Letter). Each sheet becomes
+   * exactly one PDF page of this size, with no extra margin and no slicing.
+   */
+  fixedPages?: { widthMm: number; heightMm: number }
+}
+
+export async function downloadHtmlAsPdf(html: string, fileName: string, options: HtmlToPdfOptions = {}): Promise<void> {
   if (typeof document === "undefined") return
 
   const [{ default: jsPDF }, { default: html2canvas }] = await Promise.all([import("jspdf"), import("html2canvas")])
@@ -71,12 +80,20 @@ export async function downloadHtmlAsPdf(html: string, fileName: string): Promise
     doc.close()
 
     // On screen there are no @page margins: give each sheet the printable width instead
+    // (fixed-page documents already have their exact page size and margins)
     const style = doc.createElement("style")
     style.textContent = `
       html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
       .sheet { box-sizing: content-box !important; width: ${A4.w - 2 * MARGIN_MM}mm; padding-right: ${OVERFLOW_MM}mm !important; margin: 0 0 40px; background: #fff; }
       .sheet.landscape { width: ${A4.h - 2 * MARGIN_MM}mm; }`
-    doc.head.appendChild(style)
+    if (!options.fixedPages) doc.head.appendChild(style)
+    else {
+      // Capture pages without the on-screen preview desk (grey background, gaps, shadows)
+      const flat = doc.createElement("style")
+      flat.textContent = `html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+        .sheet { margin: 0 !important; box-shadow: none !important; }`
+      doc.head.appendChild(flat)
+    }
 
     // Per-page footer: read its text, then hide the in-sheet copies (drawn per page below)
     const footEl = doc.querySelector<HTMLElement>(".gen-foot")
@@ -87,6 +104,11 @@ export async function downloadHtmlAsPdf(html: string, fileName: string): Promise
       .gen-foot { display: none !important; }`
 
     await waitForLoad(win, doc)
+
+    if (options.fixedPages) {
+      await savePagedDocument(doc, fileName, options.fixedPages, jsPDF, html2canvas)
+      return
+    }
 
     const sheets = Array.from(doc.querySelectorAll<HTMLElement>("section.sheet"))
     const targets = sheets.length > 0 ? sheets : [doc.body]
@@ -164,4 +186,27 @@ export async function downloadHtmlAsPdf(html: string, fileName: string): Promise
   } finally {
     iframe.remove()
   }
+}
+
+/** One PDF page per `section.sheet`, each captured whole at the given page size. */
+async function savePagedDocument(
+  doc: Document,
+  fileName: string,
+  page: { widthMm: number; heightMm: number },
+  jsPDF: typeof import("jspdf").default,
+  html2canvas: typeof import("html2canvas").default
+): Promise<void> {
+  const sheets = Array.from(doc.querySelectorAll<HTMLElement>("section.sheet"))
+  if (sheets.length === 0) throw new Error("Nothing to save")
+  const landscape = page.widthMm > page.heightMm
+  const pdf = new jsPDF({ orientation: landscape ? "landscape" : "portrait", unit: "mm", format: [page.widthMm, page.heightMm], compress: true })
+
+  for (let i = 0; i < sheets.length; i++) {
+    const canvas = await html2canvas(sheets[i], { scale: SCALE, backgroundColor: "#ffffff", logging: false, useCORS: true, windowWidth: 1200 })
+    if (i > 0) pdf.addPage([page.widthMm, page.heightMm], landscape ? "landscape" : "portrait")
+    // The sheet is the page: fill the width and keep the captured aspect ratio
+    const h = Math.min(page.heightMm, (canvas.height / canvas.width) * page.widthMm)
+    pdf.addImage(canvas.toDataURL("image/jpeg", 0.95), "JPEG", 0, 0, page.widthMm, h)
+  }
+  pdf.save(fileName)
 }

@@ -35,7 +35,9 @@ import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { MemberSummaryCard } from "@/components/member-summary-card"
 import { MemberSearchDialog } from "@/components/member-search-dialog"
 import { LoanSchemeDetailsCard, type LoanSchemeDetails } from "@/components/loan-scheme-details-card"
-import { getEcDateError, getEcYearsError, calculateEcYears } from "@/lib/land-security"
+import {
+  getEcDateError, getEcYearsError, calculateEcYears, calculatePropertyMaxSanctionAmount, PATTA_NO_MAX_LENGTH,
+} from "@/lib/land-security"
 import { calculateAge, getSchemeAgeError } from "@/lib/member-age"
 import { calculateMaxSanctionAmount } from "@/lib/gold-guideline"
 import { formatCurrency } from "@/lib/number-format"
@@ -152,6 +154,7 @@ type SecurityForm = {
   property_type: string
   ownership_type: string
   survey_no: string
+  patta_no: string
   owner_name: string
   address_line1: string
   city: string
@@ -229,7 +232,7 @@ const emptySecurityForm: SecurityForm = {
   stone_weight_grams: "0", net_weight_grams: "", packet_no: "", appraiser_name: "",
   appraiser_license_no: "", appraisal_date: "", gold_rate_per_gram: "", gold_rate_date: "",
   market_value: "", storage_location: "",
-  property_type: "", ownership_type: "OWNED", survey_no: "", owner_name: "", address_line1: "",
+  property_type: "", ownership_type: "OWNED", survey_no: "", patta_no: "", owner_name: "", address_line1: "",
   city: "", district: "", state_name: "", pincode: "", land_area_sqft: "", land_area_acres: "",
   built_up_area_sqft: "", registration_no: "", registration_date: "", document_type: "",
   guideline_value: "", encumbrance_cert_date: "", title_clear: false,
@@ -645,6 +648,10 @@ export default function LoanApplicationPage() {
         )
       : Number(securityForm.net_weight_grams) || 0
   const goldMaxSanctionAmount = calculateMaxSanctionAmount(goldGuidelineValue, goldNetWeight)
+
+  // Property (Land / Building): Maximum Sanction Amount = Land Area (Acres) × Guideline Value per Acre.
+  // Recalculated on every change of either field; 0 (shown empty) when either is empty or invalid.
+  const propertyMaxSanctionAmount = calculatePropertyMaxSanctionAmount(securityForm.land_area_acres, securityForm.guideline_value)
   useEffect(() => {
     if (isGoldSecurity && !loadingAppraisers && applicationDate && availableAppraisers.length === 0) {
       setAppraiserPopup("create")
@@ -906,6 +913,7 @@ export default function LoanApplicationPage() {
           property_type: land ? null : securityForm.property_type || null,
           ownership_type: securityForm.ownership_type || null,
           survey_no: securityForm.survey_no || null,
+          patta_no: securityForm.patta_no.trim() || null,
           owner_name: land ? null : securityForm.owner_name || null,
           address_line1: land ? null : securityForm.address_line1 || null,
           city: land ? null : securityForm.city || null,
@@ -919,6 +927,8 @@ export default function LoanApplicationPage() {
           registration_date: securityForm.registration_date || null,
           document_type: land ? null : securityForm.document_type || null,
           guideline_value: securityForm.guideline_value ? Number(securityForm.guideline_value) : null,
+          // Shown to the user; the server recalculates it (Land Area (Acres) × Guideline Value per Acre)
+          max_sanction_amount: propertyMaxSanctionAmount || null,
           market_value: securityForm.market_value ? Number(securityForm.market_value) : null,
           encumbrance_cert_date: land ? null : securityForm.encumbrance_cert_date || null,
           title_clear: securityForm.title_clear,
@@ -1692,6 +1702,10 @@ export default function LoanApplicationPage() {
                             <Input className="h-8 text-xs" placeholder="Survey / plot number" value={securityForm.survey_no} onChange={(e) => sf("survey_no", e.target.value)} />
                           </div>
                           <div className="space-y-1">
+                            <Label className="text-xs">Patta No</Label>
+                            <Input className="h-8 text-xs" maxLength={PATTA_NO_MAX_LENGTH} placeholder="Patta number" value={securityForm.patta_no} onChange={(e) => sf("patta_no", e.target.value)} />
+                          </div>
+                          <div className="space-y-1">
                             <Label className="text-xs">Land Area (Acres)</Label>
                             <Input className="h-8 text-xs" type="number" step="0.0001" value={securityForm.land_area_acres} onChange={(e) => sf("land_area_acres", e.target.value)} />
                           </div>
@@ -1755,6 +1769,18 @@ export default function LoanApplicationPage() {
                           <div className="space-y-1">
                             <Label className="text-xs">Guideline Value per Acre (₹)</Label>
                             <Input className="h-8 text-xs" type="amount" value={securityForm.guideline_value} onChange={(e) => sf("guideline_value", e.target.value)} />
+                          </div>
+                          {/* Land Area (Acres) × Guideline Value per Acre — calculated, not editable */}
+                          <div className="space-y-1">
+                            <Label className="text-xs">Maximum Sanction Amount (₹)</Label>
+                            <Input
+                              className="h-8 text-xs bg-muted font-semibold"
+                              readOnly
+                              tabIndex={-1}
+                              placeholder="Auto-calculated"
+                              title="Land Area (Acres) × Guideline Value per Acre"
+                              value={propertyMaxSanctionAmount > 0 ? formatCurrency(propertyMaxSanctionAmount) : ""}
+                            />
                           </div>
                           {!isLand && (
                             <div className="space-y-1">

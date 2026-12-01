@@ -230,7 +230,7 @@ export default function MemberClosurePage() {
       const confirmed = await popup.confirm({
         title: "Confirm Member Closure",
         message:
-          `Close membership ${member.membership_no} (${member.full_name || "—"})?\n` +
+          `Close membership ${member.membership_no} (${member.full_name || "—"})\n` +
           `Reason: ${memberClosureReasonLabel(reason)}\n\n` +
           "No open accounts were found. The member will be marked Closed and can no longer be used " +
           "for new accounts or transactions. Existing accounts and transaction history are kept.",
