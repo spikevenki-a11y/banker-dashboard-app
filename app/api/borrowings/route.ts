@@ -6,7 +6,8 @@ import pool from "@/lib/connection/db"
 export async function GET(request: NextRequest) {
   try {
     const session = await getSession()
-    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+
     const branchId = session.branch
 
     const { searchParams } = new URL(request.url)
@@ -82,7 +83,8 @@ export async function POST(request: NextRequest) {
   try {
     
     const session = await getSession()
-    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+
     const branchId = session.branch
     const userId = session.userId
 
@@ -107,13 +109,21 @@ export async function POST(request: NextRequest) {
         repayment_type,
         repayment_start_date,
         reference_number,
-        moratorium_interest
+        moratorium_interest,
+        penal_interest_rate
       } = body
 
       if (!type_of_borrowing || !amount_sanctioned || !date_of_sanction) {
         return NextResponse.json({ 
           error: "Missing required fields: type_of_borrowing, amount_sanctioned, date_of_sanction" 
         }, { status: 400 })
+      }
+
+      // Penal interest rate (% p.a.): optional, same format as rate_of_interest (2 decimals)
+      const penalRaw = penal_interest_rate === undefined || penal_interest_rate === null ? "" : String(penal_interest_rate).trim()
+      const penalRate = penalRaw === "" ? 0 : Number(penalRaw)
+      if (!Number.isFinite(penalRate) || penalRate < 0 || penalRate > 100) {
+        return NextResponse.json({ error: "Penal interest must be a rate between 0 and 100%" }, { status: 400 })
       }
 
       // Generate account number
@@ -161,10 +171,25 @@ export async function POST(request: NextRequest) {
         ]
       )
 
+      // Saved separately so opening an account still works if scripts/091 has not been run yet
+      let account = result.rows[0]
+      let warning: string | undefined
+      try {
+        const upd = await pool.query(
+          `UPDATE borrowing_master SET penal_interest_rate = $2 WHERE id = $1 RETURNING *`,
+          [account.id, Math.round(penalRate * 100) / 100]
+        )
+        if (upd.rows[0]) account = upd.rows[0]
+      } catch (err) {
+        console.warn("Penal interest rate not saved — run scripts/091:", (err as Error).message)
+        if (penalRate > 0) warning = "Account opened, but the penal interest rate was not saved (database update pending)."
+      }
+
       return NextResponse.json({
         success: true,
         message: "Borrowing account created successfully",
-        account: result.rows[0],
+        warning,
+        account,
         account_number: accountNumber
       })
     }
