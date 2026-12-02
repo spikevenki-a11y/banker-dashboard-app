@@ -115,8 +115,8 @@ function toYmd(value: string | Date): string {
 }
 
 // Add whole months to a YYYY-MM-DD date; the day is capped at the target month's
-// last day (31 Jan + 1 month → 28/29 Feb)
-function addMonths(ymd: string, months: number): string {
+// last day (31 Jan + 1 month → 28/29 Feb). Negative months go back.
+export function addMonths(ymd: string, months: number): string {
   const [y, m, d] = ymd.split("-").map(Number)
   const total = y * 12 + (m - 1) + months
   const ty = Math.floor(total / 12)

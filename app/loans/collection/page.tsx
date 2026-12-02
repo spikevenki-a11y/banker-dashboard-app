@@ -56,6 +56,15 @@ import { Progress } from "@/components/ui/progress"
 import { MemberSearchDialog } from "@/components/member-search-dialog"
 import { MemberSummaryCard, type MemberSummaryInfo } from "@/components/member-summary-card"
 import { formatCurrency } from "@/lib/number-format"
+import {
+  allocateCollection,
+  defaultCollection,
+  isYmd,
+  splitCollection,
+  type CollectionSplit,
+  type InstallmentDues,
+  type LoanDues,
+} from "@/lib/loan-collection-dues"
 
 type LoanAccountInfo = {
   loan_account_no: string
@@ -104,6 +113,7 @@ type Transaction = {
   debit_amount: number
   credit_principal_amount: number
   credit_interest_amount: number
+  credit_penal_interest_amount?: number
   balance_after_transaction: number
   remarks: string
 }
@@ -123,6 +133,9 @@ function formatDate(d: string) {
   if (!d) return "---"
   return formatDisplayDate(d)
 }
+
+// Rupee total to 2 decimals without float noise (0.1 + 0.2 → "0.30")
+const roundTotal = (n: number) => (Math.round(n * 100) / 100).toFixed(2)
 
 function LoanCollectionContent() {
   const router = useRouter()
@@ -148,9 +161,17 @@ function LoanCollectionContent() {
   const [amount, setAmount] = useState("")
   const [principalAmount, setPrincipalAmount] = useState("")
   const [interestAmount, setInterestAmount] = useState("")
+  const [penalAmount, setPenalAmount] = useState("")
   const [paymentMode, setPaymentMode] = useState<"CASH" | "TRANSFER">("CASH")
   const [narration, setNarration] = useState("")
   const [selectedInstallments, setSelectedInstallments] = useState<number[]>([])
+
+  // Interest / penal interest due, worked out by the server from the repayment
+  // schedule as on the collection date (lib/loan-collection-dues)
+  const [dues, setDues] = useState<LoanDues | null>(null)
+  const [businessDate, setBusinessDate] = useState("")
+  const [collectionDate, setCollectionDate] = useState("")
+  const [penalGlConfigured, setPenalGlConfigured] = useState(true)
 
   // Submit state
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -269,6 +290,8 @@ function LoanCollectionContent() {
   const resetCollectionForm = () => {
     setPrincipalAmount("")
     setInterestAmount("")
+    setPenalAmount("")
+    setDues(null)
     setNarration("")
     setSelectedInstallments([])
     setPaymentMode("CASH")
@@ -349,13 +372,18 @@ function LoanCollectionContent() {
 
   const isCollectible = (status?: string) => ["ACTIVE", "OVERDUE"].includes(String(status || "").toUpperCase())
 
-  const fetchLoanDetails = async (accNo: string) => {
+  // Loads the schedule, history and the dues as on the collection date (blank = the
+  // business date). Called on account selection, date change and after each collection,
+  // so the figures always come from the latest repayment and collection records.
+  const fetchLoanDetails = async (accNo: string, asOf: string = collectionDate) => {
     // Only the latest request may update the screen, so switching accounts
     // quickly never shows an earlier account's schedule or history
     const seq = ++loanDetailsSeq.current
     setIsLoadingDetails(true)
     try {
-      const res = await fetch(`/api/loans/repayment?loanAccountNo=${encodeURIComponent(accNo)}`)
+      const params = new URLSearchParams({ loanAccountNo: accNo })
+      if (asOf) params.set("asOf", asOf)
+      const res = await fetch(`/api/loans/repayment?${params}`)
       const data = await res.json()
       if (seq !== loanDetailsSeq.current) return
 
@@ -363,6 +391,12 @@ function LoanCollectionContent() {
         setEmiSchedule(data.schedule || [])
         setTransactions(data.transactions || [])
         setLoanSummary(data.summary || {})
+        setDues(data.dues || null)
+        setPenalGlConfigured(data.penal_gl_configured !== false)
+        if (data.business_date) setBusinessDate(data.business_date)
+        if (!asOf && data.dues?.as_of) setCollectionDate(data.dues.as_of)
+      } else {
+        setFormError(data.error)
       }
     } catch (error) {
       console.error("Failed to fetch loan details:", error)
@@ -394,6 +428,11 @@ function LoanCollectionContent() {
       return
     }
 
+    if (!isBusinessDate) {
+      setFormError(`Collections are posted on the business date (${formatDate(businessDate)}). Change the Collection Date to post.`)
+      return
+    }
+
     setIsSubmitting(true)
     setFormError("")
 
@@ -407,8 +446,10 @@ function LoanCollectionContent() {
           payment_mode: paymentMode,
           installment_numbers: selectedInstallments.length > 0 ? selectedInstallments : undefined,
           narration: narration,
-          principal_amount: pNum > 0 || iNum > 0 ? pNum : undefined,
-          interest_amount: pNum > 0 || iNum > 0 ? iNum : undefined,
+          principal_amount: hasBreakup ? pNum : undefined,
+          interest_amount: hasBreakup ? iNum : undefined,
+          penal_interest_amount: hasBreakup ? penNum : undefined,
+          collection_date: collectionDate || undefined,
         })
       })
 
@@ -418,15 +459,14 @@ function LoanCollectionContent() {
 
       setSuccessMessage(
         `Repayment of ${formatCurrency(collectionAmount)} recorded successfully!\n` +
-        `Principal: ${formatCurrency(data.principal_paid)}, Interest: ${formatCurrency(data.interest_paid)}\n` +
+        `Principal: ${formatCurrency(data.principal_paid)}, Interest: ${formatCurrency(data.interest_paid)}` +
+        `, Penal Interest: ${formatCurrency(data.penal_interest_paid || 0)}\n` +
+        (data.penal_interest_waived > 0 ? `Penal interest waived: ${formatCurrency(data.penal_interest_waived)}\n` : "") +
         `Voucher: ${data.voucher_no}, Outstanding: ${formatCurrency(data.outstanding_balance)}`
       )
       setSuccessOpen(true)
 
-      // Reset form — clear breakup fields so the emiSchedule effect recalculates after refresh
-      setAmount(accountInfo.emi_amount.toString())
-      setPrincipalAmount("")
-      setInterestAmount("")
+      // Reset form — the refreshed dues repopulate the amounts
       setNarration("")
       setSelectedInstallments([])
       await fetchLoanDetails(accountInfo.loan_account_no)
@@ -459,99 +499,79 @@ function LoanCollectionContent() {
     )
   }
 
-  // Mirror the API's interest-first allocation to estimate the breakup for a given total
-  const calculateBreakup = (totalAmt: number): { principal: number; interest: number } => {
-    const pending = emiSchedule
-      .filter(e => e.payment_status !== "PAID")
-      .sort((a, b) => a.installment_no - b.installment_no)
-    let remaining = totalAmt
-    let principal = 0
-    let interest = 0
-    for (const inst of pending) {
-      if (remaining <= 0) break
-      const instTotal   = parseFloat(inst.total_installment?.toString()  || "0")
-      const instPrincipal = parseFloat(inst.principal_amount?.toString() || "0")
-      const instInterest  = parseFloat(inst.interest_amount?.toString()  || "0")
-      if (remaining >= instTotal) {
-        principal += instPrincipal
-        interest  += instInterest
-        remaining -= instTotal
-      } else {
-        const interestPortion  = Math.min(remaining, instInterest)
-        const principalPortion = remaining - interestPortion
-        interest  += interestPortion
-        principal += principalPortion
-        remaining = 0
-      }
-    }
-    return { principal, interest }
+  // Fills Principal / Interest / Penal Interest and the total from a split
+  const fillSplit = (split: CollectionSplit) => {
+    setPrincipalAmount(split.principal.toFixed(2))
+    setInterestAmount(split.interest.toFixed(2))
+    setPenalAmount(split.penal.toFixed(2))
+    setAmount(roundTotal(split.principal + split.interest + split.penal))
   }
 
-  // When user types in the total amount field
+  // When the dues are (re)loaded — account selected, collection date changed, or after
+  // a collection — or the instalment selection changes, fill in the amounts due
+  useEffect(() => {
+    if (!dues) return
+    fillSplit(defaultCollection(dues, selectedInstallments))
+  }, [dues, selectedInstallments]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // When user types in the total amount field: penal → overdue interest → overdue
+  // principal → accrued interest → later principal (same split as the server)
   const handleAmountChange = (val: string) => {
     setAmount(val)
-    if (selectedInstallments.length > 0) return // breakup controlled by selection
     const amt = parseFloat(val) || 0
-    if (amt > 0 && emiSchedule.length > 0) {
-      const { principal, interest } = calculateBreakup(amt)
-      setPrincipalAmount(principal.toFixed(2))
-      setInterestAmount(interest.toFixed(2))
+    if (amt > 0 && dues) {
+      const split = splitCollection(dues, amt, selectedInstallments)
+      setPrincipalAmount(split.principal.toFixed(2))
+      setInterestAmount(split.interest.toFixed(2))
+      setPenalAmount(split.penal.toFixed(2))
     } else {
       setPrincipalAmount("")
       setInterestAmount("")
+      setPenalAmount("")
     }
   }
 
-  // When user edits principal → recalculate total
-  const handlePrincipalChange = (val: string) => {
-    setPrincipalAmount(val)
-    const p = parseFloat(val) || 0
-    const i = parseFloat(interestAmount) || 0
-    setAmount((p + i).toFixed(2))
+  // When user edits a component → recalculate total
+  const handleComponentChange = (key: "principal" | "interest" | "penal", val: string) => {
+    const values = { principal: principalAmount, interest: interestAmount, penal: penalAmount, [key]: val }
+    if (key === "principal") setPrincipalAmount(val)
+    else if (key === "interest") setInterestAmount(val)
+    else setPenalAmount(val)
+    setAmount(roundTotal((parseFloat(values.principal) || 0) + (parseFloat(values.interest) || 0) + (parseFloat(values.penal) || 0)))
   }
 
-  // When user edits interest → recalculate total
-  const handleInterestChange = (val: string) => {
-    setInterestAmount(val)
-    const p = parseFloat(principalAmount) || 0
-    const i = parseFloat(val) || 0
-    setAmount((p + i).toFixed(2))
+  // Recalculate the dues as on another collection date
+  const handleCollectionDateChange = (val: string) => {
+    setCollectionDate(val)
+    if (accountInfo && isYmd(val)) fetchLoanDetails(accountInfo.loan_account_no, val)
   }
 
-  // When installment selection changes, sync all three fields from the selection
-  useEffect(() => {
-    if (selectedInstallments.length === 0) return
-    const selected = emiSchedule.filter(e => selectedInstallments.includes(e.installment_no))
-    const p = selected.reduce((s, e) => s + parseFloat(e.principal_amount?.toString() || "0"), 0)
-    const i = selected.reduce((s, e) => s + parseFloat(e.interest_amount?.toString()  || "0"), 0)
-    setAmount((p + i).toFixed(2))
-    setPrincipalAmount(p.toFixed(2))
-    setInterestAmount(i.toFixed(2))
-  }, [selectedInstallments, emiSchedule])
-
-  // When the EMI schedule first loads, auto-calculate breakup for the default amount
-  useEffect(() => {
-    if (emiSchedule.length === 0 || !amount || principalAmount || interestAmount) return
-    const amt = parseFloat(amount) || 0
-    if (amt > 0) {
-      const { principal, interest } = calculateBreakup(amt)
-      setPrincipalAmount(principal.toFixed(2))
-      setInterestAmount(interest.toFixed(2))
-    }
-  }, [emiSchedule]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Derived breakup validation (no extra state needed)
+  // Derived breakup validation (no extra state needed). The server repeats these checks
+  // against its own calculation before posting.
   const pNum = parseFloat(principalAmount) || 0
   const iNum = parseFloat(interestAmount) || 0
+  const penNum = parseFloat(penalAmount) || 0
   const aNum = parseFloat(amount) || 0
-  const breakupError =
-    principalAmount !== "" && interestAmount !== ""
-      ? pNum < 0 || iNum < 0
-        ? "Principal and Interest cannot be negative"
-        : Math.abs(aNum - (pNum + iNum)) > 0.01
-        ? `Total mismatch: ${formatCurrency(pNum + iNum)} ≠ Collection Amount ${formatCurrency(aNum)}`
-        : ""
-      : ""
+  const hasBreakup = principalAmount !== "" || interestAmount !== "" || penalAmount !== ""
+  const isBusinessDate = !collectionDate || !businessDate || collectionDate === businessDate
+  const breakupError = (() => {
+    if (!hasBreakup) return ""
+    if (pNum < 0 || iNum < 0 || penNum < 0) return "Principal, Interest and Penal Interest cannot be negative"
+    if (Math.abs(aNum - (pNum + iNum + penNum)) > 0.005) {
+      return `Total mismatch: ${formatCurrency(pNum + iNum + penNum)} ≠ Collection Amount ${formatCurrency(aNum)}`
+    }
+    if (dues) {
+      const { error } = allocateCollection(dues, { principal: pNum, interest: iNum, penal: penNum }, selectedInstallments)
+      if (error) return error
+    }
+    if (penNum > 0 && !penalGlConfigured) return "Penal interest GL account is not configured for this loan scheme"
+    return ""
+  })()
+
+  const duesByNo = new Map<number, InstallmentDues>((dues?.installments || []).map((x) => [x.installment_no, x]))
+  const calcRows = (dues?.installments || []).filter(
+    (x) => x.stage !== "PAID" && (x.interest_due > 0 || x.penal_due > 0 || x.overdue_days > 0)
+  )
 
   return (
     <DashboardWrapper>
@@ -806,6 +826,7 @@ function LoanCollectionContent() {
                             <TableHead>Debit</TableHead>
                             <TableHead>Principal</TableHead>
                             <TableHead>Interest</TableHead>
+                            <TableHead>Penal</TableHead>
                             <TableHead>Balance</TableHead>
                           </TableRow>
                         </TableHeader>
@@ -825,6 +846,9 @@ function LoanCollectionContent() {
                               </TableCell>
                               <TableCell className="text-teal-600">
                                 {parseFloat(txn.credit_interest_amount?.toString()) > 0 ? formatCurrency(txn.credit_interest_amount) : '---'}
+                              </TableCell>
+                              <TableCell className="text-teal-600">
+                                {parseFloat(txn.credit_penal_interest_amount?.toString() || "0") > 0 ? formatCurrency(txn.credit_penal_interest_amount || 0) : '---'}
                               </TableCell>
                               <TableCell className="font-mono">{formatCurrency(txn.balance_after_transaction)}</TableCell>
                             </TableRow>
@@ -852,7 +876,16 @@ function LoanCollectionContent() {
                     <CardDescription>Enter loan collection details</CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-4">
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                      <div className="space-y-2">
+                        <Label htmlFor="collection-date">Collection Date *</Label>
+                        <Input
+                          id="collection-date"
+                          type="date"
+                          value={collectionDate}
+                          onChange={(e) => handleCollectionDateChange(e.target.value)}
+                        />
+                      </div>
                       <div className="space-y-2">
                         <Label>Collection Amount *</Label>
                         <Input
@@ -879,14 +912,19 @@ function LoanCollectionContent() {
                         </Select>
                       </div>
                     </div>
+                    {!isBusinessDate && (
+                      <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-sm text-amber-700 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                        Dues shown as on {formatDate(collectionDate)}. Collections are posted on the business date ({formatDate(businessDate)}).
+                      </p>
+                    )}
 
-                    {/* Principal / Interest breakup */}
-                    {(principalAmount !== "" || interestAmount !== "") && (
+                    {/* Principal / Interest / Penal Interest breakup */}
+                    {hasBreakup && (
                       <div className="rounded-lg border bg-muted/40 p-3 space-y-3">
                         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                           Amount Breakup
                         </p>
-                        <div className="grid grid-cols-2 gap-3">
+                        <div className="grid grid-cols-3 gap-3">
                           <div className="space-y-1">
                             <Label htmlFor="principal-amt" className="text-xs">Principal</Label>
                             <Input
@@ -896,7 +934,7 @@ function LoanCollectionContent() {
                               step="0.01"
                               placeholder="0.00"
                               value={principalAmount}
-                              onChange={(e) => handlePrincipalChange(e.target.value)}
+                              onChange={(e) => handleComponentChange("principal", e.target.value)}
                               className={NO_SPINNER_CLASS}
                               {...noStepProps}
                             />
@@ -910,7 +948,21 @@ function LoanCollectionContent() {
                               step="0.01"
                               placeholder="0.00"
                               value={interestAmount}
-                              onChange={(e) => handleInterestChange(e.target.value)}
+                              onChange={(e) => handleComponentChange("interest", e.target.value)}
+                              className={NO_SPINNER_CLASS}
+                              {...noStepProps}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label htmlFor="penal-amt" className="text-xs">Penal Interest</Label>
+                            <Input
+                              id="penal-amt"
+                              type="amount"
+                              min="0"
+                              step="0.01"
+                              placeholder="0.00"
+                              value={penalAmount}
+                              onChange={(e) => handleComponentChange("penal", e.target.value)}
                               className={NO_SPINNER_CLASS}
                               {...noStepProps}
                             />
@@ -920,7 +972,101 @@ function LoanCollectionContent() {
                           <p className="text-xs text-destructive">{breakupError}</p>
                         ) : (
                           <p className="text-xs text-muted-foreground">
-                            Principal + Interest = {formatCurrency(pNum + iNum)}
+                            Principal + Interest + Penal Interest = {formatCurrency(pNum + iNum + penNum)}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* How interest and penal interest were worked out */}
+                    {dues && (
+                      <div className="rounded-lg border p-3 space-y-2">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                            Interest &amp; Penal Interest as on {formatDate(dues.as_of)}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            Interest {dues.interest_rate}% p.a. · Penal {dues.penal_rate}% p.a.
+                            {dues.penalty_grace_days > 0 ? ` after ${dues.penalty_grace_days} grace day(s)` : ""}
+                            {" "}· days/{dues.days_in_year}
+                          </p>
+                        </div>
+                        {calcRows.length === 0 ? (
+                          <p className="text-sm text-muted-foreground">No interest or penal interest due as on this date.</p>
+                        ) : (
+                          <div className="max-h-[260px] overflow-auto">
+                            <Table>
+                              <TableHeader>
+                                <TableRow>
+                                  <TableHead>S.no #</TableHead>
+                                  <TableHead>Due Date</TableHead>
+                                  <TableHead>Interest Period</TableHead>
+                                  <TableHead className="text-right">Days</TableHead>
+                                  <TableHead className="text-right">Interest</TableHead>
+                                  <TableHead className="text-right">Overdue Days</TableHead>
+                                  <TableHead className="text-right">Penal Days</TableHead>
+                                  <TableHead className="text-right">Overdue Principal</TableHead>
+                                  <TableHead className="text-right">Penal Interest</TableHead>
+                                </TableRow>
+                              </TableHeader>
+                              <TableBody>
+                                {calcRows.map((x) => (
+                                  <TableRow key={x.installment_no}>
+                                    <TableCell className="font-medium">{x.installment_no}</TableCell>
+                                    <TableCell>{formatDate(x.due_date)}</TableCell>
+                                    <TableCell className="text-xs">
+                                      {x.interest_from && x.interest_to
+                                        ? `${formatDate(x.interest_from)} – ${formatDate(x.interest_to)}`
+                                        : "---"}
+                                      <span className="block text-muted-foreground">
+                                        {x.interest_basis === "SCHEDULED"
+                                          ? "Scheduled interest"
+                                          : x.interest_basis === "ACCRUED"
+                                          ? `Accrued on ${formatCurrency(x.interest_base)}`
+                                          : ""}
+                                        {x.interest_paid > 0 ? ` · ${formatCurrency(x.interest_paid)} collected` : ""}
+                                      </span>
+                                    </TableCell>
+                                    <TableCell className="text-right">{x.interest_days || "---"}</TableCell>
+                                    <TableCell className="text-right">{formatCurrency(x.interest_due)}</TableCell>
+                                    <TableCell className="text-right">{x.overdue_days || "---"}</TableCell>
+                                    <TableCell className="text-right">{x.penal_days || "---"}</TableCell>
+                                    <TableCell className="text-right">{x.overdue_days > 0 ? formatCurrency(x.principal_unpaid) : "---"}</TableCell>
+                                    <TableCell className="text-right">
+                                      {formatCurrency(x.penal_due)}
+                                      {x.penal_carried > 0 && (
+                                        <span className="block text-xs text-muted-foreground">
+                                          incl. {formatCurrency(x.penal_carried)} carried
+                                        </span>
+                                      )}
+                                    </TableCell>
+                                  </TableRow>
+                                ))}
+                              </TableBody>
+                            </Table>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-2 gap-2 border-t pt-2 text-sm sm:grid-cols-4">
+                          <div>
+                            <span className="text-xs text-muted-foreground">Overdue Principal</span>
+                            <p className="font-medium">{formatCurrency(dues.totals.principal_overdue)}</p>
+                          </div>
+                          <div>
+                            <span className="text-xs text-muted-foreground">Interest Due</span>
+                            <p className="font-medium">{formatCurrency(dues.totals.interest_due)}</p>
+                          </div>
+                          <div>
+                            <span className="text-xs text-muted-foreground">Penal Interest Due</span>
+                            <p className="font-medium text-red-600">{formatCurrency(dues.totals.penal_due)}</p>
+                          </div>
+                          <div>
+                            <span className="text-xs text-muted-foreground">Amount to Close Loan</span>
+                            <p className="font-medium">{formatCurrency(dues.totals.payoff_amount)}</p>
+                          </div>
+                        </div>
+                        {dues.totals.penal_due > 0 && !penalGlConfigured && (
+                          <p className="text-xs text-destructive">
+                            Penal interest GL account is not configured for this loan scheme — penal interest cannot be collected.
                           </p>
                         )}
                       </div>
@@ -949,20 +1095,17 @@ function LoanCollectionContent() {
                       <Button
                         variant="outline"
                         onClick={() => {
-                          const defaultAmt = accountInfo.emi_amount
-                          setAmount(defaultAmt.toString())
                           setNarration("")
                           setSelectedInstallments([])
-                          const { principal, interest } = calculateBreakup(defaultAmt)
-                          setPrincipalAmount(principal.toFixed(2))
-                          setInterestAmount(interest.toFixed(2))
+                          setFormError("")
+                          if (dues) fillSplit(defaultCollection(dues, []))
                         }}
                       >
                         Reset
                       </Button>
                       <Button
                         onClick={processCollection}
-                        disabled={isSubmitting || !isCollectible(accountInfo.application_status)}
+                        disabled={isSubmitting || isLoadingDetails || !isBusinessDate || !isCollectible(accountInfo.application_status)}
                       >
                         {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                         <CreditCard className="mr-2 h-4 w-4" />
@@ -996,6 +1139,7 @@ function LoanCollectionContent() {
                               <TableHead>Due Amount</TableHead>
                               <TableHead>Principal</TableHead>
                               <TableHead>Interest</TableHead>
+                              <TableHead>Collected</TableHead>
                               <TableHead>Status</TableHead>
                             </TableRow>
                           </TableHeader>
@@ -1023,6 +1167,18 @@ function LoanCollectionContent() {
                                 <TableCell className="font-semibold">{formatCurrency(emi.total_installment)}</TableCell>
                                 <TableCell>{formatCurrency(emi.principal_amount)}</TableCell>
                                 <TableCell>{formatCurrency(emi.interest_amount)}</TableCell>
+                                <TableCell className="text-xs">
+                                  {(() => {
+                                    const d = duesByNo.get(Number(emi.installment_no))
+                                    if (!d || emi.payment_status === "PAID") return "---"
+                                    const got = d.principal_paid + d.interest_paid + d.penal_paid
+                                    return got > 0 ? (
+                                      <span title={`Principal ${formatCurrency(d.principal_paid)} · Interest ${formatCurrency(d.interest_paid)} · Penal ${formatCurrency(d.penal_paid)}`}>
+                                        {formatCurrency(got)} <span className="text-muted-foreground">(part)</span>
+                                      </span>
+                                    ) : "---"
+                                  })()}
+                                </TableCell>
                                 <TableCell>
                                   <Badge className={
                                     emi.payment_status === "PAID" ? "bg-teal-100 text-teal-700" :

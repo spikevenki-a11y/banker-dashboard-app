@@ -144,7 +144,7 @@ export async function POST(request: NextRequest) {
     const narration  = disposal_type === "SALE"
       ? `Asset Sale - ${asset.asset_name} (${asset.serial_number})`
       : `Asset Scrap/Disposal - ${asset.asset_name} (${asset.serial_number})`
-    const assetRef   = asset.serial_number  // asset serial as ref_account_id (like account_number in other modules)
+    const assetRef   = asset.asset_id  // asset serial as ref_account_id (like account_number in other modules)
 
     if (disposal_type === "SALE" && saleAmount > 0) {
       // DR: Cash — ref_account_id = '0' (cash lines always use '0'). Cash vouchers only:

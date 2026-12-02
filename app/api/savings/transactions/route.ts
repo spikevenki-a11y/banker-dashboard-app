@@ -4,6 +4,7 @@ import pool from "@/lib/connection/db"
 import { parseSelectedBatch, validateSelectedBatch, BatchValidationError } from "@/lib/validate-batch"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
 import { formatCurrency } from "@/lib/number-format"
+import { hasPendingSavingsClosure, PENDING_CLOSURE_MESSAGE } from "@/lib/savings-closure"
 
 export async function GET(request: NextRequest) {
   const session = await getSession()
@@ -100,6 +101,11 @@ export async function POST(request: NextRequest) {
       if (account.account_status?.toUpperCase() !== "ACTIVE") {
         await client.query("ROLLBACK")
         return NextResponse.json({ error: "Account is not active" }, { status: 400 })
+      }
+
+      if (await hasPendingSavingsClosure(client, accountNumber, account.branch_id)) {
+        await client.query("ROLLBACK")
+        return NextResponse.json({ error: PENDING_CLOSURE_MESSAGE(accountNumber) }, { status: 400 })
       }
 
       let newBalance: number

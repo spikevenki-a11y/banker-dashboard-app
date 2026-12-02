@@ -3,6 +3,7 @@ import pool from "@/lib/connection/db"
 import { activatePendingDepositAccount } from "@/lib/deposit-account-status"
 import { getSession } from "@/lib/auth/session"
 import { applyApprovedShareTransactions } from "@/lib/share-balance"
+import { closeSavingsAccountsForApprovedBatch } from "@/lib/savings-closure"
 
 export async function POST(req: Request) {
   const u = await getSession()
@@ -90,6 +91,8 @@ export async function POST(req: Request) {
           [txn.running_balance, txn.account_number, u.branch]
         )
       }
+      // Accounts closed by this voucher: zero out, mark CLOSED, stamp the close date
+      await closeSavingsAccountsForApprovedBatch(client, batchId, u.branch)
 
       // ── 3. Share transactions: PENDING → COMPLETED + update share balances ──
       await client.query(

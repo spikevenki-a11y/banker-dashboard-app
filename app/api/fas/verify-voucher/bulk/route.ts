@@ -4,6 +4,7 @@ import { activatePendingDepositAccount } from "@/lib/deposit-account-status"
 import { PoolClient } from "pg"
 import { getSession } from "@/lib/auth/session"
 import { applyApprovedShareTransactions } from "@/lib/share-balance"
+import { closeSavingsAccountsForApprovedBatch } from "@/lib/savings-closure"
 
 // ── Core logic extracted so it can run per-batch ─────────────────────────
 async function processBatch(
@@ -78,6 +79,8 @@ async function processBatch(
         [txn.running_balance, txn.account_number, branchId]
       )
     }
+    // Accounts closed by this voucher: zero out, mark CLOSED, stamp the close date
+    await closeSavingsAccountsForApprovedBatch(client, batchId, branchId)
 
     // 3. Share transactions → COMPLETED + update share balances
     await client.query(
