@@ -2,8 +2,92 @@ import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
+import { effectiveFrequency, frequencyMonths, isRepaymentMethod } from "@/lib/loan-repayment-schedule"
+import {
+  allocateCollection,
+  applyCollection,
+  collectionScope,
+  computeLoanDues,
+  isYmd,
+  splitCollection,
+  type CollectionSplit,
+  type DuesScheduleRow,
+  type LoanDues,
+} from "@/lib/loan-collection-dues"
+import { add, parseAmountInput, sub, toPaise, toRupees, toSql, ZERO_PAISE } from "@/lib/money"
 
-// GET: Get repayment schedule and details
+type Queryable = { query: (text: string, params?: any[]) => Promise<{ rows: any[] }> }
+
+const MIGRATION_HINT =
+  "Loan collection needs the database update scripts/093_loan_collection_interest.sql. Please ask the administrator to run it."
+
+// Loan, sanction and scheme settings the interest / penal interest calculation uses.
+// Rates come from the loan's sanction (interest) and its scheme (penal), never hardcoded.
+async function loadLoanContext(db: Queryable, loanAccountNo: string, branchId: string) {
+  const { rows } = await db.query(
+    `SELECT la.loan_application_id,
+            la.application_status,
+            COALESCE(lsd.interest_rate, sch.interest_rate) AS interest_rate,
+            lsd.repayment_method,
+            lsd.repayment_type AS repayment_frequency,
+            sch.penal_interest_rate,
+            sch.penalty_grace_days,
+            sch.interest_calculation_method,
+            sch.interest_rounding,
+            sch.loan_gl_account,
+            sch.interest_income_gl_account,
+            sch.penal_interest_gl_account,
+            disb.disbursement_date
+     FROM loan_transaction_details ref
+     JOIN loan_applications la ON la.reference_no = ref.reference_no
+     LEFT JOIN LATERAL (
+       SELECT * FROM loan_schemes s
+       WHERE s.scheme_id = la.scheme_id
+       ORDER BY (s.branch_id::text = la.branch_id::text) DESC
+       LIMIT 1
+     ) sch ON true
+     LEFT JOIN LATERAL (
+       SELECT * FROM loan_sanction_details s
+       WHERE s.loan_application_id = la.loan_application_id
+       ORDER BY s.sanction_date DESC NULLS LAST, s.created_at DESC NULLS LAST
+       LIMIT 1
+     ) lsd ON true
+     LEFT JOIN LATERAL (
+       SELECT TO_CHAR(MIN(d.transaction_date), 'YYYY-MM-DD') AS disbursement_date
+       FROM loan_transaction_details d
+       WHERE d.loan_account_no = $1 AND d.transaction_type = 'DISBURSEMENT'
+     ) disb ON true
+     WHERE ref.loan_account_no = $1 AND ref.branch_id = $2 AND ref.reference_no IS NOT NULL
+     LIMIT 1`,
+    [loanAccountNo, branchId]
+  )
+  const ctx = rows[0]
+  if (!ctx || !ctx.loan_gl_account) return null
+  // Months in one repayment period: from the sanctioned frequency; loans sanctioned
+  // before Repayment Type existed have the earlier monthly EMI schedule
+  const periodMonths = isRepaymentMethod(ctx.repayment_method)
+    ? frequencyMonths(effectiveFrequency(ctx.repayment_method, ctx.repayment_frequency))
+    : 1
+  return { ...ctx, periodMonths }
+}
+
+type LoanContext = NonNullable<Awaited<ReturnType<typeof loadLoanContext>>>
+
+function duesFor(rows: DuesScheduleRow[], ctx: LoanContext, asOf: string): LoanDues {
+  return computeLoanDues(rows, {
+    asOf,
+    disbursementDate: ctx.disbursement_date,
+    annualRate: ctx.interest_rate,
+    penalRate: ctx.penal_interest_rate,
+    penaltyGraceDays: ctx.penalty_grace_days,
+    periodMonths: ctx.periodMonths,
+    interestMethod: ctx.interest_calculation_method,
+    rounding: ctx.interest_rounding,
+  })
+}
+
+// GET: repayment schedule, transactions, and the interest / penal interest due as on
+// the collection date (?asOf=YYYY-MM-DD, default the business date)
 export async function GET(request: NextRequest) {
   const session = await getSession()
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
@@ -12,22 +96,27 @@ export async function GET(request: NextRequest) {
     const branchId = session.branch
     const { searchParams } = new URL(request.url)
     const loanAccountNo = searchParams.get("loanAccountNo")
+    const asOfParam = searchParams.get("asOf")
 
     if (!loanAccountNo) {
       return NextResponse.json({ error: "Loan account number is required" }, { status: 400 })
     }
+    if (asOfParam && !isYmd(asOfParam)) {
+      return NextResponse.json({ error: "Invalid collection date" }, { status: 400 })
+    }
+    const asOf = asOfParam || session.businessDate
 
     // Get repayment schedule
     const { rows: schedule } = await pool.query(
-      `SELECT * FROM loan_repayment_schedule_details 
-       WHERE loan_account_no = $1 
+      `SELECT * FROM loan_repayment_schedule_details
+       WHERE loan_account_no = $1
        ORDER BY installment_no ASC`,
       [loanAccountNo]
     )
 
     // Get loan transactions
     const { rows: transactions } = await pool.query(
-      `SELECT * FROM loan_transaction_details 
+      `SELECT * FROM loan_transaction_details
        WHERE loan_account_no = $1 AND branch_id = $2
        ORDER BY transaction_date DESC, created_at DESC`,
       [loanAccountNo, branchId]
@@ -35,7 +124,7 @@ export async function GET(request: NextRequest) {
 
     // Get loan summary
     const { rows: summary } = await pool.query(
-      `SELECT 
+      `SELECT
          COUNT(*) FILTER (WHERE payment_status = 'PAID') as paid_installments,
          COUNT(*) FILTER (WHERE payment_status = 'PENDING') as pending_installments,
          COUNT(*) FILTER (WHERE payment_status = 'OVERDUE') as overdue_installments,
@@ -49,10 +138,16 @@ export async function GET(request: NextRequest) {
       [loanAccountNo]
     )
 
+    const ctx = await loadLoanContext(pool, loanAccountNo, branchId)
+    const dues = ctx ? duesFor(schedule, ctx, asOf) : null
+
     return NextResponse.json({
       schedule,
       transactions,
-      summary: summary[0] || {}
+      summary: summary[0] || {},
+      business_date: session.businessDate,
+      dues,
+      penal_gl_configured: !!ctx?.penal_interest_gl_account,
     })
   } catch (error: any) {
     console.error("Failed to fetch repayment details:", error)
@@ -60,7 +155,15 @@ export async function GET(request: NextRequest) {
   }
 }
 
-// POST: Record loan repayment
+// Amount from the request body as paise; undefined when not sent, null when invalid
+function optionalAmount(v: unknown) {
+  if (v === undefined || v === null || v === "") return undefined
+  return parseAmountInput(v)
+}
+
+// POST: Record loan repayment. Interest and penal interest are worked out here from the
+// repayment schedule as on the business date; the amounts collected are checked against
+// them so nothing is charged twice or more than is due.
 export async function POST(request: NextRequest) {
   const session = await getSession()
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
@@ -80,6 +183,8 @@ export async function POST(request: NextRequest) {
       narration,
       principal_amount, // Optional: explicit principal breakup from UI
       interest_amount,  // Optional: explicit interest breakup from UI
+      penal_interest_amount, // Optional: explicit penal interest from UI
+      collection_date, // Optional: the date the UI calculated dues for
     } = body
 
     if (!loan_account_no || !payment_amount || !payment_mode) {
@@ -93,64 +198,59 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid payment mode" }, { status: 400 })
     }
 
-    const payAmt = Math.round(parseFloat(payment_amount) * 100) / 100
-    if (!Number.isFinite(payAmt) || payAmt <= 0) {
+    const payAmt = parseAmountInput(payment_amount)
+    if (payAmt === null || payAmt <= 0) {
       return NextResponse.json({ error: "Payment amount must be greater than zero" }, { status: 400 })
     }
 
-    // Validate explicit breakup if provided
-    if (principal_amount !== undefined && interest_amount !== undefined) {
-      const p = parseFloat(principal_amount)
-      const i = parseFloat(interest_amount)
-      if (!Number.isFinite(p) || !Number.isFinite(i) || p < 0 || i < 0) {
-        return NextResponse.json({ error: "Principal and Interest cannot be negative" }, { status: 400 })
+    if (collection_date && collection_date !== businessDate) {
+      return NextResponse.json(
+        { error: `Collections are posted on the business date (${businessDate}). Recalculate the dues as on that date.` },
+        { status: 400 }
+      )
+    }
+
+    // Explicit breakup, if any of it was sent
+    const pIn = optionalAmount(principal_amount)
+    const iIn = optionalAmount(interest_amount)
+    const penIn = optionalAmount(penal_interest_amount)
+    if (pIn === null || iIn === null || penIn === null) {
+      return NextResponse.json({ error: "Principal, Interest and Penal Interest must be valid amounts" }, { status: 400 })
+    }
+    const explicitBreakup = pIn !== undefined || iIn !== undefined || penIn !== undefined
+    if (explicitBreakup) {
+      const parts = [pIn ?? ZERO_PAISE, iIn ?? ZERO_PAISE, penIn ?? ZERO_PAISE]
+      if (parts.some((p) => p < 0)) {
+        return NextResponse.json({ error: "Principal, Interest and Penal Interest cannot be negative" }, { status: 400 })
       }
-      const sum = p + i
-      if (Math.abs(sum - payAmt) > 0.01) {
+      if (add(...parts) !== payAmt) {
         return NextResponse.json(
-          { error: "Principal + Interest must equal total payment amount" },
+          { error: "Principal + Interest + Penal Interest must equal total payment amount" },
           { status: 400 }
         )
       }
     }
+
+    const selected: number[] | null =
+      Array.isArray(installment_numbers) && installment_numbers.length > 0
+        ? installment_numbers.map(Number).filter(Number.isFinite)
+        : null
 
     const dayendErr = await checkDayEndRestriction(branchId, businessDate)
     if (dayendErr) return dayendErr
 
     await client.query("BEGIN")
 
-    // Get loan application details
-    const { rows: loans } = await client.query(
-      `SELECT la.*, ls.loan_gl_account, ls.interest_income_gl_account
-       FROM loan_applications la
-       JOIN loan_schemes ls ON la.scheme_id = ls.scheme_id
-       WHERE la.reference_no = SUBSTRING($1 FROM 1 FOR 2) || SUBSTRING($1 FROM 3 FOR 8)
-         OR EXISTS (
-           SELECT 1 FROM loan_transaction_details ltd 
-           WHERE ltd.loan_account_no = $1 AND ltd.branch_id = $2
-         )`,
-      [loan_account_no, branchId]
-    )
-
-    // Get scheme details via transaction
-    const { rows: loanInfo } = await client.query(
-      `SELECT DISTINCT la.loan_application_id,ls.loan_gl_account, ls.interest_income_gl_account
-       FROM loan_transaction_details ltd
-       JOIN loan_applications la ON ltd.reference_no = la.reference_no
-       JOIN loan_schemes ls ON la.scheme_id = ls.scheme_id
-       WHERE ltd.loan_account_no = $1 AND ltd.branch_id = $2
-       LIMIT 1`,
-      [loan_account_no, branchId]
-    )
-
-    if (loanInfo.length === 0) {
+    const ctx = await loadLoanContext(client, loan_account_no, branchId)
+    if (!ctx) {
       await client.query("ROLLBACK")
       return NextResponse.json({ error: "Loan account not found" }, { status: 404 })
     }
 
-    const loanGL = loanInfo[0].loan_gl_account
-    const interestGL = loanInfo[0].interest_income_gl_account
-    const loanApplicationId = loanInfo[0].loan_application_id
+    const loanGL = ctx.loan_gl_account
+    const interestGL = ctx.interest_income_gl_account
+    const penalGL = ctx.penal_interest_gl_account
+    const loanApplicationId = ctx.loan_application_id
 
     // Lock the loan so concurrent collections on the same account are serialised
     const { rows: [loanRow] } = await client.query(
@@ -171,44 +271,81 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Get pending installments
-    let installmentsToProcess = []
-    if (installment_numbers && installment_numbers.length > 0) {
-      const { rows } = await client.query(
-        `SELECT * FROM loan_repayment_schedule_details
-         WHERE loan_account_no = $1 AND installment_no = ANY($2) AND payment_status IN ('PENDING', 'OVERDUE')
-         ORDER BY installment_no ASC
-         FOR UPDATE`,
-        [loan_account_no, installment_numbers]
-      )
-      installmentsToProcess = rows
-    } else {
-      // Auto-select pending installments
-      const { rows } = await client.query(
-        `SELECT * FROM loan_repayment_schedule_details
-         WHERE loan_account_no = $1 AND payment_status IN ('PENDING', 'OVERDUE')
-         ORDER BY installment_no ASC
-         FOR UPDATE`,
-        [loan_account_no]
-      )
-      installmentsToProcess = rows
-    }
+    // Latest schedule (with amounts already collected), locked for this collection
+    const { rows: scheduleRows } = await client.query(
+      `SELECT * FROM loan_repayment_schedule_details
+       WHERE loan_account_no = $1
+       ORDER BY installment_no ASC
+       FOR UPDATE`,
+      [loan_account_no]
+    )
 
-    if (installmentsToProcess.length === 0) {
+    // Authoritative dues as on the business date
+    const dues = duesFor(scheduleRows, ctx, businessDate)
+
+    if (collectionScope(dues, selected).length === 0) {
       await client.query("ROLLBACK")
       return NextResponse.json({ error: "No pending installments found" }, { status: 400 })
     }
 
-    // The payment cannot exceed the dues it is allocated against, otherwise the cash
-    // debit would be larger than the principal + interest credits
-    const totalDue = installmentsToProcess.reduce((s: number, r: any) => s + (parseFloat(r.total_installment) || 0), 0)
-    if (payAmt > totalDue + 0.01) {
+    // Split: as entered, or penal → overdue interest → overdue principal → accrued
+    // interest → later principal
+    let split: CollectionSplit
+    if (explicitBreakup) {
+      split = {
+        principal: toRupees(pIn ?? ZERO_PAISE),
+        interest: toRupees(iIn ?? ZERO_PAISE),
+        penal: toRupees(penIn ?? ZERO_PAISE),
+      }
+    } else {
+      const auto = splitCollection(dues, toRupees(payAmt), selected)
+      if (auto.excess > 0) {
+        await client.query("ROLLBACK")
+        const due = toRupees(sub(payAmt, toPaise(auto.excess)))
+        return NextResponse.json(
+          { error: `Payment amount exceeds the pending dues (₹${due.toFixed(2)})` },
+          { status: 400 }
+        )
+      }
+      split = { principal: auto.principal, interest: auto.interest, penal: auto.penal }
+    }
+
+    // Each component must not exceed what is due — stops duplicate interest / penal
+    const { allocations, error: allocError } = allocateCollection(dues, split, selected)
+    if (allocError) {
+      await client.query("ROLLBACK")
+      return NextResponse.json({ error: allocError }, { status: 400 })
+    }
+
+    const finalPrincipalPaid = toPaise(split.principal)
+    const finalInterestPaid = toPaise(split.interest)
+    const finalPenalPaid = toPaise(split.penal)
+
+    if (finalPenalPaid > 0 && !penalGL) {
       await client.query("ROLLBACK")
       return NextResponse.json(
-        { error: `Payment amount exceeds the pending dues (₹${totalDue.toFixed(2)})` },
+        { error: "Penal interest GL account is not configured for this loan scheme" },
         { status: 400 }
       )
     }
+
+    // Get current balance (tracks remaining principal only)
+    const { rows: balanceRows } = await client.query(
+      `SELECT COALESCE(balance_after_transaction, 0) as balance
+       FROM loan_transaction_details
+       WHERE loan_account_no = $1
+       ORDER BY created_at DESC LIMIT 1`,
+      [loan_account_no]
+    )
+    const currentBalance = toPaise(balanceRows[0]?.balance || "0")
+    if (finalPrincipalPaid > currentBalance) {
+      await client.query("ROLLBACK")
+      return NextResponse.json(
+        { error: `Principal (₹${toSql(finalPrincipalPaid)}) exceeds the outstanding balance (₹${toSql(currentBalance)})` },
+        { status: 400 }
+      )
+    }
+    const newBalance = sub(currentBalance, finalPrincipalPaid)
 
     // Create batch for GL entries
     const { rows: [batch] } = await client.query(`
@@ -237,146 +374,84 @@ export async function POST(request: NextRequest) {
       ) VALUES ($1, $2, $3, $4, $5, $6, 'PENDING')
     `, [businessDate, branchId, batchId, voucherNo, payment_mode, session.userId])
 
-    // Process payment across installments
-    let remainingAmount = payAmt
-    let totalPrincipalPaid = 0
-    let totalInterestPaid = 0
-    const paidInstallments = []
+    const insertLine = (accountcode: string, refAccount: string, debit: string, credit: string, lineNarration: string) =>
+      client.query(`
+        INSERT INTO gl_batch_lines (
+          branch_id, batch_id, business_date,
+          accountcode, ref_account_id,
+          debit_amount, credit_amount,
+          voucher_id, narration, created_by
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `, [branchId, batchId, businessDate, accountcode, refAccount, debit, credit, voucherNo, lineNarration, session.userId])
 
-    for (const inst of installmentsToProcess) {
-      if (remainingAmount <= 0) break
-
-      const installmentAmount = parseFloat(inst.total_installment)
-      const principalAmount = parseFloat(inst.principal_amount)
-      const interestAmount = parseFloat(inst.interest_amount)
-
-      if (remainingAmount >= installmentAmount) {
-        // Full payment of this installment
-        totalPrincipalPaid += principalAmount
-        totalInterestPaid += interestAmount
-        remainingAmount -= installmentAmount
-
-        await client.query(
-          `UPDATE loan_repayment_schedule_details 
-           SET payment_status = 'PAID'
-           WHERE loan_account_no = $1 AND installment_no = $2`,
-          [loan_account_no, inst.installment_no]
-        )
-        paidInstallments.push(inst.installment_no)
-      } else {
-        // Partial payment - allocate to interest first, then principal
-        const interestPortion = Math.min(remainingAmount, interestAmount)
-        const principalPortion = remainingAmount - interestPortion
-        totalInterestPaid += interestPortion
-        totalPrincipalPaid += principalPortion
-        remainingAmount = 0
-        // Keep as pending (partial payment)
-      }
-    }
-
-    // Use UI-provided breakup if supplied and valid, otherwise use schedule-derived totals
-    const finalPrincipalPaid = Math.round(
-      (principal_amount !== undefined ? parseFloat(principal_amount) : totalPrincipalPaid) * 100
-    ) / 100
-    const finalInterestPaid = Math.round(
-      (interest_amount !== undefined ? parseFloat(interest_amount) : totalInterestPaid) * 100
-    ) / 100
-
-    // Ledger consistency: DR Cash/Bank must equal CR Principal + CR Interest
-    if (Math.abs(finalPrincipalPaid + finalInterestPaid - payAmt) > 0.01) {
-      await client.query("ROLLBACK")
-      return NextResponse.json(
-        { error: "Principal + Interest must equal total payment amount" },
-        { status: 400 }
-      )
-    }
-
-    // GL Entries
-    // Debit Cash/Bank (Asset increases)
+    // GL Entries: DR Cash/Bank = CR Principal + CR Interest + CR Penal Interest
     const cashGlAccount = payment_mode === 'CASH' ? '23100000' : '11100000'
-    await client.query(`
-      INSERT INTO gl_batch_lines (
-        branch_id, batch_id, business_date,
-        accountcode, ref_account_id,
-        debit_amount, credit_amount,
-        voucher_id, narration, created_by
-      ) VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9)
-    `, [
-      branchId, batchId, businessDate,
-      cashGlAccount, '0',
-      payAmt,
-      voucherNo,
-      narration || "Loan Repayment",
-      session.userId
-    ])
-
-    // Credit Loan GL (principal - Asset decreases)
+    await insertLine(cashGlAccount, '0', toSql(payAmt), "0", narration || "Loan Repayment")
     if (finalPrincipalPaid > 0) {
-      await client.query(`
-        INSERT INTO gl_batch_lines (
-          branch_id, batch_id, business_date,
-          accountcode, ref_account_id,
-          debit_amount, credit_amount,
-          voucher_id, narration, created_by
-        ) VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)
-      `, [
-        branchId, batchId, businessDate,
-        loanGL, loan_account_no,
-        finalPrincipalPaid,
-        voucherNo,
-        "Principal Repayment",
-        session.userId
-      ])
+      await insertLine(loanGL, loan_account_no, "0", toSql(finalPrincipalPaid), "Principal Repayment")
     }
-
-    // Credit Interest Income GL
     if (finalInterestPaid > 0) {
-      await client.query(`
-        INSERT INTO gl_batch_lines (
-          branch_id, batch_id, business_date,
-          accountcode, ref_account_id,
-          debit_amount, credit_amount,
-          voucher_id, narration, created_by
-        ) VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)
-      `, [
-        branchId, batchId, businessDate,
-        interestGL, loan_account_no,
-        finalInterestPaid,
-        voucherNo,
-        "Interest Receipt",
-        session.userId
-      ])
+      await insertLine(interestGL, loan_account_no, "0", toSql(finalInterestPaid), "Interest Receipt")
+    }
+    if (finalPenalPaid > 0) {
+      await insertLine(penalGL, loan_account_no, "0", toSql(finalPenalPaid), "Penal Interest Receipt")
     }
 
-    // Get current balance (tracks remaining principal only)
-    const { rows: balanceRows } = await client.query(
-      `SELECT COALESCE(balance_after_transaction, 0) as balance
-       FROM loan_transaction_details
-       WHERE loan_account_no = $1
-       ORDER BY created_at DESC LIMIT 1`,
-      [loan_account_no]
-    )
-    const currentBalance = parseFloat(balanceRows[0]?.balance || '0')
-    if (finalPrincipalPaid > currentBalance + 0.01) {
-      await client.query("ROLLBACK")
-      return NextResponse.json(
-        { error: `Principal (₹${finalPrincipalPaid.toFixed(2)}) exceeds the outstanding balance (₹${currentBalance.toFixed(2)})` },
-        { status: 400 }
+    // Record what was collected against each instalment, and the interest / penal
+    // interest charged up to today, so the next collection starts from here
+    const updates = applyCollection(dues, allocations)
+    if (updates.length > 0) {
+      await client.query(
+        `UPDATE loan_repayment_schedule_details s
+         SET principal_paid           = u.principal_paid,
+             interest_paid            = u.interest_paid,
+             interest_charged         = u.interest_charged,
+             interest_calculated_upto = u.interest_upto,
+             penal_interest_charged   = u.penal_charged,
+             penal_interest_paid      = u.penal_paid,
+             penal_calculated_upto    = COALESCE(u.penal_upto, s.penal_calculated_upto),
+             payment_status           = CASE WHEN u.settled THEN 'PAID' ELSE s.payment_status END,
+             last_payment_date        = CASE WHEN u.paid_now THEN $2::date ELSE s.last_payment_date END
+         FROM unnest(
+           $3::int[], $4::numeric[], $5::numeric[], $6::numeric[], $7::date[],
+           $8::numeric[], $9::numeric[], $10::date[], $11::boolean[], $12::boolean[]
+         ) AS u(installment_no, principal_paid, interest_paid, interest_charged, interest_upto,
+                penal_charged, penal_paid, penal_upto, settled, paid_now)
+         WHERE s.loan_account_no = $1 AND s.installment_no = u.installment_no`,
+        [
+          loan_account_no,
+          businessDate,
+          updates.map((u) => u.installment_no),
+          updates.map((u) => u.principal_paid),
+          updates.map((u) => u.interest_paid),
+          updates.map((u) => u.interest_charged),
+          updates.map((u) => u.interest_calculated_upto),
+          updates.map((u) => u.penal_interest_charged),
+          updates.map((u) => u.penal_interest_paid),
+          updates.map((u) => u.penal_calculated_upto),
+          updates.map((u) => u.settled),
+          updates.map((u) => u.paid_now),
+        ]
       )
     }
-    const newBalance = Math.round((currentBalance - finalPrincipalPaid) * 100) / 100
+    const paidInstallments = updates.filter((u) => u.settled).map((u) => u.installment_no)
+    // Penal interest not collected on an instalment settled now is waived
+    const penalWaived = toRupees(
+      add(...updates.filter((u) => u.settled).map((u) => sub(toPaise(u.penal_interest_charged), toPaise(u.penal_interest_paid))))
+    )
 
-    // Insert loan transaction with split principal and interest
+    // Insert loan transaction with split principal, interest and penal interest
     await client.query(`
       INSERT INTO loan_transaction_details (
         transaction_date, branch_id, voucher_no, loan_account_no,
         transaction_type, debit_amount, credit_principal_amount, credit_interest_amount,
-        balance_after_transaction, remarks, created_at
-      ) VALUES ($1, $2, $3, $4, 'REPAYMENT', 0, $5, $6, $7, $8, NOW())
+        credit_penal_interest_amount, balance_after_transaction, remarks, created_at
+      ) VALUES ($1, $2, $3, $4, 'REPAYMENT', 0, $5, $6, $7, $8, $9, NOW())
     `, [
       businessDate, branchId, voucherNo, loan_account_no,
-      finalPrincipalPaid, finalInterestPaid,
-      newBalance, narration || `Repayment - EMI ${paidInstallments.join(',')}`
+      toSql(finalPrincipalPaid), toSql(finalInterestPaid), toSql(finalPenalPaid),
+      toSql(newBalance),
+      narration || (paidInstallments.length ? `Repayment - EMI ${paidInstallments.join(',')}` : "Repayment"),
     ])
 
     // Update loan outstanding balance (principal only — interest is income, not principal reduction)
@@ -384,11 +459,11 @@ export async function POST(request: NextRequest) {
       UPDATE loan_applications
       SET loan_outstanding = loan_outstanding - $1, updated_at = NOW()
       WHERE loan_application_id = $2
-    `, [finalPrincipalPaid, loanApplicationId])
+    `, [toSql(finalPrincipalPaid), loanApplicationId])
 
     // Check if loan is fully paid
     const { rows: pendingCheck } = await client.query(
-      `SELECT COUNT(*) as pending FROM loan_repayment_schedule_details 
+      `SELECT COUNT(*) as pending FROM loan_repayment_schedule_details
        WHERE loan_account_no = $1 AND payment_status IN ('PENDING', 'OVERDUE')`,
       [loan_account_no]
     )
@@ -396,12 +471,10 @@ export async function POST(request: NextRequest) {
     if (parseInt(pendingCheck[0].pending) === 0) {
       // Update loan application to CLOSED
       await client.query(
-        `UPDATE loan_applications 
+        `UPDATE loan_applications
          SET application_status = 'CLOSED', updated_at = NOW()
-         WHERE reference_no = (
-           SELECT DISTINCT reference_no FROM loan_transaction_details WHERE loan_account_no = $1
-         )`,
-        [loan_account_no]
+         WHERE loan_application_id = $1`,
+        [loanApplicationId]
       )
     }
 
@@ -412,16 +485,22 @@ export async function POST(request: NextRequest) {
       message: "Repayment recorded successfully",
       voucher_no: voucherNo,
       batch_id: batchId,
-      principal_paid: finalPrincipalPaid,
-      interest_paid: finalInterestPaid,
+      principal_paid: toRupees(finalPrincipalPaid),
+      interest_paid: toRupees(finalInterestPaid),
+      penal_interest_paid: toRupees(finalPenalPaid),
+      penal_interest_waived: penalWaived,
       installments_paid: paidInstallments,
-      outstanding_balance: newBalance,
+      outstanding_balance: toRupees(newBalance),
       loan_status: parseInt(pendingCheck[0].pending) === 0 ? 'CLOSED' : 'ACTIVE'
     })
 
   } catch (error: any) {
     await client.query("ROLLBACK")
     console.error("Failed to record repayment:", error)
+    // undefined_column: the schedule / transaction columns from migration 093 are missing
+    if (error?.code === "42703") {
+      return NextResponse.json({ error: MIGRATION_HINT }, { status: 500 })
+    }
     return NextResponse.json({ error: error.message }, { status: 500 })
   } finally {
     client.release()

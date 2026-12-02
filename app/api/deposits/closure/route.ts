@@ -1,6 +1,7 @@
 import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { hasPendingSavingsClosure, PENDING_CLOSURE_MESSAGE } from "@/lib/savings-closure"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
 import { openGlVoucher, lockOpenTransferBatch, insertGlLine, type GlVoucherType } from "@/lib/gl-voucher"
 import { formatCurrency } from "@/lib/number-format"
@@ -362,6 +363,11 @@ export async function POST(request: NextRequest) {
         if (String(savingsAccount.account_status).toUpperCase() !== "ACTIVE") {
           await client.query("ROLLBACK")
           return NextResponse.json({ error: `Savings account ${credit.accountNumber} is not active` }, { status: 400 })
+        }
+
+        if (await hasPendingSavingsClosure(client, credit.accountNumber, branchId)) {
+          await client.query("ROLLBACK")
+          return NextResponse.json({ error: PENDING_CLOSURE_MESSAGE(credit.accountNumber) }, { status: 400 })
         }
 
         if (!savingsAccount.savings_gl_account) {
