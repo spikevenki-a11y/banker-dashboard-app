@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Settings, Users, BookOpen, Percent, FileSpreadsheet, ShieldCheck, Terminal, Landmark } from "lucide-react"
+import { Settings, Users, BookOpen, Percent, FileSpreadsheet, ShieldCheck, Terminal, Landmark, ArrowLeftRight } from "lucide-react"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 
 const settingsCards = [
@@ -78,6 +78,15 @@ const settingsCards = [
     color: "text-slate-600",
     bgColor: "bg-slate-100",
     href: "/settings/admin-console",
+  },
+  {
+    id: "porting-utilities",
+    title: "Porting Utilities",
+    description: "Tools for porting data from the previous system, such as updating opening balances",
+    icon: ArrowLeftRight,
+    color: "text-orange-600",
+    bgColor: "bg-orange-50",
+    href: "/settings/porting-utilities",
   },
 ]
 

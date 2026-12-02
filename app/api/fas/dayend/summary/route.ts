@@ -37,11 +37,15 @@ export async function GET() {
 
     // ── 2. Opening cash balance ────────────────────────────────────────────
     //    = sealed closing balance from day_end_balances for the most recent
-    //      prior business date. Falls back to current balance when no seal exists.
+    //      prior business date, when one exists.
+    //    Otherwise derived from the ledger: the Cash In Hand balance already
+    //    includes every verified voucher (verification posts each line to
+    //    chart_of_accounts.accountbalance), so
+    //      opening = ledger balance − today's verified net cash movement.
     let openingCashBalance = ZERO_PAISE
     if (cashAccountCodes.length > 0) {
       const openingRes = await pool.query(
-        `SELECT COALESCE(SUM(closing_balance), 0) AS opening_cash
+        `SELECT COUNT(*) AS sealed_rows, COALESCE(SUM(closing_balance), 0) AS opening_cash
          FROM day_end_balances
          WHERE branch_id  = $1
            AND accountcode = ANY($2::bigint[])
@@ -53,10 +57,23 @@ export async function GET() {
            )`,
         [branchId, cashAccountCodes, businessDate]
       )
-      // If no prior seal exists, derive opening from closing minus today's net
-      openingCashBalance = openingRes.rows[0]?.opening_cash === null
-        ? currentCashBalance  // will be same as closing if no txns today
-        : toPaise(openingRes.rows[0]?.opening_cash)
+      if (Number(openingRes.rows[0]?.sealed_rows || 0) > 0) {
+        openingCashBalance = toPaise(openingRes.rows[0].opening_cash)
+      } else {
+        const todayNetRes = await pool.query(
+          `SELECT COALESCE(SUM(l.debit_amount - l.credit_amount), 0) AS net
+           FROM gl_batch_lines l
+           JOIN gl_batches b
+             ON b.branch_id = l.branch_id
+            AND b.batch_id  = l.batch_id
+           WHERE l.branch_id     = $1
+             AND l.business_date = $2::date
+             AND b.status        = 'COMPLETED'
+             AND l.accountcode   = ANY($3::bigint[])`,
+          [branchId, businessDate, cashAccountCodes]
+        )
+        openingCashBalance = sub(currentCashBalance, toPaise(todayNetRes.rows[0]?.net))
+      }
     }
 
     // ── 3. Cash receipts (debit to cash accounts from COMPLETED CASH batches today) ──

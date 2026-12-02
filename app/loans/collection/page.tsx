@@ -50,6 +50,7 @@ import {
   Banknote,
   History,
   X,
+  CalendarClock,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { Progress } from "@/components/ui/progress"
@@ -65,6 +66,7 @@ import {
   type InstallmentDues,
   type LoanDues,
 } from "@/lib/loan-collection-dues"
+import { GenerateRepaymentDialog, type GenerateRepaymentResult } from "./_components/generate-repayment-dialog"
 
 type LoanAccountInfo = {
   loan_account_no: string
@@ -177,7 +179,11 @@ function LoanCollectionContent() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [successOpen, setSuccessOpen] = useState(false)
   const [successMessage, setSuccessMessage] = useState("")
+  const [successTitle, setSuccessTitle] = useState("Payment Recorded")
   const [formError, setFormError] = useState("")
+
+  // Generate Repayment Schedule popup
+  const [generateOpen, setGenerateOpen] = useState(false)
 
   const applyAccountData = (acc: any, fallbackAccNo: string) => {
     const resolvedAccNo = acc.loan_account_no || fallbackAccNo
@@ -457,6 +463,7 @@ function LoanCollectionContent() {
 
       if (data.error) throw new Error(data.error)
 
+      setSuccessTitle("Payment Recorded")
       setSuccessMessage(
         `Repayment of ${formatCurrency(collectionAmount)} recorded successfully!\n` +
         `Principal: ${formatCurrency(data.principal_paid)}, Interest: ${formatCurrency(data.interest_paid)}` +
@@ -488,6 +495,33 @@ function LoanCollectionContent() {
     } finally {
       setIsSubmitting(false)
     }
+  }
+
+  // After Generate Repayment: reload the schedule and dues, refresh the account's
+  // instalment counts / due amount, and show the result
+  const handleScheduleGenerated = async (result: GenerateRepaymentResult) => {
+    if (!accountInfo) return
+    const accNo = accountInfo.loan_account_no
+    setSelectedInstallments([])
+    await fetchLoanDetails(accNo)
+    if (accountInfo.membership_no) {
+      try {
+        const loans = await loadMemberLoans(String(accountInfo.membership_no))
+        const acc = loans.find((l) => String(l.loan_account_no) === String(accNo))
+        if (acc) {
+          setAccountInfo((prev) => prev && String(prev.loan_account_no) === String(accNo) ? {
+            ...prev,
+            emi_amount: parseFloat(acc.emi_amount) || 0,
+            paid_installments: parseInt(acc.paid_installments) || 0,
+            total_installments: parseInt(acc.total_installments) || 0,
+            overdue_installments: parseInt(acc.overdue_installments) || 0,
+          } : prev)
+        }
+      } catch {/* silent: the schedule itself is already refreshed */}
+    }
+    setSuccessTitle(result.status === "UNCHANGED" ? "No Changes Required" : "Repayment Schedule Generated")
+    setSuccessMessage(result.message)
+    setSuccessOpen(true)
   }
 
   // Toggle installment selection
@@ -1118,8 +1152,27 @@ function LoanCollectionContent() {
                 {/* EMI Schedule */}
                 <Card>
                   <CardHeader>
-                    <CardTitle>Repayment Schedule</CardTitle>
-                    <CardDescription>Click on pending repayments to select for payment</CardDescription>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-1.5">
+                        <CardTitle>Repayment Schedule</CardTitle>
+                        <CardDescription>Click on pending repayments to select for payment</CardDescription>
+                      </div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="gap-2"
+                        onClick={() => setGenerateOpen(true)}
+                        disabled={isLoadingDetails || isSubmitting || !isCollectible(accountInfo.application_status)}
+                        title={
+                          isCollectible(accountInfo.application_status)
+                            ? "Generate the repayment schedule for this loan"
+                            : `Not available for a ${String(accountInfo.application_status).toLowerCase()} loan`
+                        }
+                      >
+                        <CalendarClock className="h-4 w-4" />
+                        Generate Repayment
+                      </Button>
+                    </div>
                   </CardHeader>
                   <CardContent>
                     {isLoadingDetails ? (
@@ -1235,12 +1288,21 @@ function LoanCollectionContent() {
           }}
         />
 
+        {accountInfo && (
+          <GenerateRepaymentDialog
+            open={generateOpen}
+            onOpenChange={setGenerateOpen}
+            loanAccountNo={String(accountInfo.loan_account_no)}
+            onGenerated={handleScheduleGenerated}
+          />
+        )}
+
         <AlertDialog open={successOpen} onOpenChange={setSuccessOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle className="flex items-center gap-2">
                 <CheckCircle2 className="h-5 w-5 text-teal-600" />
-                Payment Recorded
+                {successTitle}
               </AlertDialogTitle>
               <AlertDialogDescription className="whitespace-pre-line">
                 {successMessage}
