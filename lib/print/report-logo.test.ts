@@ -48,13 +48,22 @@ describe("report headers", () => {
     expect(html).toContain("Member Report")
   })
 
-  it("cash book (portrait) includes the logo at the right", () => {
+  it("cash book (portrait) has the logo top-left, the bank name, and no header rule", () => {
     const cash = buildCashBookHtml({
-      bankName: "Test Bank",
+      bankName: "Test Bank Full Registered Name",
+      branchName: "Test Branch",
       days: [{ date: "2026-11-17", openingBalance: 0, lines: [] }],
     } as unknown as Parameters<typeof buildCashBookHtml>[0])
     expect(cash).toContain(REPORT_LOGO_PATH)
-    expect(cash.indexOf(REPORT_LOGO_PATH)).toBeGreaterThan(cash.indexOf('class="titles"'))
+    expect(cash.indexOf(REPORT_LOGO_PATH)).toBeLessThan(cash.indexOf('class="titles"'))
+    expect(cash).toContain('<div class="bank">Test Bank Full Registered Name</div>')
+    // Branch name directly below the bank name, above the report title
+    expect(cash).toContain('<div class="bank">Test Bank Full Registered Name</div><div class="branch">Test Branch</div><div class="rep">')
+    const css = (sel: string) => cash.match(new RegExp(`\${sel} \{[^}]*\}`))?.[0] ?? ""
+    expect(css(".pg-head")).not.toContain("border")
+    expect(css(".pg-foot")).toContain("border-top: 1px solid #000") // footer rule kept
+    const sheets = cash.split('<section class="sheet">').length - 1
+    expect(cash.split(`src="${REPORT_LOGO_PATH}"`).length - 1).toBe(sheets) // one logo per page
   })
 
   it("day book (Legal landscape) has the logo at the left of the header on every page", () => {

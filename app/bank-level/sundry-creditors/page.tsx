@@ -37,7 +37,7 @@ export default function SundryCreditorsPage() {
           <main className="flex-1 overflow-y-auto bg-background p-6">
             {/* Header */}
             <div className="mb-6 flex items-center gap-4">
-              <Button variant="ghost" size="icon" onClick={() => router.push("/bank-level")}>
+              <Button variant="ghost" size="icon" onClick={() => router.push("/fas")}>
                 <ArrowLeft className="h-5 w-5" />
               </Button>
               <div className="flex-1">

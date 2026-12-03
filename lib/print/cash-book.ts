@@ -5,7 +5,7 @@
  * denomination-wise closing cash table (left blank for the cashier to fill).
  *
  * The report is laid out as explicit Letter pages (<section class="sheet">), each with
- * the full header (bank, title, logo, R.O, date) and footer (page x of y, generated
+ * the full header (logo top-left, bank name, branch name, title, R.O, date) and footer (page x of y, generated
  * on / by). So the on-screen preview, the printed copy and the PDF show the same pages.
  *
  * Page breaks come from a CashBookLayout: real heights measured in the browser
@@ -35,6 +35,8 @@ export type CashBookDay = {
 
 export type CashBookData = {
   bankName: string
+  /** Branch the report is for (branch master: branchparameters.branch_name) */
+  branchName?: string
   regionOffice?: string
   generatedBy?: string
   generatedOn?: Date
@@ -91,9 +93,11 @@ const COLS = `<colgroup><col style="width:6.5%"><col style="width:11%"><col styl
 function headerHtml(d: CashBookData, day: CashBookDay): string {
   return `<header class="pg-head">
   <div class="band">
-    <div></div>
-    <div class="titles"><div class="bank">${esc(d.bankName)}</div><div class="rep">CASH BOOK</div></div>
     <div class="logo-cell">${reportLogoImgHtml()}</div>
+    <div class="titles"><div class="bank">${esc(d.bankName)}</div>${
+      d.branchName ? `<div class="branch">${esc(d.branchName)}</div>` : ""
+    }<div class="rep">CASH BOOK</div></div>
+    <div></div>
   </div>
   <div class="meta"><div>${d.regionOffice ? `R.O : ${esc(d.regionOffice)}` : ""}</div><div class="dt">DATE <span>${esc(dmy(day.date))}</span></div></div>
 </header>`
@@ -161,7 +165,7 @@ const STYLE = `<style>
            display: flex; flex-direction: column; overflow: hidden; background: #fff;
            break-after: page; page-break-after: always; break-inside: avoid; }
   .sheet:last-child { break-after: auto; page-break-after: auto; }
-  .pg-head { flex: none; padding-bottom: 1.5mm; border-bottom: 1px solid #000; margin-bottom: 5mm; }
+  .pg-head { flex: none; padding-bottom: 1.5mm; margin-bottom: 5mm; }
   .pg-body { flex: 1 1 auto; min-height: 0; overflow: hidden; }
   .pg-foot { flex: none; display: flex; justify-content: space-between; align-items: flex-end; gap: 6mm;
              margin-top: 3mm; padding-top: 1.5mm; border-top: 1px solid #000; font-size: 8pt; line-height: 1.35; }
@@ -175,12 +179,14 @@ const STYLE = `<style>
   }
   @media print { body { background: #fff; padding: 0; } .sheet { margin: 0; box-shadow: none; } }
 
-  .band { display: grid; grid-template-columns: 20mm 1fr 20mm; align-items: center; }
-  .logo-cell { display: flex; justify-content: flex-end; }
+  /* Logo top-left; equal side columns keep the bank name and title centred on the page */
+  .band { display: grid; grid-template-columns: 20mm minmax(0, 1fr) 20mm; column-gap: 3mm; align-items: center; }
+  .logo-cell { display: flex; justify-content: flex-start; align-self: start; }
   .logo-cell img { filter: none !important; }
   .titles { text-align: center; }
-  .bank { font-size: 9.5pt; font-weight: 700; white-space: nowrap; }
-  .rep  { font-size: 11pt; font-weight: 700; margin-top: 5mm; }
+  .bank { font-size: 13pt; font-weight: 700; letter-spacing: .2px; line-height: 1.25; overflow-wrap: anywhere; }
+  .branch { font-size: 10.5pt; font-weight: 700; margin-top: 0.8mm; overflow-wrap: anywhere; }
+  .rep  { font-size: 11pt; font-weight: 700; margin-top: 3mm; }
   .meta { display: flex; justify-content: space-between; padding: 1mm 1mm 0 14mm; }
   .meta .dt span { display: inline-block; min-width: 28mm; text-align: right; }
 

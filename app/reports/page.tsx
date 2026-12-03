@@ -2,7 +2,9 @@
 
 import { useState } from "react"
 import { useRouter } from "next/navigation"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import { Input } from "@/components/ui/input"
 import {
   FileText,
@@ -15,6 +17,9 @@ import {
   BookOpen,
   Search,
   Printer,
+  ChevronRight,
+  ChevronsUpDown,
+  ChevronsDownUp,
 } from "lucide-react"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 
@@ -121,31 +126,48 @@ const reportCategories = [
 export default function ReportsPage() {
   const router = useRouter()
   const [searchQuery, setSearchQuery] = useState("")
+  const [openItems, setOpenItems] = useState<string[]>([reportCategories[0].title])
 
-  function handleReportClick(report: { name: string; description: string; href: string }) {
-    if (report.href) router.push(report.href)
-  }
+  const query = searchQuery.trim().toLowerCase()
 
   const filteredCategories = reportCategories
     .map((category) => ({
       ...category,
       reports: category.reports.filter(
         (report) =>
-          report.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          report.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          category.title.toLowerCase().includes(searchQuery.toLowerCase()),
+          report.name.toLowerCase().includes(query) ||
+          report.description.toLowerCase().includes(query) ||
+          category.title.toLowerCase().includes(query),
       ),
     }))
     .filter((category) => category.reports.length > 0)
 
+  // While searching, expand every category that has a match.
+  const expanded = query ? filteredCategories.map((c) => c.title) : openItems
+  const totalReports = reportCategories.reduce((n, c) => n + c.reports.length, 0)
+
   return (
     <DashboardWrapper>
     <div className="flex-1 space-y-6 p-8">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-balance text-3xl font-bold tracking-tight text-foreground">Reports</h1>
-          <p className="text-pretty text-muted-foreground">Generate and download comprehensive banking reports</p>
+          <p className="text-pretty text-muted-foreground">
+            Generate and download comprehensive banking reports &middot; {totalReports} reports in {reportCategories.length} categories
+          </p>
         </div>
+        {!query && (
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={() => setOpenItems(reportCategories.map((c) => c.title))}>
+              <ChevronsUpDown className="mr-1.5 h-4 w-4" />
+              Expand all
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setOpenItems([])}>
+              <ChevronsDownUp className="mr-1.5 h-4 w-4" />
+              Collapse all
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="relative">
@@ -167,46 +189,52 @@ export default function ReportsPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="space-y-6">
-          {filteredCategories.map((category) => (
-            <Card key={category.title}>
-              <CardHeader>
-                <div className="flex items-center gap-3">
-                  <div className={`rounded-lg p-2 ${category.bgColor}`}>
-                    <category.icon className={`h-5 w-5 ${category.color}`} />
+        <Card className="overflow-hidden py-0">
+          <Accordion
+            type="multiple"
+            value={expanded}
+            onValueChange={(v) => { if (!query) setOpenItems(v) }}
+          >
+            {filteredCategories.map((category) => (
+              <AccordionItem key={category.title} value={category.title} className="last:border-b-0">
+                <AccordionTrigger className="px-6 hover:bg-muted/50 hover:no-underline">
+                  <div className="flex items-center gap-3">
+                    <div className={`rounded-lg p-2 ${category.bgColor}`}>
+                      <category.icon className={`h-5 w-5 ${category.color}`} />
+                    </div>
+                    <div>
+                      <p className="text-base font-semibold text-foreground">{category.title}</p>
+                      <p className="text-xs font-normal text-muted-foreground">
+                        {category.reports.length} report{category.reports.length !== 1 ? "s" : ""} available
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <CardTitle className="text-balance">{category.title}</CardTitle>
-                    <CardDescription className="text-pretty">
-                      {category.reports.length} report{category.reports.length !== 1 ? "s" : ""} available
-                    </CardDescription>
+                </AccordionTrigger>
+                <AccordionContent className="px-6">
+                  <div className="divide-y divide-border rounded-lg border border-border">
+                    {category.reports.map((report) => {
+                      const Icon = report.name === "Print Voucher" ? Printer : FileText
+                      return (
+                        <button
+                          key={report.href}
+                          onClick={() => router.push(report.href)}
+                          className="group flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
+                        >
+                          <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+                          <div className="flex-1">
+                            <p className="text-sm font-medium text-foreground">{report.name}</p>
+                            <p className="text-pretty text-xs text-muted-foreground">{report.description}</p>
+                          </div>
+                          <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+                        </button>
+                      )
+                    })}
                   </div>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="grid gap-3 md:grid-cols-2">
-                  {category.reports.map((report) => (
-                    <button
-                      key={report.name}
-                      onClick={() => handleReportClick(report)}
-                      className="flex items-start gap-3 rounded-lg border border-border bg-card p-4 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
-                    >
-                      {report.name === "Print Voucher" ? (
-                        <Printer className="mt-0.5 h-4 w-4 text-muted-foreground" />
-                      ) : (
-                        <FileText className="mt-0.5 h-4 w-4 text-muted-foreground" />
-                      )}
-                      <div className="flex-1">
-                        <p className="text-balance text-sm font-medium text-foreground">{report.name}</p>
-                        <p className="text-pretty text-xs text-muted-foreground">{report.description}</p>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
+                </AccordionContent>
+              </AccordionItem>
+            ))}
+          </Accordion>
+        </Card>
       )}
 
     </div>
