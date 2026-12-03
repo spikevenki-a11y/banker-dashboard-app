@@ -274,7 +274,7 @@ export function DashboardSidebar() {
           className={itemClass(pathname === "/report-bot" || pathname.startsWith("/report-bot/"), collapsed)}
         >
           <Bot {...ICON_PROPS} />
-          {!collapsed && "Report bot"}
+          {!collapsed && "ASK AI"}
         </Link>
         <Link
           href="/settings"
