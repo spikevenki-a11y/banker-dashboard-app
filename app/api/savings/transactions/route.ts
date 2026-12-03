@@ -5,6 +5,7 @@ import { parseSelectedBatch, validateSelectedBatch, BatchValidationError } from 
 import { checkDayEndRestriction } from "@/lib/dayend-check"
 import { formatCurrency } from "@/lib/number-format"
 import { hasPendingSavingsClosure, PENDING_CLOSURE_MESSAGE } from "@/lib/savings-closure"
+import { PASSED_STATUSES } from "@/lib/porting/ledger-balances"
 
 export async function GET(request: NextRequest) {
   const session = await getSession()
@@ -22,23 +23,40 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Account number is required" }, { status: 400 })
     }
 
+    // ?posted=1 → only transactions whose voucher has been passed (verified), using the
+    // same passed-status list as the ledger / Day Book / Cash Book. Draft, pending,
+    // rejected and cancelled vouchers are excluded. A row with no voucher at all (e.g. a
+    // zero-balance closure, which needs none) counts only when it is itself COMPLETED.
+    // The same condition drives the list and the count, so pagination stays consistent.
+    const postedOnly = ["1", "true"].includes((searchParams.get("posted") || "").toLowerCase())
+    const params: unknown[] = [accountNumber, branchId]
+    let postedFilter = ""
+    if (postedOnly) {
+      params.push(PASSED_STATUSES)
+      postedFilter = `
+         AND (
+           (st.gl_batch_id IS NOT NULL AND UPPER(TRIM(gb.status)) = ANY($${params.length}::text[]))
+           OR (st.gl_batch_id IS NULL AND UPPER(TRIM(st.status)) = 'COMPLETED')
+         )`
+    }
+
+    const fromWhere = `
+       FROM savings_transactions st
+       LEFT JOIN gl_batches gb ON gb.branch_id = st.branch_id AND gb.batch_id = st.gl_batch_id
+       WHERE st.account_number = $1 AND st.branch_id = $2${postedFilter}`
+
     const { rows: transactions } = await pool.query(
-      `SELECT 
+      `SELECT
          st.*,
          gb.status as batch_status,
          gb.voucher_type as batch_voucher_type
-       FROM savings_transactions st
-       LEFT JOIN gl_batches gb ON gb.branch_id = st.branch_id AND gb.batch_id = st.gl_batch_id
-       WHERE st.account_number = $1 AND st.branch_id = $2
+       ${fromWhere}
        ORDER BY st.transaction_date DESC, st.created_at DESC
-       LIMIT $3 OFFSET $4`,
-      [accountNumber, branchId, limit, offset]
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset]
     )
 
-    const { rows: countResult } = await pool.query(
-      `SELECT COUNT(*) as total FROM savings_transactions WHERE account_number = $1 AND branch_id = $2`,
-      [accountNumber, branchId]
-    )
+    const { rows: countResult } = await pool.query(`SELECT COUNT(*) as total ${fromWhere}`, params)
 
     return NextResponse.json({
       transactions,

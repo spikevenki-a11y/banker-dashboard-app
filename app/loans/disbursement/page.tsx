@@ -43,12 +43,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { ArrowLeft, Loader2, CheckCircle2, Wallet, CreditCard, Search, User, Calendar, IndianRupee, Banknote, Building2, RefreshCw, ChevronRight, AlertCircle, Receipt, FileText, Home } from "lucide-react"
+import { ArrowLeft, Loader2, CheckCircle2, Wallet, CreditCard, Search, Calendar, IndianRupee, Banknote, Building2, RefreshCw, ChevronRight, AlertCircle, Receipt, FileText, Home } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { APPRAISER_ACCOUNT_TYPES } from "@/lib/appraiser-history"
 import { APPRAISER_SHARE_PERCENT, INCOME_SHARE_PERCENT, splitAppraiserCharge } from "@/lib/appraiser-account"
-import { MemberSummaryCard, useMemberSummary, ViewMemberDetailsButton } from "@/components/member-summary-card"
-import { CustomerPhotoSignature } from "@/components/customer-photo-signature"
+import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
 import { formatCurrency } from "@/lib/number-format"
 
 type LoanAppraiser = {
@@ -589,29 +588,20 @@ export default function LoanDisbursementPage() {
               </Card>
             ) : (
               <div className="space-y-4">
-                {/* Member Summary — shared card and View Member Details popup */}
-                {/* <MemberSummaryCard memberInfo={summaryMember} /> */}
+                {/* Member Summary — the standard card (photo, signature, View Member Details) */}
+                <MemberSummaryCard memberInfo={summaryMember} />
 
                 {/* Loan Details Card */}
                 <Card>
                   <CardHeader className="pb-3">
-                    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="space-y-3">
-                        <div>
-                          <CardTitle className="flex items-center gap-2 text-xl">
-                            <User className="h-5 w-5 text-primary" />
-                            {selectedLoan.member_name}
-                          </CardTitle>
-                          <CardDescription className="mt-1">
-                            Reference: {selectedLoan.reference_no} | Membership: {selectedLoan.membership_no}
-                          </CardDescription>
-                        </div>
-                        {/* Same member profile popup as the Member Summary card */}
-                        <ViewMemberDetailsButton memberInfo={summaryMember} />
-                      </div>
-                      {/* Member photo & signature, for verification before disbursing */}
-                      <CustomerPhotoSignature customerCode={summaryMember?.customer_code} enlargeable className="shrink-0" />
-                    </div>
+                    {/* Member name, photo & signature are in the Member Summary card above */}
+                    <CardTitle className="flex items-center gap-2 text-xl">
+                      <FileText className="h-5 w-5 text-primary" />
+                      Loan Details
+                    </CardTitle>
+                    <CardDescription className="mt-1">
+                      Reference: {selectedLoan.reference_no} | Membership: {selectedLoan.membership_no}
+                    </CardDescription>
                   </CardHeader>
                   <CardContent>
                     {/* Loan scheme (member details are in the Member Summary card) */}

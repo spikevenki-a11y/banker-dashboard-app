@@ -9,7 +9,7 @@ export const MEMBER_EDIT_SECTIONS: Record<MemberEditSection, { label: string; fi
     label: "Personal Details",
     fields: [
       "full_name", "father_name", "spouse_name", "date_of_birth", "gender", "marital_status",
-      "caste_category", "occupation", "qualification", "qualification_details",
+      "caste_category", "religion", "occupation", "qualification", "qualification_details",
       "dccb_account_number", "mobile_no", "alt_mobile_no", "email",
     ],
   },
@@ -38,7 +38,7 @@ export const MEMBER_EDIT_SECTIONS: Record<MemberEditSection, { label: string; fi
 export const MEMBER_FIELD_LABELS: Record<string, string> = {
   full_name: "Full Name", father_name: "Father Name", spouse_name: "Spouse Name",
   date_of_birth: "Date of Birth", gender: "Gender", marital_status: "Marital Status",
-  caste_category: "Caste Category", occupation: "Occupation", qualification: "Qualification",
+  caste_category: "Caste Category", religion: "Religion", occupation: "Occupation", qualification: "Qualification",
   qualification_details: "Qualification Details", dccb_account_number: "DCCB Account Number",
   mobile_no: "Mobile No", alt_mobile_no: "Alternate Mobile", email: "Email",
   house_no: "House No", street: "Street", village: "Village", thaluk: "Taluk",
@@ -206,6 +206,7 @@ export function validateMemberSection(
       if (d.alt_mobile_no && !DIGITS_10.test(d.alt_mobile_no)) return "Alternate mobile number must be 10 digits."
       if (d.alt_mobile_no && d.alt_mobile_no === d.mobile_no) return "Alternate mobile number must differ from the mobile number."
       if (d.email && !EMAIL.test(d.email)) return "Email address is not valid."
+      if (d.religion && d.religion.length > 50) return "Religion must be 50 characters or fewer."
       return null
     }
     case "address": {

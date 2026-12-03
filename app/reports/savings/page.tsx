@@ -33,6 +33,8 @@ function SavingsReportContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [activeTab, setActiveTab] = useState(searchParams.get("type") || "outstanding")
+  // Opened from Savings › Reports → Back returns there; otherwise to the main Reports page
+  const backHref = searchParams.get("from") === "savings" ? "/savings/reports" : "/reports"
   const [fromDate, setFromDate] = useState("")
   const [toDate, setToDate] = useState("")
   const [accountNumber, setAccountNumber] = useState("")
@@ -129,7 +131,7 @@ function SavingsReportContent() {
     <DashboardWrapper>
       <div className="space-y-6 p-6">
         <div className="flex items-center gap-4">
-          <Button variant="outline" size="icon" onClick={() => router.push("/reports")} className="h-10 w-10 bg-transparent">
+          <Button variant="outline" size="icon" onClick={() => router.push(backHref)} className="h-10 w-10 bg-transparent">
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <div>

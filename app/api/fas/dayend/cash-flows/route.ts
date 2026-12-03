@@ -2,6 +2,8 @@ import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { requireRole } from "@/lib/auth/require-role"
 import { sum, toPaise, toRupees } from "@/lib/money"
+import { getCashAccounts } from "@/lib/fas/cash-position"
+import { PASSED_STATUSES } from "@/lib/porting/ledger-balances"
 
 export async function GET() {
   const auth = await requireRole("admin")
@@ -11,24 +13,8 @@ export async function GET() {
   const businessDate: string = u.businessDate
 
   try {
-    // ── Resolve Cash In Hand account codes ────────────────────────────────
-    const cashCodesRes = await pool.query(
-      `WITH cash_root AS (
-         SELECT accountcode
-         FROM chart_of_accounts
-         WHERE branch_id = $1
-           AND accountname ILIKE '%Cash In Hand%'
-       )
-       SELECT accountcode
-       FROM chart_of_accounts
-       WHERE branch_id = $1
-         AND (
-           accountcode IN (SELECT accountcode FROM cash_root)
-           OR parentaccountcode IN (SELECT accountcode FROM cash_root)
-         )`,
-      [branchId]
-    )
-    const cashCodes: number[] = cashCodesRes.rows.map((r: any) => Number(r.accountcode))
+    // ── Resolve Cash In Hand account codes (same lookup as the summary) ──
+    const cashCodes = (await getCashAccounts(pool, branchId)).map((a) => a.code)
 
     if (cashCodes.length === 0) {
       return NextResponse.json({ success: true, data: [] })
@@ -91,12 +77,12 @@ export async function GET() {
        LEFT JOIN staff_users su
          ON su.id = b.maker_id
        WHERE l.branch_id     = $1
-         AND l.business_date = $2::date
-         AND b.voucher_type  = 'CASH'
-         AND b.status        = 'COMPLETED'
+         AND b.business_date::date = $2::date
+         AND UPPER(TRIM(b.voucher_type)) = 'CASH'
+         AND UPPER(TRIM(b.status)) = ANY($4::text[])
          AND l.accountcode   = ANY($3::bigint[])
        ORDER BY b.batch_id, l.id`,
-      [branchId, businessDate, cashCodes]
+      [branchId, businessDate, cashCodes, PASSED_STATUSES]
     )
 
     const data = rows.map((r: any) => {

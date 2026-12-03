@@ -175,6 +175,66 @@ export function getScheduleFitError(params: {
   return ""
 }
 
+/**
+ * Months from the schedule start date to the first principal (regular) instalment:
+ * Closing Time → the whole tenure; otherwise gestation + one period (or the whole
+ * repayment period when it is shorter than one period).
+ */
+export function firstRegularOffsetMonths(tenureMonths: number, moratoriumMonths: number, frequency: RepaymentFrequency): number {
+  const T = Math.floor(Number(tenureMonths)) || 0
+  const M = Math.max(0, Math.floor(Number(moratoriumMonths) || 0))
+  if (frequency === "CLOSING_TIME") return T
+  return M + Math.min(frequencyMonths(frequency), repaymentPeriodMonths(T, M))
+}
+
+/**
+ * Dates a Repayment Start Date (due date of the first principal instalment) may take,
+ * as YYYY-MM-DD — the Loan Sanction rule for the First Installment Date:
+ *   after the gestation period end, and on or before the latest date that still keeps
+ *   every instalment on or before the maturity date (start + tenure). For On Maturity
+ *   that is the maturity date itself; for Fixed Principal it is the natural first date.
+ */
+export function repaymentStartDateRange(params: {
+  startDate: string | Date
+  tenureMonths: unknown
+  moratoriumMonths?: unknown
+  method: RepaymentMethod
+  frequency: string | null | undefined
+}): { after: string; latest: string; maturity: string } {
+  const start = toYmd(params.startDate)
+  const T = Math.floor(Number(params.tenureMonths)) || 0
+  const M = Math.max(0, Math.floor(Number(params.moratoriumMonths) || 0))
+  const frequency = effectiveFrequency(params.method, params.frequency)
+  return {
+    after: addMonths(start, M),
+    latest: addMonths(start, firstRegularOffsetMonths(T, M, frequency)),
+    maturity: maturityDate(start, T),
+  }
+}
+
+/** Natural Repayment Start Date: the first principal instalment's due date from the start date. */
+export const defaultRepaymentStartDate = (params: Parameters<typeof repaymentStartDateRange>[0]) =>
+  repaymentStartDateRange(params).latest
+
+/** Error message when a Repayment Start Date is outside repaymentStartDateRange, otherwise "". */
+export function getRepaymentStartDateError(
+  firstDate: string | null | undefined,
+  params: Parameters<typeof repaymentStartDateRange>[0],
+  format: (ymd: string) => string = (ymd) => ymd
+): string {
+  if (!firstDate) return "Please enter the repayment start date"
+  const { after, latest, maturity } = repaymentStartDateRange(params)
+  if (firstDate <= after || firstDate > latest) {
+    const M = Math.max(0, Math.floor(Number(params.moratoriumMonths) || 0))
+    return (
+      `Repayment start date must be after ${format(after)}` +
+      (M > 0 ? " (end of gestation period)" : " (disbursement date)") +
+      ` and on or before ${format(latest)}, so that no instalment falls after the maturity date (${format(maturity)})`
+    )
+  }
+  return ""
+}
+
 export function buildRepaymentSchedule(params: {
   principal: number
   annualRate: number // % per annum
@@ -185,6 +245,13 @@ export function buildRepaymentSchedule(params: {
   method: RepaymentMethod
   frequency: string | null | undefined
   startDate: string | Date // sanction date (preview) or disbursement date (saved schedule)
+  /**
+   * Repayment Start Date (YYYY-MM-DD): due date of the first principal instalment.
+   * Omitted or equal to the natural date (start date + gestation + one period) → the
+   * schedule is unchanged. Otherwise every due date keeps its spacing from this date.
+   * Validate it first with getRepaymentStartDateError.
+   */
+  firstInstallmentDate?: string | null
 }): RepaymentScheduleRow[] {
   // Amounts are worked in integer paise (lib/money) and returned as rupees.
   let P: Paise
@@ -204,13 +271,22 @@ export function buildRepaymentSchedule(params: {
   const frequency = effectiveFrequency(params.method, params.frequency)
   const start = toYmd(params.startDate)
 
+  // Due date `offset` months after the start date. With a Repayment Start Date other
+  // than the natural one, dates are counted from it instead (each from that date, not
+  // chained, so a 31st stays the 31st where the month has one).
+  const firstOffset = firstRegularOffsetMonths(T, moratorium, frequency)
+  const natural = addMonths(start, firstOffset)
+  const chosen = params.firstInstallmentDate ? toYmd(params.firstInstallmentDate) : null
+  const dueAt = (offset: number) =>
+    chosen && chosen !== natural ? addMonths(chosen, offset - firstOffset) : addMonths(start, offset)
+
   // On Maturity (Closing Time): one instalment on the maturity date — full principal plus
   // simple interest for the whole tenure (unchanged; the moratorium doesn't move maturity)
   if (frequency === "CLOSING_TIME") {
     const interest = interestForMonths(P, rate, T)
     return [{
       installment_no: 1,
-      due_date: maturityDate(start, T),
+      due_date: dueAt(T),
       principal: toRupees(P),
       interest: toRupees(interest),
       total: toRupees(add(P, interest)),
@@ -235,7 +311,7 @@ export function buildRepaymentSchedule(params: {
       const interest = interestForMonths(P, rate, monthsInPeriod)
       rows.push({
         installment_no: rows.length + 1,
-        due_date: addMonths(start, endMonth),
+        due_date: dueAt(endMonth),
         principal: 0,
         interest: toRupees(interest),
         total: toRupees(interest),
@@ -261,7 +337,7 @@ export function buildRepaymentSchedule(params: {
     rows.push({
       installment_no: rows.length + 1, // numbered after any moratorium-interest instalments
       // moratorium + endMonth ≤ T, so the final instalment is on the maturity date
-      due_date: addMonths(start, moratorium + endMonth),
+      due_date: dueAt(moratorium + endMonth),
       principal: toRupees(principal),
       interest: toRupees(interest),
       total: toRupees(add(principal, interest)),

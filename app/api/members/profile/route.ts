@@ -82,8 +82,9 @@ export async function PUT(req: NextRequest) {
            caste_category = $10,
            alt_mobile_no = $11, qualification = $12, qualification_details = $13,
            dccbaccountnumber = $14,
+           religion = $15,
            updated_at = NOW()
-         WHERE customer_code = $15`,
+         WHERE customer_code = $16`,
         [
           v(d.full_name), v(d.father_name), v(d.spouse_name),
           v(d.date_of_birth), v(d.gender), v(d.mobile_no), v(d.email),
@@ -91,6 +92,7 @@ export async function PUT(req: NextRequest) {
           v(d.caste_category),
           v(d.alt_mobile_no), v(d.qualification), v(d.qualification_details),
           v(d.dccb_account_number),
+          v(d.religion),
           customer_code,
         ]
       )

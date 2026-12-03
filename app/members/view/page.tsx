@@ -297,6 +297,7 @@ export default function ViewMemberPage() {
       caste: "",
       // blood_group: "",
       caste_category: member.caste_category || "",
+      religion: member.religion || "",
       alt_mobile_no: member.alt_mobile_no || "",
       qualification: member.qualification || "",
       qualification_details: member.qualification_details || "",
@@ -1488,6 +1489,10 @@ export default function ViewMemberPage() {
                     label="Caste Category" k="caste_category" form={editForm} onChange={ef}
                     options={CASTE_CATEGORY_OPTIONS}
                   />
+                  <EditSelect
+                    label="Religion" k="religion" form={editForm} onChange={ef}
+                    options={RELIGION_OPTIONS}
+                  />
                   <div className="space-y-1.5">
                     <Label className="text-xs">Customer Type</Label>
                     <Input value={selectedMember?.customer_type || "---"} disabled className="bg-muted/50 capitalize" />
@@ -1802,6 +1807,8 @@ const EDIT_TAB_ORDER: MemberEditSection[] = ["personal", "address", "kyc", "memb
 
 /* ── Edit Member form helpers (options match the Create Customer form) ── */
 const CASTE_CATEGORY_OPTIONS = ["General", "BC", "DNC", "MBC", "OC", "SC", "ST", "N/A"]
+// Same choices as the Create Customer form (app/customers)
+const RELIGION_OPTIONS = ["Hinduism", "Christianity", "Islam", "Buddhism", "Sikhism"]
 const OCCUPATION_OPTIONS = [
   "Farmer", "Cooperative", "Goverment/Public Sector", "Salaried", "Professional",
   "Self Employed / Business", "Student", "Retired", "Others", "N/A",
