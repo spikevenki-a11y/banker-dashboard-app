@@ -187,6 +187,8 @@ const isOpenAccount = (status: string) => !CLOSED_STATUSES.includes(String(statu
 const sumOpen = (items: AccountAsset[]) =>
   Math.round(items.filter((a) => isOpenAccount(a.status)).reduce((t, a) => t + Number(a.balance || 0), 0) * 100) / 100
 
+// The one Member Summary card used on every screen (the Savings → Deposit design).
+// Screens pass their member data; the layout is never varied per screen.
 export function MemberSummaryCard({ memberInfo }: { memberInfo: MemberSummaryInfo | null }) {
   // Member photo & signature, loaded by customer code (auth-checked by the documents API)
   const { docs, loading: docsLoading } = useCustomerDocuments(memberInfo?.customer_code)

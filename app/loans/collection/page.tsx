@@ -94,6 +94,11 @@ type MemberInfo = {
   aadhaar_no?: string
   member_type?: string
   status?: string
+  membership_class?: string
+  ledger_folio_number?: string
+  religion?: string | null
+  // Loads the member's photo & signature on the Member Summary card
+  customer_code?: string
 }
 
 type EMISchedule = {
@@ -286,6 +291,7 @@ function LoanCollectionContent() {
         full_name: loans[0].member_name,
         mobile_no: loans[0].mobile_no,
         status: "INACTIVE",
+        customer_code: loans[0].customer_code,
       })
     } else {
       setMemberInfo(null)
@@ -353,10 +359,12 @@ function LoanCollectionContent() {
         mobile_no: memberInfo.mobile_no || "",
         aadhaar_no: memberInfo.aadhaar_no || "",
         member_type: memberInfo.member_type || "---",
-        membership_class: (memberInfo as any).membership_class || "",
+        membership_class: memberInfo.membership_class || "",
         status: memberInfo.status || "",
-        ledger_folio_number: (memberInfo as any).ledger_folio_number,
-        religion: (memberInfo as any).religion,
+        ledger_folio_number: memberInfo.ledger_folio_number,
+        religion: memberInfo.religion,
+        // Without it the card cannot load the member's photo & signature
+        customer_code: memberInfo.customer_code,
       }
     : null
 

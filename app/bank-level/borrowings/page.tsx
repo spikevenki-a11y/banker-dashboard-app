@@ -5,6 +5,8 @@ import { useState, useEffect, useCallback } from "react"
 import { popup } from "@/lib/popup"
 import { AccountSearchDialog, type AccountSearchCriteria } from "@/components/account-search-dialog"
 import { AccountSummaryCard } from "@/components/account-summary-card"
+import { sum, toPaise, toRupees, type Paise } from "@/lib/money"
+import { BorrowingRepaymentChart } from "./_components/repayment-chart"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -134,6 +136,18 @@ type VoucherDetails = {
 function formatDate(d: string) {
   if (!d) return "---"
   return formatDisplayDate(d)
+}
+
+// Amount field → exact paise; empty or invalid counts as 0.00 (the amount input only
+// accepts non-negative decimals, so this is a safety net)
+const amountPaise = (v: string): Paise => {
+  const n = Number(v)
+  if (!v || !Number.isFinite(n) || n < 0) return toPaise(0)
+  try {
+    return toPaise(v)
+  } catch {
+    return toPaise(0)
+  }
 }
 
 export default function BorrowingsPage() {
@@ -444,7 +458,7 @@ export default function BorrowingsPage() {
   }
 
   // Search active borrowing accounts using any combination of filters (shared search popup)
-  const searchBorrowingAccounts = async ({ ledger, name, accountNo, openDate }: AccountSearchCriteria) => {
+  const searchBorrowingAccounts = async ({ ledger, name, accountNo, openDate, referenceNo }: AccountSearchCriteria) => {
     const params = new URLSearchParams({ status: "ACTIVE" })
     if (accountNo) params.append("accountNumber", accountNo)
     const res = await fetch(`/api/borrowings?${params}`)
@@ -454,6 +468,8 @@ export default function BorrowingsPage() {
     return (data.accounts || []).filter((a: BorrowingAccount) => {
       if (ledger && String(a.borrowing_head ?? "") !== ledger) return false
       if (openDate && toYmd(a.date_of_sanction) !== openDate) return false
+      // Reference Number: full or partial, case-insensitive
+      if (referenceNo && !String(a.reference_number ?? "").toLowerCase().includes(referenceNo)) return false
       if (name) {
         const haystack = [
           getLedgerName(a.borrowing_head),
@@ -476,18 +492,13 @@ export default function BorrowingsPage() {
     else applyRepaymentAccount(account)
   }
 
-  // Calculate principal automatically
+  // Total = Principal + Interest + Penal + Charges, recalculated on every change.
+  // Summed in exact paise; an empty field counts as 0.00. The total is what is sent as
+  // repayment_amount, with the principal sent separately (the API uses it as entered).
   useEffect(() => {
-    if (repaymentAmount) {
-      const total = parseFloat(repaymentAmount) || 0
-      const interest = parseFloat(interestAmountPaid) || 0
-      const charge = parseFloat(chargeAmount) || 0
-      const iod = parseFloat(iodAmount) || 0
-      const penal = parseFloat(penalInterestAmount) || 0
-      const principal = total - interest - charge - iod - penal
-      setPrincipalAmount(principal > 0 ? principal.toFixed(2) : "0")
-    }
-  }, [repaymentAmount, interestAmountPaid, chargeAmount, iodAmount, penalInterestAmount])
+    const total = sum([principalAmount, interestAmountPaid, penalInterestAmount, chargeAmount].map(amountPaise))
+    setRepaymentAmount(total > 0 ? toRupees(total).toFixed(2) : "")
+  }, [principalAmount, interestAmountPaid, penalInterestAmount, chargeAmount])
 
   // Submit account opening
   const submitAccountOpening = async () => {
@@ -610,8 +621,12 @@ export default function BorrowingsPage() {
       setFormError("Please enter a valid borrowing account number")
       return
     }
-    if (!repaymentAccount || !repaymentAmount || !repaymentDate) {
+    if (!repaymentAccount || !repaymentDate) {
       setFormError("Please fill all required fields")
+      return
+    }
+    if (!repaymentAmount || !(parseFloat(repaymentAmount) > 0)) {
+      setFormError("Enter the principal, interest, penal or charges amount — the total must be more than 0.00")
       return
     }
 
@@ -1426,6 +1441,8 @@ export default function BorrowingsPage() {
                               { label: "Account Number", value: acc.account_number, valueClassName: "font-mono font-medium" },
                               { label: "Ledger", value: getLedgerName(acc.borrowing_head) || "---" },
                               { label: "Type", value: acc.type_of_borrowing === "cash_credit" ? "Cash Credit" : "Term Loan" },
+                              { label: "Open Date", value: formatDate(acc.date_of_sanction) },
+                              { label: "Interest Rate", value: `${acc.rate_of_interest}%` },
                               "divider",
                               { label: "Sanctioned", value: formatCurrency(sanctioned) },
                               { label: "Current Balance", value: formatCurrency(balance), valueClassName: "font-medium text-orange-600" },
@@ -1498,16 +1515,40 @@ export default function BorrowingsPage() {
                             </div>
                           </div>
 
+                          {/* Amounts: four manual entries, Total = their sum (read-only) */}
+                          {([
+                            ["Principal Amount", principalAmount, setPrincipalAmount],
+                            ["Interest", interestAmountPaid, setInterestAmountPaid],
+                            ["Penal", penalInterestAmount, setPenalInterestAmount],
+                            ["Charges", chargeAmount, setChargeAmount],
+                          ] as const).map(([label, value, setValue]) => (
+                            <div key={label} className="space-y-2">
+                              <Label>{label}</Label>
+                              <div className="relative">
+                                <IndianRupee className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                                <Input
+                                  type="amount"
+                                  className="pl-10"
+                                  placeholder="0.00"
+                                  value={value}
+                                  onChange={(e) => setValue(e.target.value)}
+                                />
+                              </div>
+                            </div>
+                          ))}
+
                           <div className="space-y-2">
-                            <Label>Total Repayment Amount *</Label>
+                            <Label>Total *</Label>
                             <div className="relative">
                               <IndianRupee className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                               <Input
                                 type="amount"
-                                className="pl-10"
+                                className="pl-10 bg-muted font-semibold"
                                 placeholder="0.00"
-                                value={repaymentAmount}
-                                onChange={(e) => setRepaymentAmount(e.target.value)}
+                                value={repaymentAmount || "0"}
+                                readOnly
+                                tabIndex={-1}
+                                aria-label="Total (Principal + Interest + Penal + Charges)"
                               />
                             </div>
                           </div>
@@ -1521,62 +1562,6 @@ export default function BorrowingsPage() {
                                 className="pl-10"
                                 value={repaymentDate}
                                 onChange={(e) => setRepaymentDate(e.target.value)}
-                              />
-                            </div>
-                          </div>
-
-                          <div className="space-y-2">
-                            <Label>Interest Amount</Label>
-                            <div className="relative">
-                              <IndianRupee className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                              <Input
-                                type="amount"
-                                className="pl-10"
-                                placeholder="0.00"
-                                value={interestAmountPaid}
-                                onChange={(e) => setInterestAmountPaid(e.target.value)}
-                              />
-                            </div>
-                          </div>
-
-                          <div className="space-y-2">
-                            <Label>Principal Amount (Auto)</Label>
-                            <div className="relative">
-                              <IndianRupee className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                              <Input
-                                type="amount"
-                                className="pl-10 bg-muted"
-                                placeholder="0.00"
-                                value={principalAmount}
-                                readOnly
-                              />
-                            </div>
-                          </div>
-
-                          <div className="space-y-2">
-                            <Label>Penal Interest</Label>
-                            <div className="relative">
-                              <IndianRupee className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                              <Input
-                                type="amount"
-                                className="pl-10"
-                                placeholder="0.00"
-                                value={penalInterestAmount}
-                                onChange={(e) => setPenalInterestAmount(e.target.value)}
-                              />
-                            </div>
-                          </div>
-
-                          <div className="space-y-2">
-                            <Label>Other Charges</Label>
-                            <div className="relative">
-                              <IndianRupee className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                              <Input
-                                type="amount"
-                                className="pl-10"
-                                placeholder="0.00"
-                                value={chargeAmount}
-                                onChange={(e) => setChargeAmount(e.target.value)}
                               />
                             </div>
                           </div>
@@ -1655,7 +1640,7 @@ export default function BorrowingsPage() {
                       const acc = selectedRepaymentAccount
                       const sanctioned = Number(acc?.amount_sanctioned) || 0
                       const balance = Number(acc?.ledger_balance) || 0
-                      const principal = repaymentAmount ? parseFloat(principalAmount) || 0 : 0
+                      const principal = parseFloat(principalAmount) || 0
                       const exceedsBalance = principal > balance
                       return (
                         <AccountSummaryCard
@@ -1720,6 +1705,9 @@ export default function BorrowingsPage() {
                     </Card>
                   </div>
                 </div>
+
+                {/* Repayment chart of the account selected above */}
+                <BorrowingRepaymentChart accountNumber={selectedRepaymentAccount?.account_number ?? null} />
               </TabsContent>
             </Tabs>
 
@@ -1735,8 +1723,10 @@ export default function BorrowingsPage() {
               getKey={(acc) => String(acc.id)}
               onSelect={selectSearchedAccount}
               emptyMessage="No matching active borrowing accounts found."
+              showReferenceNo
               columns={[
                 { header: "Account No", className: "font-mono font-medium", cell: (acc) => acc.account_number },
+                { header: "Reference No", className: "font-mono", cell: (acc) => acc.reference_number || "---" },
                 { header: "Ledger", cell: (acc) => getLedgerName(acc.borrowing_head) || "---" },
                 {
                   header: "Type",

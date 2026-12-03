@@ -18,6 +18,8 @@ export type AccountSearchCriteria = {
   accountNo: string
   /** YYYY-MM-DD */
   openDate: string
+  /** Trimmed, lower-cased; "" unless the popup shows the Reference Number field */
+  referenceNo: string
 }
 
 export type AccountSearchColumn<T> = {
@@ -43,10 +45,13 @@ type Props<T> = {
   /** Called with the chosen row; the popup closes itself afterwards */
   onSelect: (row: T) => void
   emptyMessage: string
+  /** Adds a Reference Number search field (e.g. Borrowings) */
+  showReferenceNo?: boolean
 }
 
 /**
- * Account search popup (Ledger / Name / Account Number / Open Date), shared by
+ * Account search popup (Ledger / Name / Account Number / Open Date, plus Reference
+ * Number when showReferenceNo is set), shared by
  * Borrowings (Record Drawal, Record Repayment) and Investments (Credit, Close).
  * Fixed size: the title and search fields stay put, and only the results list scrolls.
  */
@@ -63,11 +68,13 @@ export function AccountSearchDialog<T>({
   getKey,
   onSelect,
   emptyMessage,
+  showReferenceNo = false,
 }: Props<T>) {
   const [ledger, setLedger] = useState("")
   const [name, setName] = useState("")
   const [accountNo, setAccountNo] = useState("")
   const [openDate, setOpenDate] = useState("")
+  const [referenceNo, setReferenceNo] = useState("")
   const [results, setResults] = useState<T[]>([])
   const [isSearching, setIsSearching] = useState(false)
   const [hasSearched, setHasSearched] = useState(false)
@@ -80,6 +87,7 @@ export function AccountSearchDialog<T>({
     setName("")
     setAccountNo(accNo)
     setOpenDate("")
+    setReferenceNo("")
     setResults([])
     setHasSearched(false)
     setIsSearching(false)
@@ -98,8 +106,9 @@ export function AccountSearchDialog<T>({
       name: name.trim().toLowerCase(),
       accountNo: accountNo.trim(),
       openDate,
+      referenceNo: showReferenceNo ? referenceNo.trim().toLowerCase() : "",
     }
-    if (!criteria.ledger && !criteria.name && !criteria.accountNo && !criteria.openDate) {
+    if (!criteria.ledger && !criteria.name && !criteria.accountNo && !criteria.openDate && !criteria.referenceNo) {
       setError("Enter at least one search criterion.")
       return
     }
@@ -183,6 +192,17 @@ export function AccountSearchDialog<T>({
                 onChange={(e) => setAccountNo(e.target.value)}
               />
             </div>
+            {showReferenceNo && (
+              <div className="space-y-2">
+                <Label htmlFor="search-reference-no">Reference Number</Label>
+                <Input
+                  id="search-reference-no"
+                  placeholder="Full or partial reference number"
+                  value={referenceNo}
+                  onChange={(e) => setReferenceNo(e.target.value)}
+                />
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="search-open-date">Open Date</Label>
               <Input id="search-open-date" type="date" value={openDate} onChange={(e) => setOpenDate(e.target.value)} />
