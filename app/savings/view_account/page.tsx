@@ -284,7 +284,7 @@ export default function ViewModifyAccountPage() {
   const fetchTransactions = async (accNo: string) => {
     setIsLoadingTxns(true)
     try {
-      const res = await fetch(`/api/savings/transactions?account=${encodeURIComponent(accNo)}`, {
+      const res = await fetch(`/api/savings/transactions?account=${encodeURIComponent(accNo)}&posted=1`, {
         credentials: "include",
       })
       const data = await res.json()
@@ -951,7 +951,7 @@ export default function ViewModifyAccountPage() {
                         <CardHeader className="flex flex-row items-center justify-between">
                           <div>
                             <CardTitle className="text-lg">Transaction History</CardTitle>
-                            <CardDescription>Recent transactions on this account</CardDescription>
+                            <CardDescription>Posted (verified) transactions on this account</CardDescription>
                           </div>
                           <Button
                             variant="outline"

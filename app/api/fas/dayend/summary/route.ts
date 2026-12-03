@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { requireRole } from "@/lib/auth/require-role"
-import { add, sub, sum, toPaise, toRupees, ZERO_PAISE } from "@/lib/money"
+import { sum, toRupees } from "@/lib/money"
+import { getCashAccounts, getCashPosition } from "@/lib/fas/cash-position"
+import { PASSED_STATUSES } from "@/lib/porting/ledger-balances"
 
 export async function GET() {
   const auth = await requireRole("admin")
@@ -11,95 +13,18 @@ export async function GET() {
   const businessDate: string = u.businessDate
 
   try {
-    // ── 1. Resolve Cash In Hand account codes for this branch ─────────────
-    //    Covers the "Cash In Hand" parent and all its children.
-    const cashCodesRes = await pool.query(
-      `WITH cash_root AS (
-         SELECT accountcode
-         FROM chart_of_accounts
-         WHERE branch_id = $1
-           AND accountname ILIKE '%Cash In Hand%'
-       )
-       SELECT c.accountcode, c.accountname, c.accountbalance
-       FROM chart_of_accounts c
-       WHERE c.branch_id = $1
-         AND (
-           c.accountcode IN (SELECT accountcode FROM cash_root)
-           OR c.parentaccountcode IN (SELECT accountcode FROM cash_root)
-         )`,
-      [branchId]
-    )
-    const cashAccountCodes: number[] = cashCodesRes.rows.map((r: any) => Number(r.accountcode))
-
-    // Current cash balance from chart_of_accounts (closing / live balance)
-    // Cash figures are summed in exact integer paise (lib/money) and returned as rupees
-    const currentCashBalance = sum(cashCodesRes.rows.map((r: any) => toPaise(r.accountbalance)))
-
-    // ── 2. Opening cash balance ────────────────────────────────────────────
-    //    = sealed closing balance from day_end_balances for the most recent
-    //      prior business date, when one exists.
-    //    Otherwise derived from the ledger: the Cash In Hand balance already
-    //    includes every verified voucher (verification posts each line to
-    //    chart_of_accounts.accountbalance), so
-    //      opening = ledger balance − today's verified net cash movement.
-    let openingCashBalance = ZERO_PAISE
-    if (cashAccountCodes.length > 0) {
-      const openingRes = await pool.query(
-        `SELECT COUNT(*) AS sealed_rows, COALESCE(SUM(closing_balance), 0) AS opening_cash
-         FROM day_end_balances
-         WHERE branch_id  = $1
-           AND accountcode = ANY($2::bigint[])
-           AND business_date = (
-             SELECT MAX(business_date)
-             FROM day_end_balances
-             WHERE branch_id = $1
-               AND business_date < $3::date
-           )`,
-        [branchId, cashAccountCodes, businessDate]
-      )
-      if (Number(openingRes.rows[0]?.sealed_rows || 0) > 0) {
-        openingCashBalance = toPaise(openingRes.rows[0].opening_cash)
-      } else {
-        const todayNetRes = await pool.query(
-          `SELECT COALESCE(SUM(l.debit_amount - l.credit_amount), 0) AS net
-           FROM gl_batch_lines l
-           JOIN gl_batches b
-             ON b.branch_id = l.branch_id
-            AND b.batch_id  = l.batch_id
-           WHERE l.branch_id     = $1
-             AND l.business_date = $2::date
-             AND b.status        = 'COMPLETED'
-             AND l.accountcode   = ANY($3::bigint[])`,
-          [branchId, businessDate, cashAccountCodes]
-        )
-        openingCashBalance = sub(currentCashBalance, toPaise(todayNetRes.rows[0]?.net))
-      }
-    }
-
-    // ── 3. Cash receipts (debit to cash accounts from COMPLETED CASH batches today) ──
-    let cashReceipts = ZERO_PAISE
-    let cashPayments = ZERO_PAISE
-    if (cashAccountCodes.length > 0) {
-      const flowRes = await pool.query(
-        `SELECT
-           COALESCE(SUM(l.debit_amount),  0) AS total_receipts,
-           COALESCE(SUM(l.credit_amount), 0) AS total_payments
-         FROM gl_batch_lines l
-         JOIN gl_batches b
-           ON b.branch_id = l.branch_id
-          AND b.batch_id  = l.batch_id
-         WHERE l.branch_id     = $1
-           AND l.business_date = $2::date
-           AND b.status        = 'COMPLETED'
-           AND b.voucher_type  = 'CASH'
-           AND l.accountcode   = ANY($3::bigint[])`,
-        [branchId, businessDate, cashAccountCodes]
-      )
-      cashReceipts = toPaise(flowRes.rows[0]?.total_receipts)
-      cashPayments = toPaise(flowRes.rows[0]?.total_payments)
-    }
-
-    const closingCashBalance = sub(add(openingCashBalance, cashReceipts), cashPayments)
+    // ── 1–3. Cash position (opening, receipts, payments, closing) ─────────
+    //    Shared with the Cash Flows tab; see lib/fas/cash-position for the rules.
+    const cashAccounts = await getCashAccounts(pool, branchId)
+    const cashAccountCodes = cashAccounts.map((a) => a.code)
+    // Live balance of the cash accounts in chart_of_accounts (all verified vouchers)
+    const currentCashBalance = sum(cashAccounts.map((a) => a.balance))
+    const {
+      opening: openingCashBalance,
+      receipts: cashReceipts,
+      payments: cashPayments,
+      closing: closingCashBalance,
+    } = await getCashPosition(pool, branchId, cashAccountCodes, businessDate)
 
     // ── 4. Pending & unbalanced vouchers ──────────────────────────────────
     const pendingVouchersRes = await pool.query(
@@ -125,14 +50,14 @@ export async function GET() {
     // ── 5. Today's transaction counts ─────────────────────────────────────
     const txnCountRes = await pool.query(
       `SELECT
-         COUNT(*) FILTER (WHERE voucher_type = 'CASH') AS cash_txns,
-         COUNT(*) FILTER (WHERE voucher_type = 'TRANSFER') AS transfer_txns,
+         COUNT(*) FILTER (WHERE UPPER(TRIM(voucher_type)) = 'CASH') AS cash_txns,
+         COUNT(*) FILTER (WHERE UPPER(TRIM(voucher_type)) = 'TRANSFER') AS transfer_txns,
          COUNT(*) AS total_txns
        FROM gl_batches
        WHERE branch_id = $1
-         AND business_date = $2::date
-         AND status = 'COMPLETED'`,
-      [branchId, businessDate]
+         AND business_date::date = $2::date
+         AND UPPER(TRIM(status)) = ANY($3::text[])`,
+      [branchId, businessDate, PASSED_STATUSES]
     )
 
     // ── 6. Current day-end session ────────────────────────────────────────
@@ -167,11 +92,7 @@ export async function GET() {
       cashPayments: toRupees(cashPayments),
       closingCashBalance: toRupees(closingCashBalance),
       currentCashBalance: toRupees(currentCashBalance),
-      cashAccounts: cashCodesRes.rows.map((r: any) => ({
-        code: Number(r.accountcode),
-        name: r.accountname,
-        balance: toRupees(toPaise(r.accountbalance)),
-      })),
+      cashAccounts: cashAccounts.map((a) => ({ code: a.code, name: a.name, balance: toRupees(a.balance) })),
 
       // Voucher stats
       pendingVouchers: Number(pendingVouchersRes.rows[0]?.pending_count || 0),

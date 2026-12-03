@@ -32,6 +32,11 @@ export default function SavingsDashboardPage() {
                 <Plus className="h-4 w-4" />
                 Create Customer
               </Button> */}
+               <Button onClick={() => router.push("/savings/reports")}
+                className="gap-2">
+                {/* <Plus className="h-4 w-4" /> */}
+                Reports
+              </Button> 
             </div>
 
             <div className="mb-6 grid gap-4 md:grid-cols-4">
@@ -93,7 +98,7 @@ export default function SavingsDashboardPage() {
               </Card>
               <Card
                 className="cursor-pointer transition-all hover:shadow-lg hover:border-primary flex flex-row"
-                // onClick={() => router.push("/savings/open_account")}
+                onClick={() => router.push("/savings/interest_calculation")}
               >
                 <CardHeader className="pb-3">
                   <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-primary/10">

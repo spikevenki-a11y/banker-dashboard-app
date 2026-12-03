@@ -170,7 +170,7 @@ export function calculateSavingsInterest(input: SavingsInterestInput): SavingsIn
 /**
  * Interest due on a savings account up to the day before `closureDate`, read from the
  * database. The period starts the day after interest was last credited (the account's
- * last_interest_calculated_date or its latest COMPLETED INTEREST transaction), or on
+ * last_interest_calculated_date or the value date of its latest COMPLETED INTEREST transaction), or on
  * the opening date.
  */
 export async function calculateSavingsClosureInterest(
@@ -182,7 +182,10 @@ export async function calculateSavingsClosureInterest(
   const { rows: [acc] } = await client.query(
     `SELECT to_char(sa.opening_date, 'YYYY-MM-DD') AS opening_date,
             to_char(GREATEST(sa.last_interest_calculated_date,
-                             (SELECT MAX(transaction_date) FROM savings_transactions t
+                             -- value_date = the date interest was credited up to (interest
+                             -- posted for a period carries the period end; closure interest
+                             -- carries its own date, same as transaction_date)
+                             (SELECT MAX(COALESCE(t.value_date, t.transaction_date)) FROM savings_transactions t
                                WHERE t.account_number = sa.account_number AND t.branch_id = sa.branch_id
                                  AND t.transaction_type = 'INTEREST' AND t.status = 'COMPLETED')),
                     'YYYY-MM-DD') AS last_interest_date,
