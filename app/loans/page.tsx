@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { useAuth } from "@/lib/auth-context";
 import { BadgeCheck, FilePlus, FileSearch, HandCoins, Wallet, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
 const loanOptions: { title: string; description: string; href: string; icon: LucideIcon }[] = [
   { title: "Loan Application", description: "Create new Loan Application", href: "/loans/apply", icon: FilePlus },
@@ -33,6 +34,7 @@ export default function LoansDashboardPage() {
                     : `${user?.branch?.name || "Your branch"} - Process applications and manage repayments`}
                 </p>
               </div>
+              <ModuleReportsButton href="/loans/reports" />
             </div>
 
             <div className="mb-6 grid gap-4 md:grid-cols-4">

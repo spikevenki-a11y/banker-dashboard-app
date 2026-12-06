@@ -16,6 +16,7 @@ import { useBranchInfo } from "../_components/use-branch-info"
 import { openPrintWindow } from "../_components/open-print-window"
 import { downloadPdf } from "../_components/download-pdf"
 import { formatAmount as fmt } from "@/lib/number-format"
+import { reportBackHref } from "../_components/report-origin"
 
 const fmtDate = (d: string | null) =>
   d ? formatDate(d) : "—"
@@ -92,7 +93,7 @@ function MembersReportContent() {
     <DashboardWrapper>
       <div className="space-y-6 p-6">
         <div className="flex items-center gap-4">
-          <Button variant="outline" size="icon" onClick={() => router.push("/reports")} className="h-10 w-10 bg-transparent">
+          <Button variant="outline" size="icon" onClick={() => router.push(reportBackHref(searchParams.get("from")))} className="h-10 w-10 bg-transparent">
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <div>

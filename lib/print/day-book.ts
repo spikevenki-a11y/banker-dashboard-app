@@ -5,7 +5,7 @@
  * Laid out as explicit Legal pages (<section class="sheet landscape">), each with the full
  * header (logo, bank name, DAY BOOK, R.O, date, column headings) and footer (page x of n,
  * generated on / by), so the on-screen preview, the printed copy and the PDF show the same
- * pages. Follows the bank's updated Day Book format; black on white, the logo keeps its colours.
+ * pages. Follows the bank's updated Day Book format; black on white (subtotal rows in brown, the opening balance row in green), the logo keeps its colours.
  *
  * Page breaks come from a DayBookLayout: real heights measured in the browser
  * (measureDayBookLayout in print-day-book.ts), or estimates when none are given.
@@ -28,6 +28,8 @@ export type DayBookGroup = { code?: string; name: string; lines: DayBookLine[] }
 export type DayBookData = {
   date: string // YYYY-MM-DD
   bankName: string
+  /** Branch the report is for (branch master: branchparameters.branch_name) */
+  branchName?: string
   regionOffice?: string
   generatedBy?: string
   generatedOn?: Date
@@ -138,7 +140,7 @@ function itemsOf(d: DayBookData): Item[] {
 /** Rough heights, used only when no measured layout is given (e.g. outside a browser). */
 export function estimateDayBookLayout(d: DayBookData): DayBookLayout {
   return {
-    bodyMm: DAY_BOOK_PAGE.heightMm - 2 * DAY_BOOK_PAGE.marginYMm - 42, // header ≈ 31mm, footer ≈ 11mm
+    bodyMm: DAY_BOOK_PAGE.heightMm - 2 * DAY_BOOK_PAGE.marginYMm - (d.branchName ? 48 : 42), // header ≈ 31mm (+6mm branch line), footer ≈ 11mm
     theadMm: 15,
     closingMm: 45,
     rowMm: itemsOf(d).map((it) => (it.kind === "empty" ? 14 : it.kind === "line" ? 4.2 : 5)),
@@ -224,7 +226,9 @@ function headerHtml(d: DayBookData): string {
   return `<header class="pg-head">
   <div class="band">
     <div class="logo-cell">${reportLogoImgHtml()}</div>
-    <div class="titles"><div class="bank">${esc(d.bankName)}</div><div class="rep">DAY BOOK</div></div>
+    <div class="titles"><div class="bank">${esc(d.bankName)}</div>${
+      d.branchName ? `<div class="branch">${esc(d.branchName)}</div>` : ""
+    }<div class="rep">DAY BOOK</div></div>
     <div></div>
   </div>
   <div class="meta"><div>${d.regionOffice ? `R.O : ${esc(d.regionOffice)}` : ""}</div><div>DATE ${esc(dmy(d.date))}</div></div>
@@ -242,7 +246,7 @@ function closingHtml(d: DayBookData): string {
   return `<div class="closing keep">
 <table class="totals">${COLS}
   <tr><td></td><td></td><td class="r">Grand Total (₹)</td>${amountCells(tot.rc, tot.rt, tot.pc, tot.pt)}</tr>
-  <tr><td></td><td></td><td class="r">Opening Balance(₹)</td><td class="r">${amt(d.openingBalance)}</td><td></td>
+  <tr class="opening"><td></td><td></td><td class="r">Opening Balance(₹)</td><td class="r">${amt(d.openingBalance)}</td><td></td>
       <td class="r">Closing Balance (₹)</td><td class="r">${amt(closing)}</td><td></td><td></td></tr>
   <tr><td></td><td></td><td class="r">Grand Total (₹)</td><td class="r">${amt(receiptSide)}</td><td></td>
       <td class="r">Grand Total (₹)</td><td class="r">${amt(paymentSide)}</td><td></td><td></td></tr>
@@ -297,6 +301,7 @@ const STYLE = `<style>
   .logo-cell img { width: auto !important; height: 20mm !important; filter: none !important; }
   .titles { text-align: center; }
   .bank { font-size: 14pt; font-weight: 700; }
+  .branch { font-size: 11.5pt; font-weight: 700; margin-top: 0.8mm; overflow-wrap: anywhere; }
   .rep  { font-size: 11pt; font-weight: 700; margin-top: 4mm; }
   .meta { display: flex; justify-content: space-between; padding: 0 3mm 0.5mm 25mm; }
 
@@ -307,13 +312,14 @@ const STYLE = `<style>
   .book td { border-left: 1px solid #000; border-right: 1px solid #000; }
   .book td.p { white-space: normal; overflow: visible; }
   .gh td { border-top: 1px solid #000; }
-  .sub td { font-weight: 700; border-top: 1px solid #000; border-bottom: 1.5px solid #000; }
+  .sub td { font-weight: 700; color: #8b4513; border-top: 1px solid #000; border-bottom: 1.5px solid #000; } /* subtotal rows in brown */
   .b { font-weight: 700; }
   .c { text-align: center; }
   .r { text-align: right; }
 
   .keep { break-inside: avoid; page-break-inside: avoid; }
   .totals td { padding: 0.6mm 1mm; font-weight: 700; overflow: visible; }
+  .totals tr.opening td { color: #15803d; } /* opening (and closing) balance row in green */
   .words { margin-top: 9mm; }
   .words td { white-space: normal; }
   .sigs { margin-top: 9mm; }

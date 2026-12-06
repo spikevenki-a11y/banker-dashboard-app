@@ -45,6 +45,7 @@ import {
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { formatCurrency as fmt } from "@/lib/number-format"
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
 type LockerDeposit = {
   id: string
@@ -417,7 +418,8 @@ export default function LockersPage() {
             <h1 className="text-3xl font-bold tracking-tight text-foreground">Lockers</h1>
             <p className="text-muted-foreground">Manage locker allocation, deposits, and inventory</p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <ModuleReportsButton href="/lockers/reports" />
             <Button
               variant="outline"
               onClick={() => router.push("/lockers/allocation")}

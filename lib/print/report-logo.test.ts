@@ -48,7 +48,7 @@ describe("report headers", () => {
     expect(html).toContain("Member Report")
   })
 
-  it("cash book (portrait) has the logo top-left, the bank name, and no header rule", () => {
+  it("cash book (portrait) has the logo top-left, the branch name (no bank name), and no header rule", () => {
     const cash = buildCashBookHtml({
       bankName: "Test Bank Full Registered Name",
       branchName: "Test Branch",
@@ -56,9 +56,9 @@ describe("report headers", () => {
     } as unknown as Parameters<typeof buildCashBookHtml>[0])
     expect(cash).toContain(REPORT_LOGO_PATH)
     expect(cash.indexOf(REPORT_LOGO_PATH)).toBeLessThan(cash.indexOf('class="titles"'))
-    expect(cash).toContain('<div class="bank">Test Bank Full Registered Name</div>')
-    // Branch name directly below the bank name, above the report title
-    expect(cash).toContain('<div class="bank">Test Bank Full Registered Name</div><div class="branch">Test Branch</div><div class="rep">')
+    expect(cash).not.toContain("Test Bank Full Registered Name")
+    // Branch name first, directly above the report title
+    expect(cash).toContain('<div class="titles"><div class="branch">Test Branch</div><div class="rep">')
     const css = (sel: string) => cash.match(new RegExp(`\${sel} \{[^}]*\}`))?.[0] ?? ""
     expect(css(".pg-head")).not.toContain("border")
     expect(css(".pg-foot")).toContain("border-top: 1px solid #000") // footer rule kept
@@ -67,7 +67,7 @@ describe("report headers", () => {
   })
 
   it("day book (Legal landscape) has the logo at the left of the header on every page", () => {
-    const day = buildDayBookHtml({ date: "2026-11-17", bankName: "Test Bank", groups: [], openingBalance: 0 })
+    const day = buildDayBookHtml({ date: "2026-11-17", bankName: "Test Bank", branchName: "Test Branch", groups: [], openingBalance: 0 })
     // Landscape sheets, so the PDF download keeps landscape orientation
     expect(day).toContain('<section class="sheet landscape">')
     expect(day).toContain("size: legal landscape")
@@ -76,5 +76,7 @@ describe("report headers", () => {
     expect(day.indexOf(REPORT_LOGO_PATH)).toBeLessThan(day.indexOf('class="titles"'))
     const sheets = day.split('<section class="sheet landscape">').length - 1
     expect(day.split(`src="${REPORT_LOGO_PATH}"`).length - 1).toBe(sheets) // one logo per page
+    // Branch name below the bank name on every page
+    expect(day.split('<div class="bank">Test Bank</div><div class="branch">Test Branch</div><div class="rep">').length - 1).toBe(sheets)
   })
 })

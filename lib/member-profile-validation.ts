@@ -24,7 +24,7 @@ export const MEMBER_EDIT_SECTIONS: Record<MemberEditSection, { label: string; fi
   kyc: {
     label: "KYC Details",
     fields: [
-      "pan_no", "ration_no", "ration_card_type", "driving_license_no",
+      "pan_no", "ration_no", "ration_card_type", "voter_id", "driving_license_no",
       "passport_no", "eb_bill_no", "other_document_name", "other_document_no",
     ],
   },
@@ -47,7 +47,7 @@ export const MEMBER_FIELD_LABELS: Record<string, string> = {
   permanent_village: "Permanent Village", permanent_thaluk: "Permanent Taluk",
   permanent_district: "Permanent District", permanent_state: "Permanent State",
   permanent_pincode: "Permanent Pincode", permanent_phone_no: "Permanent Phone No",
-  pan_no: "PAN No", ration_no: "Ration Card No", ration_card_type: "Ration Card Type",
+  pan_no: "PAN No", ration_no: "Ration Card No", ration_card_type: "Ration Card Type", voter_id: "Voter ID",
   driving_license_no: "Driving License No", passport_no: "Passport No", eb_bill_no: "EB Bill No",
   other_document_name: "Others — Document Name", other_document_no: "Others — Document No",
   ledger_folio_number: "Ledger Folio No", board_resolution_number: "Board Resolution No",
@@ -219,6 +219,8 @@ export function validateMemberSection(
     case "kyc": {
       const panError = validatePan(d.pan_no, holderName)
       if (panError) return panError
+      if (d.voter_id && (d.voter_id.length > 20 || !DOC_NO.test(d.voter_id)))
+        return "Voter ID must be up to 20 letters, digits, '/' or '-' (e.g. ABC1234567)."
       if (d.driving_license_no && d.driving_license_no.length > 20) return "Driving license number must be 20 characters or fewer."
       return validateAdditionalKycDocs(d)
     }

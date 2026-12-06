@@ -56,6 +56,7 @@ import {
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { SearchableSelect } from "@/components/ui/searchable-select"
 import { formatCurrency } from "@/lib/number-format"
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
 type BorrowingAccount = {
   id: string
@@ -778,6 +779,7 @@ export default function BorrowingsPage() {
                     : `${user?.branch?.name || "Branch"} - Manage borrowings, drawals, and repayments`}
                 </p>
               </div>
+              <ModuleReportsButton href="/bank-level/borrowings/reports" />
               <Button onClick={fetchAccounts} variant="outline" size="icon">
                 <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
               </Button>

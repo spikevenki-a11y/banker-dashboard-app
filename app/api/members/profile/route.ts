@@ -37,6 +37,7 @@ export async function PUT(req: NextRequest) {
   if (section === "kyc") {
     d.pan_no = d.pan_no.trim().toUpperCase()
     d.passport_no = d.passport_no.toUpperCase()
+    d.voter_id = d.voter_id.toUpperCase()
   }
   // KYC: the PAN 5th character is checked against the member's saved full name
   let holderName: string | null = null
@@ -136,11 +137,13 @@ export async function PUT(req: NextRequest) {
       const kycValues = [
         v(d.pan_no), v(d.ration_no), v(d.ration_card_type), v(d.driving_license_no),
         v(d.passport_no), v(d.eb_bill_no), v(d.other_document_name), v(d.other_document_no),
+        v(d.voter_id),
       ]
       const kycUpdate = await client.query(
         `UPDATE customer_kycdetails SET
            pan_no = $2, ration_no = $3, ration_card_type = $4, driving_license_no = $5,
            passport_no = $6, eb_bill_no = $7, other_document_name = $8, other_document_no = $9,
+           voter_id = $10,
            updated_at = NOW()
          WHERE customer_code = $1`,
         [customer_code, ...kycValues]
@@ -149,8 +152,8 @@ export async function PUT(req: NextRequest) {
         await client.query(
           `INSERT INTO customer_kycdetails (
              customer_code, pan_no, ration_no, ration_card_type, driving_license_no,
-             passport_no, eb_bill_no, other_document_name, other_document_no
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+             passport_no, eb_bill_no, other_document_name, other_document_no, voter_id
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
           [customer_code, ...kycValues]
         )
       }
@@ -202,6 +205,13 @@ export async function PUT(req: NextRequest) {
       console.error("member_edit_history table missing — run scripts/076_member_edit_history.sql")
       return NextResponse.json(
         { error: "Edit history is not set up yet, so changes were not saved. Please contact the administrator." },
+        { status: 503 }
+      )
+    }
+    if (err?.code === "42703" && /voter_id/.test(String(err?.message))) {
+      console.error("customer_kycdetails.voter_id missing — run scripts/079_customer_religion_income_dccb_voter.sql")
+      return NextResponse.json(
+        { error: "Voter ID is not set up in the database yet, so changes were not saved. Please contact the administrator." },
         { status: 503 }
       )
     }

@@ -56,6 +56,7 @@ import { GlBatchPickerDialog } from "@/components/gl-batch-picker-dialog"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { SearchableSelect } from "@/components/ui/searchable-select"
 import { formatCurrency as fmt } from "@/lib/number-format"
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -597,9 +598,12 @@ export default function FixedAssetsPage() {
             <h1 className="text-3xl font-bold">Fixed Assets</h1>
             <p className="text-muted-foreground">Asset Management &amp; Depreciation</p>
           </div>
-          <Button variant="outline" size="icon" className="ml-auto" onClick={loadAll}>
-            <RefreshCw className="h-4 w-4" />
-          </Button>
+          <div className="ml-auto flex gap-2">
+            <ModuleReportsButton href="/bank-level/fixed-assets/reports" />
+            <Button variant="outline" size="icon" onClick={loadAll}>
+              <RefreshCw className="h-4 w-4" />
+            </Button>
+          </div>
         </div>
 
         {/* Stats */}
@@ -1036,7 +1040,9 @@ export default function FixedAssetsPage() {
                                       setPLines(prev => prev.map((l, i) =>
                                         i === idx ? { ...l, category_id: val, asset_id: "", asset_name: "" } : l))
                                     }}
-                                    className="w-44"
+                                    className="w-64"
+                                    // Menu: at least 20rem, grows to fit long category names (up to 28rem / the screen)
+                                    contentClassName="w-max min-w-[max(var(--radix-popover-trigger-width),20rem)] max-w-[min(28rem,var(--radix-popover-content-available-width))]"
                                   />
                                 </td>
                                 <td className="py-2 pr-2 align-top">
