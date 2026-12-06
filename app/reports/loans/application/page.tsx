@@ -25,6 +25,7 @@ import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ArrowLeft, FileDown, FileText, Loader2, Printer, Search, Users } from "lucide-react"
+import { reportBackHref } from "../../_components/report-origin"
 
 type LoanRow = {
   loan_application_id: number | string
@@ -161,7 +162,7 @@ export default function LoanApplicationReportPage() {
     <DashboardWrapper>
       <div className="space-y-6 p-6">
         <div className="flex items-center gap-4">
-          <Button variant="outline" size="icon" onClick={() => router.push("/reports")} className="h-10 w-10 bg-transparent">
+          <Button variant="outline" size="icon" onClick={() => router.push(reportBackHref(new URLSearchParams(window.location.search).get("from")))} className="h-10 w-10 bg-transparent">
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <div>

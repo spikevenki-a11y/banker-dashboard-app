@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { useAuth } from "@/lib/auth-context";
 import { Plus, UserPlus } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
 
 export default function SavingsDashboardPage() {
@@ -32,11 +33,7 @@ export default function SavingsDashboardPage() {
                 <Plus className="h-4 w-4" />
                 Create Customer
               </Button> */}
-               <Button onClick={() => router.push("/savings/reports")}
-                className="gap-2">
-                {/* <Plus className="h-4 w-4" /> */}
-                Reports
-              </Button> 
+              <ModuleReportsButton href="/savings/reports" />
             </div>
 
             <div className="mb-6 grid gap-4 md:grid-cols-4">

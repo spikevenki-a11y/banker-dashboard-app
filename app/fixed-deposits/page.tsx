@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { useAuth } from "@/lib/auth-context";
 import { UserPlus, Banknote, TrendingUp, ClipboardList, XCircle, RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
 export default function FixedDepositsDashboardPage() {
   const { user } = useAuth()
@@ -24,6 +25,7 @@ export default function FixedDepositsDashboardPage() {
                     : `${user?.branch || "Your branch"} - Manage fixed deposit accounts and operations`}
                 </p>
               </div>
+              <ModuleReportsButton href="/fixed-deposits/reports" />
             </div>
 
             <div className="mb-6 grid gap-4 md:grid-cols-4">

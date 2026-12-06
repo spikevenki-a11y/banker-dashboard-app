@@ -5,7 +5,7 @@
  * denomination-wise closing cash table (left blank for the cashier to fill).
  *
  * The report is laid out as explicit Letter pages (<section class="sheet">), each with
- * the full header (logo top-left, bank name, branch name, title, R.O, date) and footer (page x of y, generated
+ * the full header (logo top-left, branch name, title, R.O, date) and footer (page x of y, generated
  * on / by). So the on-screen preview, the printed copy and the PDF show the same pages.
  *
  * Page breaks come from a CashBookLayout: real heights measured in the browser
@@ -94,7 +94,7 @@ function headerHtml(d: CashBookData, day: CashBookDay): string {
   return `<header class="pg-head">
   <div class="band">
     <div class="logo-cell">${reportLogoImgHtml()}</div>
-    <div class="titles"><div class="bank">${esc(d.bankName)}</div>${
+    <div class="titles">${
       d.branchName ? `<div class="branch">${esc(d.branchName)}</div>` : ""
     }<div class="rep">CASH BOOK</div></div>
     <div></div>
@@ -184,8 +184,7 @@ const STYLE = `<style>
   .logo-cell { display: flex; justify-content: flex-start; align-self: start; }
   .logo-cell img { filter: none !important; }
   .titles { text-align: center; }
-  .bank { font-size: 13pt; font-weight: 700; letter-spacing: .2px; line-height: 1.25; overflow-wrap: anywhere; }
-  .branch { font-size: 10.5pt; font-weight: 700; margin-top: 0.8mm; overflow-wrap: anywhere; }
+  .branch { font-size: 13pt; font-weight: 700; letter-spacing: .2px; line-height: 1.25; overflow-wrap: anywhere; }
   .rep  { font-size: 11pt; font-weight: 700; margin-top: 3mm; }
   .meta { display: flex; justify-content: space-between; padding: 1mm 1mm 0 14mm; }
   .meta .dt span { display: inline-block; min-width: 28mm; text-align: right; }

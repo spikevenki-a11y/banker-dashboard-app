@@ -49,6 +49,7 @@ import { SearchableSelect } from "@/components/ui/searchable-select"
 import { formatCurrency } from "@/lib/number-format"
 import { AccountSearchDialog, type AccountSearchCriteria } from "@/components/account-search-dialog"
 import { AccountSummaryCard } from "@/components/account-summary-card"
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -616,6 +617,7 @@ export default function InvestmentsPage() {
                     : `${user?.branch?.name || "Branch"} — Manage investments, credits, and closures`}
                 </p>
               </div>
+              <ModuleReportsButton href="/bank-level/investments/reports" />
               <Button onClick={fetchAccounts} variant="outline" size="icon">
                 <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
               </Button>

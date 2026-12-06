@@ -60,6 +60,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useRouter } from "next/navigation";
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 // import router, { useRouter } from "next/router"
 
 
@@ -703,11 +704,14 @@ export default function MembersPage() {
                     {/* : `${user?.branch || "Your branch"} - Manage customer accounts and member operations`} */}
                 </p>
               </div>
-              <Button onClick={() => router.push("/customers")}
-                className="gap-2">
-                <Plus className="h-4 w-4" />
-                Create Customer
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <ModuleReportsButton href="/members/reports" />
+                <Button onClick={() => router.push("/customers")}
+                  className="gap-2">
+                  <Plus className="h-4 w-4" />
+                  Create Customer
+                </Button>
+              </div>
             </div>
 
             <div className="mb-6 grid gap-4 md:grid-cols-3">

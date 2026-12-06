@@ -323,6 +323,7 @@ export default function ViewMemberPage() {
       pan_no: member.pan_no || "",
       ration_no: member.ration_no || "",
       ration_card_type: member.ration_card_type || "",
+      voter_id: member.voter_id || "",
       passport_no: member.passport_no || "",
       eb_bill_no: member.eb_bill_no || "",
       other_document_name: member.other_document_name || "",
@@ -356,6 +357,7 @@ export default function ViewMemberPage() {
     if (section === "kyc") {
       data.pan_no = data.pan_no.toUpperCase()
       data.passport_no = data.passport_no.toUpperCase()
+      data.voter_id = data.voter_id.toUpperCase()
     }
 
     // KYC: the PAN 5th character is checked against the member's saved name (same as the server)
@@ -1599,6 +1601,16 @@ export default function ViewMemberPage() {
                     label="Ration Card Type" k="ration_card_type" form={editForm} onChange={ef}
                     options={RATION_CARD_TYPE_OPTIONS}
                   />
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Voter ID</Label>
+                    <Input
+                      className="font-mono uppercase"
+                      maxLength={20}
+                      placeholder="ABC1234567"
+                      value={editForm.voter_id}
+                      onChange={(e) => ef("voter_id", e.target.value.toUpperCase().replace(/[^A-Z0-9/-]/g, ""))}
+                    />
+                  </div>
                   <div className="space-y-1.5">
                     <Label className="text-xs">Driving License No</Label>
                     <Input

@@ -16,6 +16,7 @@ import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { useBranchInfo } from "../_components/use-branch-info"
 import { openPrintWindow } from "../_components/open-print-window"
 import { downloadPdf } from "../_components/download-pdf"
+import { reportBackHref } from "../_components/report-origin"
 import { formatCurrency as fmt } from "@/lib/number-format"
 
 const fmtDate = (d: string | null) =>
@@ -33,8 +34,8 @@ function SavingsReportContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [activeTab, setActiveTab] = useState(searchParams.get("type") || "outstanding")
-  // Opened from Savings › Reports → Back returns there; otherwise to the main Reports page
-  const backHref = searchParams.get("from") === "savings" ? "/savings/reports" : "/reports"
+  // Opened from a module's Reports page (e.g. Savings › Reports) → Back returns there; otherwise to /reports
+  const backHref = reportBackHref(searchParams.get("from"))
   const [fromDate, setFromDate] = useState("")
   const [toDate, setToDate] = useState("")
   const [accountNumber, setAccountNumber] = useState("")

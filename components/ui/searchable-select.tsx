@@ -18,6 +18,8 @@ type SearchableSelectProps = {
   searchPlaceholder?: string
   disabled?: boolean
   className?: string
+  /** Extra classes for the floating menu, e.g. to make it wider than the trigger */
+  contentClassName?: string
 }
 
 /**
@@ -39,6 +41,7 @@ export function SearchableSelect({
   searchPlaceholder = "Search...",
   disabled = false,
   className,
+  contentClassName,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
@@ -141,7 +144,8 @@ export function SearchableSelect({
               "w-[var(--radix-popover-trigger-width)] min-w-[10rem]",
               "max-h-[min(18rem,var(--radix-popover-content-available-height))]",
               "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
-              "data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2"
+              "data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2",
+              contentClassName
             )}
           >
             {/* Search input */}
