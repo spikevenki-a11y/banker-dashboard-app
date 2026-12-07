@@ -285,6 +285,97 @@ export function overlapMessage(p: { policy_name: string; effective_from: string;
   return `This overlaps the active policy "${p.policy_name}" (${period}) for the same scheme and tenure. Change the dates or tenure ranges, or deactivate that policy first.`
 }
 
+// ── Adding a policy: closing the one it replaces ────────────────────────────
+//
+// A new policy is entered with Effective From only and is open-ended. Each ACTIVE
+// policy of the same scheme whose tenure ranges overlap it, and which is still in force
+// on that date, is replaced by it: that policy's Effective To becomes the day before the
+// new Effective From (saved as a new version of it, change type CLOSED).
+
+/** The calendar day before a YYYY-MM-DD date (UTC arithmetic, so no timezone shift). */
+export function dayBefore(ymd: string): string {
+  const [y, m, d] = ymd.split("-").map(Number)
+  return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10)
+}
+
+/** Terms of a saved version, ready to be saved again as a later version. */
+export const termsOfVersion = (v: PolicyVersion & { scheme_id: number | string }): PolicyTerms => ({
+  policy_name: v.policy_name,
+  scheme_id: Number(v.scheme_id),
+  calculation_method: v.calculation_method,
+  senior_citizen_age: v.senior_citizen_age,
+  rate_slabs: v.rate_slabs,
+  compounding_frequency: v.compounding_frequency,
+  effective_from: v.effective_from,
+  effective_to: v.effective_to,
+  premature_closure_allowed: v.premature_closure_allowed,
+  premature_lock_in_days: v.premature_lock_in_days,
+  premature_penal_rate: Number(v.premature_penal_rate),
+  maturity_rounding: v.maturity_rounding,
+  senior_benefit_enabled: !!v.senior_benefit_enabled,
+  senior_min_age: v.senior_min_age,
+  senior_additional_rate: v.senior_additional_rate != null ? Number(v.senior_additional_rate) : null,
+  senior_effective_from: v.senior_effective_from,
+  senior_effective_to: v.senior_effective_to,
+})
+
+type ListedPolicy = PolicyVersion & { scheme_id: number | string }
+
+export type SupersedePlan =
+  | { close: { policy: ListedPolicy; effectiveTo: string }[] }
+  | { error: string }
+
+/**
+ * Which existing policies a new (open-ended) policy closes, and to what date — or why
+ * it can't be added. Pure: used by the server (authoritative) and the Add form (preview).
+ * `policies` are the current versions of the branch's policies (listPolicies).
+ */
+export function planSupersede(
+  policies: ListedPolicy[],
+  terms: Pick<PolicyTerms, "scheme_id" | "effective_from" | "rate_slabs">
+): SupersedePlan {
+  const from = terms.effective_from
+  const closeTo = dayBefore(from)
+  const close: { policy: ListedPolicy; effectiveTo: string }[] = []
+
+  const related = policies.filter(
+    (p) => p.status === "ACTIVE" && Number(p.scheme_id) === Number(terms.scheme_id) && slabsOverlap(p.rate_slabs, terms.rate_slabs)
+  )
+  for (const p of related) {
+    const period = `${formatDate(p.effective_from)}${p.effective_to ? ` to ${formatDate(p.effective_to)}` : " onwards"}`
+    if (p.effective_from >= from) {
+      return {
+        error: `Effective From must be after ${formatDate(p.effective_from)}, when the active policy "${p.policy_name}" (${period}) for this scheme and tenure starts.`,
+      }
+    }
+    if (p.effective_to !== null && p.effective_to < from) continue // already ended: left as it is
+    if (p.effective_to !== null) {
+      return {
+        error: `The active policy "${p.policy_name}" (${period}) has an Effective To date set and is still in force on ${formatDate(from)}. Change its Effective To to ${formatDate(closeTo)} or earlier first, or choose a later Effective From.`,
+      }
+    }
+    if (p.senior_benefit_enabled && p.senior_effective_from && p.senior_effective_from > closeTo) {
+      return {
+        error: `The senior citizen benefit of "${p.policy_name}" starts on ${formatDate(p.senior_effective_from)}, after that policy would end (${formatDate(closeTo)}). Edit that policy first, or choose a later Effective From.`,
+      }
+    }
+    close.push({ policy: p, effectiveTo: closeTo })
+  }
+  return { close }
+}
+
+/** Version terms with the period closed on `effectiveTo` (senior benefit ends with it). */
+export function closedTerms(p: ListedPolicy, effectiveTo: string): PolicyTerms {
+  const t = termsOfVersion(p)
+  const seniorTo =
+    t.senior_benefit_enabled && t.senior_effective_from
+      ? t.senior_effective_to && t.senior_effective_to < effectiveTo
+        ? t.senior_effective_to
+        : effectiveTo
+      : t.senior_effective_to
+  return { ...t, effective_to: effectiveTo, senior_effective_to: seniorTo }
+}
+
 /** Adds a version row and points the policy at it. */
 export async function insertVersion(
   db: Queryable,

@@ -8,6 +8,7 @@ import {
   insertVersion,
   overlapMessage,
   parsePolicyInput,
+  termsOfVersion,
   type PolicyTerms,
   type PolicyVersion,
 } from "@/lib/fd-interest-policy"
@@ -22,25 +23,7 @@ const policyIdOf = async (params: Promise<{ id: string }>) => {
   return Number.isInteger(id) && id > 0 ? id : null
 }
 
-const termsOf = (v: PolicyVersion & { scheme_id: number }): PolicyTerms => ({
-  policy_name: v.policy_name,
-  scheme_id: Number(v.scheme_id),
-  calculation_method: v.calculation_method,
-  senior_citizen_age: v.senior_citizen_age,
-  rate_slabs: v.rate_slabs,
-  compounding_frequency: v.compounding_frequency,
-  effective_from: v.effective_from,
-  effective_to: v.effective_to,
-  premature_closure_allowed: v.premature_closure_allowed,
-  premature_lock_in_days: v.premature_lock_in_days,
-  premature_penal_rate: Number(v.premature_penal_rate),
-  maturity_rounding: v.maturity_rounding,
-  senior_benefit_enabled: !!v.senior_benefit_enabled,
-  senior_min_age: v.senior_min_age,
-  senior_additional_rate: v.senior_additional_rate != null ? Number(v.senior_additional_rate) : null,
-  senior_effective_from: v.senior_effective_from,
-  senior_effective_to: v.senior_effective_to,
-})
+const termsOf = (v: PolicyVersion & { scheme_id: number }): PolicyTerms => termsOfVersion(v)
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getSession()

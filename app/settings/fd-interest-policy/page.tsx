@@ -19,6 +19,7 @@ import {
   MATURITY_ROUNDING,
   labelOf,
   parsePolicyInput,
+  planSupersede,
   tenureLabel,
   type PolicyVersion,
 } from "@/lib/fd-interest-policy"
@@ -162,6 +163,7 @@ const CHANGE_LABEL: Record<string, string> = {
   EDITED: "Edited",
   ACTIVATED: "Activated",
   DEACTIVATED: "Deactivated",
+  CLOSED: "Period closed",
 }
 
 export default function FdInterestPolicyPage() {
@@ -247,6 +249,10 @@ export default function FdInterestPolicyPage() {
       setFormError(parsed.error)
       return
     }
+    if (!editing && supersede && "error" in supersede) {
+      setFormError(supersede.error)
+      return
+    }
     setSaving(true)
     setFormError("")
     try {
@@ -327,6 +333,16 @@ export default function FdInterestPolicyPage() {
       senior_effective_to: on && !f.senior_effective_to ? f.effective_to : f.senior_effective_to,
     }))
   const highestRate = Math.max(0, ...form.slabs.map((s) => Number(s.rate) || 0))
+
+  // Add: which policy the new one replaces (same check the server makes when saving)
+  const supersede = useMemo(() => {
+    if (editing || !formOpen || !form.scheme_id || !/^\d{4}-\d{2}-\d{2}$/.test(form.effective_from)) return null
+    const slabs = form.slabs
+      .map((sl) => ({ tenure_from_days: Number(sl.from), tenure_to_days: Number(sl.to), interest_rate: Number(sl.rate) }))
+      .filter((sl) => Number.isInteger(sl.tenure_from_days) && sl.tenure_from_days > 0 && sl.tenure_to_days >= sl.tenure_from_days)
+    if (slabs.length === 0) return null
+    return planSupersede(policies, { scheme_id: Number(form.scheme_id), effective_from: form.effective_from, rate_slabs: slabs })
+  }, [editing, formOpen, form.scheme_id, form.effective_from, form.slabs, policies])
   const viewTerms = history[0] ?? viewing
 
   return (
@@ -458,7 +474,7 @@ export default function FdInterestPolicyPage() {
             <DialogDescription>
               {editing
                 ? `Saving creates version ${editing.version_no + 1}. Deposits already opened keep the version they were opened with.`
-                : "Applies to new fixed deposits of the scheme opened within the effective period."}
+                : "Applies to new fixed deposits of the scheme opened from the Effective From date. The policy it replaces ends the day before."}
             </DialogDescription>
           </DialogHeader>
 
@@ -487,12 +503,36 @@ export default function FdInterestPolicyPage() {
                 <Label htmlFor="pol-from">Effective From *</Label>
                 <Input id="pol-from" type="date" value={form.effective_from} onChange={(e) => up({ effective_from: e.target.value })} />
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="pol-to">Effective To</Label>
-                <Input id="pol-to" type="date" min={form.effective_from || undefined} value={form.effective_to} onChange={(e) => up({ effective_to: e.target.value })} />
-                <p className="text-xs text-muted-foreground">Leave empty for no end date.</p>
-              </div>
+              {editing ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="pol-to">Effective To</Label>
+                  <Input id="pol-to" type="date" min={form.effective_from || undefined} value={form.effective_to} onChange={(e) => up({ effective_to: e.target.value })} />
+                  <p className="text-xs text-muted-foreground">
+                    Empty = open-ended. Set automatically when a newer policy for this scheme is added.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <Label>Effective To</Label>
+                  <p className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm text-muted-foreground">Open-ended</p>
+                  <p className="text-xs text-muted-foreground">Set automatically when the next policy for this scheme is added.</p>
+                </div>
+              )}
             </div>
+            {supersede && (
+              "error" in supersede ? (
+                <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">{supersede.error}</p>
+              ) : supersede.close.length > 0 ? (
+                <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">
+                  {supersede.close.map((c) => (
+                    <p key={c.policy.policy_id}>
+                      &ldquo;{c.policy.policy_name}&rdquo; ({formatDate(c.policy.effective_from)} onwards) will end on{" "}
+                      <span className="font-semibold">{formatDate(c.effectiveTo)}</span>.
+                    </p>
+                  ))}
+                </div>
+              ) : null
+            )}
 
             {/* Interest rates */}
             <div className="space-y-3 rounded-lg border p-4">

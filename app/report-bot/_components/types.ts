@@ -10,12 +10,17 @@ export type ReportResult = {
   rowCount: number
 }
 
+/** A report screen the bot offers to open (see lib/report-bot/directory.ts) */
+export type ReportLink = { name: string; description: string; group: string; href: string }
+
 export type ChatMessage = {
   id: string
   role: "user" | "bot"
   text: string
   /** Present when the bot ran a report */
   result?: ReportResult
+  /** Report screens to open */
+  links?: ReportLink[]
   /** The bot could not answer (network / server error) */
   error?: boolean
   at: Date
