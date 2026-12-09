@@ -6,8 +6,27 @@ import type { ReportSpec } from "./spec"
 const MAX_ROWS = 5000
 const OPS = new Set(["=", "!=", ">", "<", ">=", "<=", "ILIKE", "NOT ILIKE", "BETWEEN"])
 const ISO = /^\d{4}-\d{2}-\d{2}$/
+/** 2026-02-31 matches the pattern but is not a day */
+const realDate = (d: string) => {
+  if (!ISO.test(d)) return false
+  const [y, m, day] = d.split("-").map(Number)
+  const t = new Date(Date.UTC(y, m - 1, day))
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === day
+}
 
-export type BuiltQuery = { sql: string; params: unknown[]; headers: { key: string; label: string; type: string }[] }
+export type Header = { key: string; label: string; type: string; unit?: string; perMember?: boolean }
+export type BuiltQuery = { sql: string; params: unknown[]; headers: Header[] }
+
+/** Display unit of a column, so grams are not shown as rupees */
+export function unitOf(f: Field): string | undefined {
+  if (f.type !== "number") return undefined
+  if (f.unit) return f.unit
+  if (f.aggregate === "COUNT" || /^(count|items|quantity|karat)$/.test(f.key)) return "num"
+  if (/weight/.test(f.key)) return "g"
+  if (/days/.test(f.key)) return "days"
+  if (/(^|_)rate$|interest_rate/.test(f.key)) return "pct"
+  return "money"
+}
 
 export function buildSQL(spec: ReportSpec, branchIds: (number | string)[]): BuiltQuery {
   if (!branchIds.length) throw new Error("No branch in session")
@@ -21,8 +40,7 @@ export function buildSQL(spec: ReportSpec, branchIds: (number | string)[]): Buil
   const params: unknown[] = [branchIds.map(Number)]
   const p = (v: unknown) => { params.push(v); return `$${params.length}` }
 
-  if (spec.to && !ISO.test(spec.to)) throw new Error("Bad to date")
-  if (spec.from && !ISO.test(spec.from)) throw new Error("Bad from date")
+  for (const d of [spec.from, spec.to]) if (d && !realDate(d)) throw new Error(`${d.split("-").reverse().join("-")} is not a valid date`)
   // {{AS_ON}} = report date (default today), {{FROM}} = period start (default: beginning of time)
   let from = ds.from
   if (from.includes("{{AS_ON}}")) { const ph = `${p(spec.to ?? new Date().toISOString().slice(0, 10))}::date`; from = from.replaceAll("{{AS_ON}}", ph) }
@@ -38,17 +56,22 @@ export function buildSQL(spec: ReportSpec, branchIds: (number | string)[]): Buil
     colFields = (spec.columns.length ? spec.columns : [ds.defaultMeasure]).map(F).filter(f => f.aggregate)
     if (!colFields.length) colFields = [F(ds.defaultMeasure)]
     if (!colFields.some(f => f.aggregate === "COUNT")) colFields.push(F("count")) // always show count when grouping
+    // sorting by an amount that isn't shown yet → show it
+    const sf = spec.sort && F(spec.sort.field)
+    if (sf?.aggregate && !colFields.includes(sf)) colFields.push(sf)
   } else {
     // detail listing = the dataset's standard columns + whatever the user asked for
     // ("as on" balance replaces the current-balance column instead of sitting next to it)
     // overdue comes from today's schedule status, so it is meaningless in a past-date report
     const asOnReport = spec.columns.includes("outstanding_as_on")
     const base = ds.defaultColumns.filter(k => !(asOnReport && (k === "outstanding" || k === "overdue_amount")))
-    const keys = Array.from(new Set([...base, ...spec.columns]))
+    const keys = Array.from(new Set([...base, ...spec.columns, ...(spec.sort ? [spec.sort.field] : [])]))
     colFields = keys.map(F).filter(f => f.aggregate !== "COUNT")
   }
 
   const aggExpr = (f: Field) => {
+    // once per member: sum the distinct (member, value) pairs of the group
+    if (f.perMember) return `(SELECT COALESCE(SUM((e->>1)::numeric),0) FROM unnest(ARRAY_AGG(DISTINCT jsonb_build_array((${f.perMember})::text, ${f.sql}))) e)`
     if (f.aggregate === "COUNT") return f.distinct ? `COUNT(DISTINCT ${f.sql})` : `COUNT(${f.sql})`
     if (f.aggregate === "AVG") return `ROUND(AVG(${f.sql})::numeric, 2)`
     return `${f.aggregate}(${f.sql})`
@@ -103,7 +126,8 @@ export function buildSQL(spec: ReportSpec, branchIds: (number | string)[]): Buil
   const shown = [...groupFields, ...colFields]
   if (spec.sort) {
     const sf = shown.find(f => f.key === spec.sort!.field)
-    if (sf) sql += `\nORDER BY "${sf.key}" ${spec.sort.dir === "ASC" ? "ASC" : "DESC"} NULLS LAST`
+    if (!sf) throw new Error(`Sort column "${spec.sort.field}" is not in this report`)
+    sql += `\nORDER BY "${sf.key}" ${spec.sort.dir === "ASC" ? "ASC" : "DESC"} NULLS LAST`
   } else if (groupFields.length) {
     sql += `\nORDER BY ${groupFields.map(f => `"${f.key}"`).join(", ")}`
   }
@@ -112,6 +136,6 @@ export function buildSQL(spec: ReportSpec, branchIds: (number | string)[]): Buil
   return {
     sql,
     params,
-    headers: shown.map(f => ({ key: f.key, label: f.label, type: f.type })),
+    headers: shown.map(f => ({ key: f.key, label: f.label, type: f.type, unit: unitOf(f), perMember: !!f.perMember })),
   }
 }

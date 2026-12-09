@@ -43,7 +43,7 @@ export const REPORT_SCREENS: readonly ReportScreen[] = [
   { group: "Loan Reports", name: "Overdue Loans Report", description: "Loans with overdue payments", path: "/reports/loans?type=overdue", keys: ["overdue loan", "overdue loans", "overdue report", "loan overdue", "overdue"] },
   { group: "Loan Reports", name: "Loan Closure Report", description: "Fully repaid and closed loans", path: "/reports/loans?type=closure", keys: ["loan closure", "closed loans", "loan closed"] },
   { group: "Loan Reports", name: "Loan Application", description: "Print or download a member's loan application form", path: "/reports/loans/application", keys: ["loan application", "application form", "loan application form"] },
-  { group: "Loan Reports", name: "Loan Demand Notice", description: "First, second or auction notice for a member's loans", path: "/reports/loans/demand-notice", keys: ["demand notice", "loan notice", "auction notice", "first notice", "second notice", "notice"] },
+  { group: "Loan Reports", name: "Loan Demand Notice", description: "First, second or auction notice for a member's loans", path: "/reports/loans/demand-notice", keys: ["demand notice", "loan notice", "auction notice", "first notice", "second notice", "loan notice", "notice to member"] },
 
   // Accounting
   { group: "Finance & Accounting Reports", name: "General Ledger Report", description: "All GL entries grouped by account code", path: "/reports/accounting?type=general-ledger", keys: ["general ledger report", "gl report", "ledger report"] },
@@ -53,7 +53,7 @@ export const REPORT_SCREENS: readonly ReportScreen[] = [
   { group: "Finance & Accounting Reports", name: "Cash Book", description: "Cash account transactions with running balance", path: "/reports/accounting?type=cash-book", keys: ["cash book", "cashbook"] },
   { group: "Finance & Accounting Reports", name: "Bank Book", description: "Bank account transactions for the period", path: "/reports/accounting?type=bank-book", keys: ["bank book", "bankbook"] },
   { group: "Finance & Accounting Reports", name: "Day Book", description: "All GL transactions for the selected date", path: "/reports/accounting?type=day-book", keys: ["day book", "daybook"] },
-  { group: "Finance & Accounting Reports", name: "Journal Register", description: "Voucher-level summary of all GL batches", path: "/reports/accounting?type=journal", keys: ["journal register", "journal report", "journal"] },
+  { group: "Finance & Accounting Reports", name: "Journal Register", description: "Voucher-level summary of all GL batches", path: "/reports/accounting?type=journal", keys: ["journal register", "journal report", "journal book"] },
   { group: "Finance & Accounting Reports", name: "Expense Report", description: "Transactions posted to expense accounts", path: "/reports/accounting?type=expense", keys: ["expense report", "expenses report", "expenditure report"] },
   { group: "Finance & Accounting Reports", name: "Income Report", description: "Transactions posted to income accounts", path: "/reports/accounting?type=income", keys: ["income report"] },
 
@@ -105,24 +105,35 @@ const GROUP_WORDS: [RegExp, string][] = [
   [/^(share|shares|dividend)$/, "Share & Dividend Reports"],
 ]
 const GROUP_ALT = "member|members|savings|sb|fd|fds|deposit|deposits|loan|loans|accounting|accounts|finance|gl|financial|transaction|transactions|share|shares|dividend"
-const LIST_RE = new RegExp(
-  `^ (help|menu|reports?|report list|reports list|report menu|all) $` +
-  `| (all|available|which|what|other|every|list of|list all|list)( the)?( (${GROUP_ALT}))? reports? ` +
-  `| (${GROUP_ALT}) reports? (list|menu) ` +
-  `| reports? (list|menu) `,
-)
+
+// Words allowed in a "show me the reports" request. If the question has ANY other word
+// ("member LIST report", "all deposits report MATURING NEXT MONTH", "all GOLD loan report"),
+// it is a request for figures or for one screen, not for the menu.
+const LIST_WORDS = new Set((
+  "all available which what other every list lists of the a an me show give display tell see open " +
+  "please pls kindly can could you i want need do we have there is are any your my our in on for here " +
+  "report reports menu help options screens screen types kind kinds name names " + GROUP_ALT.replace(/\|/g, " ")
+).split(" "))
 
 /**
- * "all reports", "list of loan reports", "what reports", "reports menu", "help".
+ * "all reports", "list of loan reports", "what reports are there", "reports menu", "help".
  * Returns the screens to list (all, or one group), or null when the question asks for something else.
  */
 export function listRequest(text: string): ReportLink[] | null {
   const q = normalize(text)
-  const m = LIST_RE.exec(q)
-  if (!m) return null
-  const word = m[0].trim().split(" ").find(w => GROUP_WORDS.some(([re]) => re.test(w)))
+  const words = q.trim().split(" ").filter(Boolean)
+  if (!words.length || words.some(w => !LIST_WORDS.has(w))) return null
+  if (matchReportScreens(text).length) return null // "member list report" names one screen
+  // must actually ask for reports / the menu (not just "loans" or "show deposits")
+  if (!words.some(w => /^(reports?|menu|help|screens?|options)$/.test(w)) && !(words.length === 1 && words[0] === "all")) return null
+  const word = words.find(w => GROUP_WORDS.some(([re]) => re.test(w)))
   const group = word ? GROUP_WORDS.find(([re]) => re.test(word))![1] : null
   return REPORT_SCREENS.filter(s => !group || s.group === group).map(toLink)
+}
+
+/** A form/notice screen, not a data report: the bot should only offer the link, not run a query. */
+export function isFormScreen(link: ReportLink): boolean {
+  return /\/(application|demand-notice|print-voucher)\b/.test(link.href)
 }
 
 /**

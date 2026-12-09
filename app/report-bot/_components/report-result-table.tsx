@@ -1,20 +1,12 @@
 "use client"
 
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { formatAmount, formatCount } from "@/lib/number-format"
-import { formatDate } from "@/lib/date-format"
 import { cn } from "@/lib/utils"
-import type { ReportHeader, ReportResult } from "./types"
+import { formatCell } from "./format"
+import type { ReportResult } from "./types"
 
 // Long reports stay readable in a chat bubble; the rest are summarised in the reply text.
 const MAX_ROWS = 200
-
-function formatCell(header: ReportHeader, value: unknown) {
-  if (value === null || value === undefined || value === "") return "-"
-  if (header.type === "number") return header.key === "count" ? formatCount(value as number) : formatAmount(value as number)
-  if (header.type === "date") return formatDate(value as string)
-  return String(value)
-}
 
 export function ReportResultTable({ result }: { result: ReportResult }) {
   const { headers, rows, totals } = result
@@ -68,7 +60,7 @@ export function ReportResultTable({ result }: { result: ReportResult }) {
       </div>
       {rows.length > MAX_ROWS && (
         <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
-          Showing first {MAX_ROWS} of {rows.length} rows. Totals cover all rows.
+          Showing first {MAX_ROWS} of {rows.length} rows. Totals cover all rows — download Excel or PDF for every row.
         </p>
       )}
     </div>

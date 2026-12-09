@@ -1,4 +1,4 @@
-// Regression suite: question → what the parser must produce. Business date for all cases: 25-11-2026.
+// Regression suite: question → what the parser must produce. Business date: 25-11-2026 (CASES, FOLLOWUPS).
 // Checks: ds=<dataset>  g:<groupKey>  c:<columnKey>  f:<field><op><value>  from:<iso>  to:<iso>
 //         df:<dateField>  sum (totals only)  sort:<field>:<DIR>  lim:<n>  clean (no ignored words)  fix:<word>
 export const CASES: [string, string][] = [
@@ -196,4 +196,147 @@ export const CASES: [string, string][] = [
   ["outstanding not more than 50000", "ds=loans f:outstanding<=50000 clean"],
   ["outstanding at least 1 crore", "ds=loans f:outstanding>=10000000 clean"],
   ["scheme wise outstanding total above 100000", "ds=loans g:scheme f:outstanding>100000 clean"],
+  // ================= training round 2 (Dec 2026) =================
+  // ---------- Tamil ----------
+  ["நகை கடன் நிலுவை கிளை வாரியாக", "ds=loans g:branch f:gold_loan=YES c:outstanding clean"],
+  ["நகைக் கடன் நிலுவை கிராம வாரியாக", "ds=loans g:village f:gold_loan=YES clean"],
+  ["இந்த மாதம் வசூல்", "ds=loan_txns from:2026-11-01 to:2026-11-30 clean"],
+  ["கடந்த மாதம் வசூல் திட்ட வாரியாக", "ds=loan_txns g:scheme from:2026-10-01 to:2026-10-31 clean"],
+  ["கடந்த மாதம் சேர்ந்த உறுப்பினர்கள்", "ds=members df:join_date from:2026-10-01 to:2026-10-31 clean"],
+  ["1 லட்சம் மேல் நகை கடன்", "ds=loans f:gold_loan=YES f:outstanding>=100000 clean"],
+  ["உறுப்பினர்கள் எத்தனை", "ds=members sum clean"],
+  ["கிராம வாரியாக உறுப்பினர்கள்", "ds=members g:village clean"],
+  ["பங்குத் தொகை வகுப்பு", "ds=members c:share_balance"],
+  ["சேமிப்பு இருப்பு திட்ட வாரியாக", "ds=savings g:scheme"],
+  ["அடுத்த மாதம் முதிர்வு வைப்பு", "ds=deposits df:maturity_date from:2026-12-01 to:2026-12-31 clean"],
+  ["இன்று வசூல்", "ds=loan_txns from:2026-11-25 to:2026-11-25 clean"],
+  ["நகை கடன் எடை", "ds=loans f:gold_loan=YES c:gross_weight clean"],
+  ["வாராக்கடன் கிராம வாரியாக", "ds=loans g:village f:npa_status=NPA clean"],
+  ["பயிர் கடன் நிலுவை", "ds=loans f:scheme=CROP LOAN c:outstanding clean"],
+  ["வட்டி வசூல் இந்த ஆண்டு", "ds=loan_txns c:interest from:2026-04-01 to:2027-03-31 clean"],
+  ["தவணை தவறிய கடன்கள்", "ds=loans f:overdue_amount>0 clean"],
+
+  // ---------- Tanglish ----------
+  ["nagai kadan nilluvai oor vaariyaga", "ds=loans g:village f:gold_loan=YES c:outstanding clean"],
+  ["nagai kadan nilluvai kilai vaariyaga", "ds=loans g:branch f:gold_loan=YES clean"],
+  ["indha masam vasool", "ds=loan_txns from:2026-11-01 to:2026-11-30 clean"],
+  ["pona masam vasool scheme vaariyaga", "ds=loan_txns g:scheme from:2026-10-01 clean"],
+  ["pona masam vaippu mudhirvu", "ds=deposits df:maturity_date from:2026-10-01 to:2026-10-31 clean"],
+  ["adutha masam mudhirvu fd", "ds=deposits df:maturity_date from:2026-12-01 clean"],
+  ["inniku day book", "ds=ledger from:2026-11-25 to:2026-11-25 clean"],
+  ["nethu vasool", "ds=loan_txns from:2026-11-24 to:2026-11-24 clean"],
+  ["uruppinar ethanai", "ds=members sum clean"],
+  ["pangu thogai class vaariyaga", "ds=members g:member_class c:share_balance clean"],
+  ["vatti vasool indha varusham", "ds=loan_txns c:interest from:2026-04-01 clean"],
+  ["semippu balance", "ds=savings c:balance clean"],
+  ["nagai kadan edai", "ds=loans f:gold_loan=YES c:gross_weight clean"],
+  ["nagai kadan 50 gram kela", "ds=loans f:gold_loan=YES f:gross_weight<=50 clean"],
+  ["1 lakh mela nagai kadan", "ds=loans f:gold_loan=YES f:outstanding>=100000 clean"],
+  ["varakadan village vaariyaga", "ds=loans g:village f:npa_status=NPA clean"],
+  ["payir kadan nilluvai", "ds=loans f:scheme=CROP LOAN clean"],
+  ["pona masam serndha uruppinar", "ds=members df:join_date from:2026-10-01 to:2026-10-31 clean"],
+  ["motham vaippu balance", "ds=deposits sum c:balance clean"],
+  ["evlo gold loan outstanding", "ds=loans sum f:gold_loan=YES c:outstanding clean"],
+  ["baaki thogai oor vaariyaga", "ds=loans g:village c:outstanding clean"],
+
+  // ---------- banking short forms ----------
+  ["dpd above 90", "ds=loans f:overdue_days>90 clean"],
+  ["loans dpd more than 30", "ds=loans f:overdue_days>30 clean"],
+  ["arrears village wise", "ds=loans g:village f:overdue_amount>0 clean"],
+  ["principal outstanding scheme wise", "ds=loans g:scheme c:outstanding clean"],
+  ["roi above 10%", "ds=loans f:interest_rate>10 clean"],
+  ["customers village wise", "ds=members g:village clean"],
+  ["fds maturing this month", "ds=deposits df:maturity_date from:2026-11-01 to:2026-11-30 clean"],
+  ["mat date next month", "ds=deposits df:maturity_date from:2026-12-01 to:2026-12-31 clean"],
+  ["maturity value of fds next month", "ds=deposits c:maturity_amount df:maturity_date clean"],
+  ["p&l this year", "ds=gl_balances from:2026-04-01 to:2027-03-31 clean"],
+  ["tb as on 31-03-2026", "ds=gl_balances to:2026-03-31 clean"],
+  ["daybook today", "ds=ledger from:2026-11-25 to:2026-11-25 clean"],
+  ["jewellery loans", "ds=loans f:gold_loan=YES clean"],
+  ["ornament loans above 2 lakh", "ds=loans f:gold_loan=YES f:outstanding>200000 clean"],
+  ["loan bal village wise", "ds=loans g:village c:outstanding clean"],
+  ["zero balance savings accounts", "ds=savings f:balance=0 clean"],
+  ["nil balance sb accounts", "ds=savings f:balance=0 clean"],
+  ["recurring deposits balance", "ds=deposits f:deposit_type:R clean"],
+  ["term deposits scheme wise", "ds=deposits g:scheme clean"],
+  ["doj last month members", "ds=members from:2026-10-01 to:2026-10-31 clean"],
+
+  // ---------- amounts and weights in more shapes ----------
+  ["gold loan 1 lakh and above", "ds=loans f:gold_loan=YES f:outstanding>=100000 clean"],
+  ["gold loans 50 g and below", "ds=loans f:gross_weight<=50 clean"],
+  ["gold loans 20 g or more", "ds=loans f:gross_weight>=20 clean"],
+  ["loans 1 to 5 lakh", "ds=loans f:outstanding:BETWEEN:100000:500000 clean"],
+  ["loans 50000 to 1 lakh", "ds=loans f:outstanding:BETWEEN:50000:100000 clean"],
+  ["gold loans 10-20 g", "ds=loans f:gross_weight:BETWEEN:10:20 clean"],
+  ["deposits 5 lakh+", "ds=deposits f:balance>=500000 clean"],
+  ["savings balance 10000 or less", "ds=savings f:balance<=10000 clean"],
+  ["net weight above 30 g gold loans", "ds=loans f:net_weight>30 clean"],
+  ["overdue days above 30 and outstanding above 1 lakh", "ds=loans f:overdue_days>30 f:outstanding>100000 clean"],
+  ["outstanding above 1 lakh and below 5 lakh", "ds=loans f:outstanding>100000 f:outstanding<500000 clean"],
+  ["fd above 1 crore", "ds=deposits f:balance>10000000 clean"],
+  ["share above rs 5000", "ds=members f:share_balance>5000 clean"],
+  ["sanctioned amount above 3 lakh", "ds=loans f:sanctioned>300000 clean"],
+  ["deposits interest rate between 6% and 8%", "ds=deposits f:rate:BETWEEN:6:8 clean"],
+
+  // ---------- dates in more shapes ----------
+  ["loans sanctioned from 01-04-2026", "ds=loans from:2026-04-01 to:2026-11-25 df:sanction_date clean"],
+  ["loans sanctioned since april", "ds=loans from:2026-04-01 to:2026-11-25 clean"],
+  ["loans sanctioned before 01-04-2025", "ds=loans to:2025-03-31 df:sanction_date clean"],
+  ["loan outstanding before 01-04-2025", "ds=loans to:2025-03-31 c:outstanding_as_on clean"],
+  ["collection april to june 2026", "ds=loan_txns from:2026-04-01 to:2026-06-30 clean"],
+  ["collection from oct to mar", "ds=loan_txns from:2025-10-01 to:2026-03-31 clean"],
+  ["collection jan-mar 2026", "ds=loan_txns from:2026-01-01 to:2026-03-31 clean"],
+  ["members joined in 2025", "ds=members df:join_date from:2025-01-01 to:2025-12-31 clean"],
+  ["deposits opened during 2024", "ds=deposits from:2024-01-01 to:2024-12-31 clean"],
+  ["collection after 10-11-2026", "ds=loan_txns from:2026-11-11 to:2026-11-25 clean"],
+  ["loans sanctioned last 3 months", "ds=loans from:2026-08-26 to:2026-11-25 clean"],
+  ["fd maturing this quarter", "ds=deposits df:maturity_date from:2026-10-01 to:2026-12-31 clean"],
+  ["share collection q2", "ds=share_txns from:2026-07-01 to:2026-09-30 clean"],
+  ["loan collection 1st nov 2026 to 15th nov 2026", "ds=loan_txns from:2026-11-01 to:2026-11-15 clean"],
+
+  // ---------- question shapes ----------
+  ["how much gold loan outstanding", "ds=loans sum f:gold_loan=YES c:outstanding clean"],
+  ["what is the total deposit balance", "ds=deposits sum c:balance clean"],
+  ["overall deposit balance", "ds=deposits sum c:balance clean"],
+  ["give me count of npa loans", "ds=loans sum f:npa_status=NPA clean"],
+  ["can you show village wise overdue", "ds=loans g:village f:overdue_amount>0 clean"],
+  ["i want the list of members joined this month", "ds=members from:2026-11-01 clean"],
+  ["please give scheme wise loan outstanding", "ds=loans g:scheme clean"],
+  ["which villages have most overdue", "ds=loans g:village sort:overdue_amount:DESC clean"],
+  ["top 20 gold loans by weight", "ds=loans f:gold_loan=YES sort:gross_weight:DESC lim:20 clean"],
+  ["gold loans sorted by net weight descending", "ds=loans sort:net_weight:DESC clean"],
+  ["member list with mobile village and taluk", "ds=members c:mobile c:village c:taluk clean"],
+
 ]
+
+// Follow-up conversations: each step changes the previous answer. [question, expectations] in order.
+export const FOLLOWUPS: [string, string][][] = [
+  [
+    ["gold loan outstanding", "ds=loans f:gold_loan=YES"],
+    ["now for Bhavani", "ds=loans f:gold_loan=YES f:village=Bhavani follow"],
+    ["village wise", "ds=loans g:village nofilter:village follow"],
+    ["only npa", "ds=loans g:village f:npa_status=NPA f:gold_loan=YES follow"],
+    ["as on 31-03-2026", "ds=loans to:2026-03-31 c:outstanding_as_on follow"],
+    ["and taluk wise", "ds=loans g:village g:taluk follow"],
+    ["top 5", "ds=loans sort:outstanding_as_on:DESC lim:5 follow"],
+  ],
+  [
+    ["fd maturing next month", "ds=deposits df:maturity_date"],
+    ["above 1 lakh", "ds=deposits f:balance>100000 df:maturity_date follow"],
+    ["now Kodumudi", "ds=deposits f:village=Kodumudi f:balance>100000 follow"],
+    ["scheme wise", "ds=deposits g:scheme follow"],
+  ],
+  [
+    ["loan collection this month", "ds=loan_txns from:2026-11-01"],
+    ["last month", "ds=loan_txns from:2026-10-01 to:2026-10-31 follow"],
+    ["scheme wise", "ds=loan_txns g:scheme from:2026-10-01 follow"],
+    ["savings balance", "ds=savings nofollow"],
+    ["village wise", "ds=savings g:village follow"],
+  ],
+  [
+    ["nagai kadan nilluvai", "ds=loans f:gold_loan=YES"],
+    ["Bhavani ku", "ds=loans f:village=Bhavani follow"],
+    ["1 lakh mela", "ds=loans f:outstanding>=100000 follow"],
+  ],
+]
+

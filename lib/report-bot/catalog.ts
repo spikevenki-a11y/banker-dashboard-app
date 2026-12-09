@@ -30,7 +30,7 @@ const SHARE_JOIN = `
   ) sh ON true`
 
 const SHARE_FIELD: Field = {
-  key: "share_balance", sql: "COALESCE(sh.share_balance,0)", label: "Share Capital", type: "number", aggregate: "SUM",
+  key: "share_balance", sql: "COALESCE(sh.share_balance,0)", label: "Share Capital", type: "number", aggregate: "SUM", perMember: "m.membership_no",
   synonyms: ["share", "share amount", "member share", "share capital", "share balance", "pangu", "பங்கு"],
 }
 
@@ -287,7 +287,7 @@ const BASE_DATASETS: Dataset[] = [
       { key: "status", sql: "ras.account_status_name", label: "Status", type: "text", synonyms: ["status"] },
       { key: "interest_category", sql: "da.interest_category", label: "Interest Category", type: "text", synonyms: ["senior citizen", "category"] },
       { key: "open_date", sql: "da.accountopendate", label: "Opened On", type: "date", synonyms: ["opened", "open date", "opening date"] },
-      { key: "maturity_date", sql: "COALESCE(tdd.maturitydate, rdd.maturitydate)", label: "Maturity Date", type: "date", synonyms: ["maturity", "maturing", "matures", "matured"] },
+      { key: "maturity_date", sql: "COALESCE(tdd.maturitydate, rdd.maturitydate)", label: "Maturity Date", type: "date", synonyms: ["maturity", "maturity date", "maturing", "matures", "matured"] },
       { key: "close_date", sql: "da.accountclosedate", label: "Closed On", type: "date", synonyms: ["closed on"] },
       { key: "maturity_month", sql: "TO_CHAR(COALESCE(tdd.maturitydate, rdd.maturitydate), 'YYYY-MM')", label: "Maturity Month", type: "text", synonyms: ["maturity month", "maturity wise"] },
       month("da.accountopendate"),

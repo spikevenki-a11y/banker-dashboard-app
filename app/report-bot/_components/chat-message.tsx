@@ -1,10 +1,14 @@
 "use client"
 
+import { useState } from "react"
 import Link from "next/link"
-import { Bot, ChevronRight, FileText, User } from "lucide-react"
+import { Bot, ChevronRight, FileSpreadsheet, FileText, Loader2, RotateCw, SpellCheck, User, X } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import type { BranchInfo } from "@/app/reports/_components/use-branch-info"
 import { ReportResultTable } from "./report-result-table"
-import type { ChatMessage, ReportLink } from "./types"
+import { downloadExcel, downloadReportPdf } from "./export"
+import type { ChatMessage, Chip, ReportLink } from "./types"
 
 const timeFormat = new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit" })
 
@@ -55,11 +59,97 @@ function ReportLinks({ links }: { links: ReportLink[] }) {
   )
 }
 
-export function ChatMessageBubble({ message }: { message: ChatMessage }) {
+const CHIP_STYLE: Record<Chip["kind"], string> = {
+  dataset: "border-primary/40 bg-primary/10 font-semibold text-primary",
+  group: "border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-200",
+  summary: "border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-200",
+  filter: "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200",
+  date: "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
+  sort: "border-violet-300 bg-violet-50 text-violet-900 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-200",
+  column: "border-border bg-background text-muted-foreground",
+}
+
+/** What the bot understood, as chips. ✕ re-runs the report without that part. */
+function UnderstoodChips({ chips, onRemove, disabled }: { chips: Chip[]; onRemove?: (c: Chip) => void; disabled?: boolean }) {
+  const main = chips.filter((c) => c.kind !== "column")
+  const cols = chips.filter((c) => c.kind === "column")
+  const chip = (c: Chip, i: number) => (
+    <span key={`${c.kind}-${i}`} className={cn("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs", CHIP_STYLE[c.kind])}>
+      {c.label}
+      {c.removable && onRemove && (
+        <button
+          type="button"
+          onClick={() => onRemove(c)}
+          disabled={disabled}
+          className="-mr-1 rounded-full p-0.5 opacity-60 hover:bg-black/10 hover:opacity-100 disabled:pointer-events-none"
+          aria-label={`Remove ${c.label}`}
+          title="Remove and run again"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </span>
+  )
+  return (
+    <div className="mt-2 space-y-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-xs text-muted-foreground">Understood as:</span>
+        {main.map(chip)}
+      </div>
+      {cols.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-muted-foreground">Columns:</span>
+          {cols.map(chip)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ExportButtons({ message, branchInfo }: { message: ChatMessage; branchInfo: BranchInfo | null }) {
+  const [busy, setBusy] = useState<"xls" | "pdf" | null>(null)
+  const result = message.result!
+  const title = message.chips?.find((c) => c.kind === "dataset")?.label ?? "Report"
+  const subtitle = message.understood ?? ""
+  const run = async (kind: "xls" | "pdf") => {
+    setBusy(kind)
+    try {
+      if (kind === "xls") downloadExcel(result, title, subtitle)
+      else await downloadReportPdf(result, title, subtitle, branchInfo)
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      <Button variant="outline" size="sm" className="h-8 bg-background" onClick={() => run("xls")} disabled={!!busy}>
+        {busy === "xls" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
+        Excel
+      </Button>
+      <Button variant="outline" size="sm" className="h-8 bg-background" onClick={() => run("pdf")} disabled={!!busy}>
+        {busy === "pdf" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
+        PDF{result.rows.length > 1000 ? " (large)" : ""}
+      </Button>
+    </div>
+  )
+}
+
+type BubbleProps = {
+  message: ChatMessage
+  branchInfo?: BranchInfo | null
+  /** remove one chip and run the report again */
+  onRemoveChip?: (message: ChatMessage, chip: Chip) => void
+  /** run a restored report again */
+  onRerun?: (message: ChatMessage) => void
+  busy?: boolean
+}
+
+export function ChatMessageBubble({ message, branchInfo = null, onRemoveChip, onRerun, busy }: BubbleProps) {
   const isUser = message.role === "user"
   const hasTable = !!message.result && message.result.rows.length > 0
   const hasLinks = !!message.links?.length
-  const wide = hasTable || hasLinks
+  const hasChips = !!message.chips?.length
+  const wide = hasTable || hasLinks || hasChips
 
   return (
     <div className={cn("flex items-start gap-3", isUser && "flex-row-reverse")}>
@@ -77,7 +167,24 @@ export function ChatMessageBubble({ message }: { message: ChatMessage }) {
           )}
         >
           <p className="whitespace-pre-wrap break-words">{message.text}</p>
+          {!!message.corrections?.length && (
+            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <SpellCheck className="h-3.5 w-3.5" />
+              Read {message.corrections.map((c) => `“${c.from}” as “${c.to}”`).join(", ")}
+            </p>
+          )}
+          {hasChips && <UnderstoodChips chips={message.chips!} disabled={busy} onRemove={onRemoveChip && message.spec ? (c) => onRemoveChip(message, c) : undefined} />}
+          {message.stale && message.spec && (
+            <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+              Figures from your earlier visit were not kept.
+              <Button variant="outline" size="sm" className="h-7 bg-background" onClick={() => onRerun?.(message)} disabled={busy}>
+                <RotateCw className="h-3.5 w-3.5" />
+                Run again
+              </Button>
+            </div>
+          )}
           {hasTable && <ReportResultTable result={message.result!} />}
+          {hasTable && <ExportButtons message={message} branchInfo={branchInfo} />}
           {hasLinks && <ReportLinks links={message.links!} />}
         </div>
         <span className="mt-1 px-1 text-[11px] text-muted-foreground">{timeFormat.format(message.at)}</span>

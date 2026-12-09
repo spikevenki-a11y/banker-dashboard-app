@@ -10,6 +10,10 @@ export type Field = {
   synonyms: string[]
   /** measures only: how to aggregate when grouping */
   aggregate?: Agg
+  /** value belongs to a person, not the row (e.g. share capital in a loan list): totals count it once per this key */
+  perMember?: string
+  /** how to show it: money (default for numbers), grams, days, percent, plain number */
+  unit?: "money" | "g" | "days" | "pct" | "num"
   /** COUNT(DISTINCT …) instead of COUNT(…) */
   distinct?: boolean
 }

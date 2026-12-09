@@ -5,18 +5,56 @@ import Link from "next/link"
 import { Bot, GraduationCap, LayoutList, Sparkles, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useAuth } from "@/lib/auth-context"
+import { removeChip } from "@/lib/report-bot/describe"
+import { useBranchInfo } from "../reports/_components/use-branch-info"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 import { ChatInput } from "./_components/chat-input"
 import { ChatMessageBubble, TypingIndicator } from "./_components/chat-message"
-import type { ChatMessage } from "./_components/types"
+import type { ChatMessage, Chip, ReportSpec } from "./_components/types"
 
 const SUGGESTIONS = [
   "All reports",
   "Scheme wise loan outstanding",
-  "Branch wise jewel loan outstanding",
+  "Gold loan outstanding with jewel weight",
   "FD maturing next month",
   "Village wise member count",
+  "Pending loan dues this month",
+  "Trial balance as on 31-03-2026",
 ]
+
+// ---- keep the conversation while the user opens a report screen and comes Back (this tab only)
+const STORE_PREFIX = "report-bot-chat:"
+const KEEP_ROWS = 1000 // bigger answers are kept without rows and can be run again
+const KEEP_MESSAGES = 40
+
+function storeKey(user: { userId?: string; branch?: string } | null) {
+  return user?.userId ? `${STORE_PREFIX}${user.userId}:${user.branch ?? ""}` : null
+}
+
+function saveChat(key: string, messages: ChatMessage[]) {
+  const slim = messages.slice(-KEEP_MESSAGES).map((m) =>
+    m.result && m.result.rows.length > KEEP_ROWS ? { ...m, result: undefined, stale: true } : m,
+  )
+  try {
+    sessionStorage.setItem(key, JSON.stringify(slim))
+  } catch {
+    // storage full: keep the conversation text and reports, drop all rows
+    try {
+      sessionStorage.setItem(key, JSON.stringify(slim.map((m) => (m.result ? { ...m, result: undefined, stale: true } : m))))
+    } catch { /* storage unavailable */ }
+  }
+}
+
+function loadChat(key: string): ChatMessage[] | null {
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (!raw) return null
+    const list = JSON.parse(raw) as ChatMessage[]
+    return list.length ? list.map((m) => ({ ...m, at: new Date(m.at) })) : null
+  } catch {
+    return null
+  }
+}
 
 const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Date.now() + Math.random()))
 
@@ -25,14 +63,31 @@ const welcomeMessage = (): ChatMessage => ({
   role: "bot",
   text:
     "Hello! I'm the Report Bot. Ask me for a report in plain words — for example \"scheme wise loan outstanding\" — " +
-    "and I'll fetch it from your branch's data. I can report on loans, members, savings, deposits and the general ledger. " +
+    "and I'll fetch it from your branch's data: loans, collections, dues, gold securities, members, shares, savings, deposits, " +
+    "RD, day book, trial balance, other ledgers, lockers and fixed assets.\n\n" +
+    "After an answer you can change it in a few words — \"now for Bhavani\", \"only npa\", \"village wise\", \"as on 31-03-2026\" — " +
+    "or click ✕ on any chip to remove it. Download any answer as Excel or PDF.\n\n" +
     "You can also open any report screen by name — \"day book\", \"balance sheet\", \"loan demand notice\" — or type \"all reports\" to see them all.",
   at: new Date(),
 })
 
 export default function ReportBotPage() {
   const { user } = useAuth()
+  const branchInfo = useBranchInfo()
   const [messages, setMessages] = useState<ChatMessage[]>(() => [welcomeMessage()])
+  const key = storeKey(user)
+  const restored = useRef<string | null>(null)
+
+  // restore once the user is known, then save on every change
+  useEffect(() => {
+    if (!key || restored.current === key) return
+    restored.current = key
+    const saved = loadChat(key)
+    if (saved) setMessages(saved)
+  }, [key])
+  useEffect(() => {
+    if (key && restored.current === key) saveChat(key, messages)
+  }, [key, messages])
   const [loading, setLoading] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -50,18 +105,18 @@ export default function ReportBotPage() {
   const addMessage = (m: Omit<ChatMessage, "id" | "at">) =>
     setMessages((prev) => [...prev, { ...m, id: newId(), at: new Date() }])
 
-  const send = async (text: string) => {
-    if (loading) return
-    addMessage({ role: "user", text })
-    setLoading(true)
+  // the last report answered — follow-up questions ("now for Bhavani", "only npa") change it
+  const lastSpec = (): ReportSpec | undefined => [...messages].reverse().find((m) => m.role === "bot" && m.spec)?.spec
 
+  const ask = async (payload: Record<string, unknown>) => {
+    setLoading(true)
     const controller = new AbortController()
     abortRef.current = controller
     try {
       const res = await fetch("/api/report-chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify(payload),
         signal: controller.signal,
       })
       const data = await res.json().catch(() => ({}))
@@ -71,12 +126,16 @@ export default function ReportBotPage() {
       } else if (!res.ok || data.error) {
         addMessage({ role: "bot", text: data.error ?? "Something went wrong while running the report.", error: true })
       } else if (data.ask) {
-        addMessage({ role: "bot", text: data.ask, links: data.links })
+        addMessage({ role: "bot", text: data.ask, links: data.links, corrections: data.corrections?.length ? data.corrections : undefined })
       } else {
         addMessage({
           role: "bot",
           text: data.reply ?? "Here is your report.",
           result: data.headers ? { headers: data.headers, rows: data.rows ?? [], totals: data.totals ?? {}, rowCount: data.rowCount ?? 0 } : undefined,
+          spec: data.spec,
+          understood: data.understood,
+          chips: data.chips,
+          corrections: data.corrections?.length ? data.corrections : undefined,
           links: data.links?.length ? data.links : undefined,
         })
       }
@@ -90,11 +149,31 @@ export default function ReportBotPage() {
     }
   }
 
+  const send = async (text: string) => {
+    if (loading) return
+    addMessage({ role: "user", text })
+    await ask({ message: text, previous: lastSpec() })
+  }
+
+  /** ✕ on a chip: run the same report without that part */
+  const onRemoveChip = async (m: ChatMessage, chip: Chip) => {
+    if (loading || !m.spec) return
+    addMessage({ role: "user", text: `Remove “${chip.label}”` })
+    await ask({ spec: removeChip(m.spec, chip) })
+  }
+
+  const onRerun = async (m: ChatMessage) => {
+    if (loading || !m.spec) return
+    addMessage({ role: "user", text: "Run again" })
+    await ask({ spec: m.spec })
+  }
+
   const clear = () => {
     abortRef.current?.abort()
     abortRef.current = null
     setLoading(false)
     setMessages([welcomeMessage()])
+    if (key) sessionStorage.removeItem(key)
     inputRef.current?.focus()
   }
 
@@ -138,7 +217,7 @@ export default function ReportBotPage() {
         {/* Messages */}
         <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6" aria-live="polite">
           {messages.map((m) => (
-            <ChatMessageBubble key={m.id} message={m} />
+            <ChatMessageBubble key={m.id} message={m} branchInfo={branchInfo} onRemoveChip={onRemoveChip} onRerun={onRerun} busy={loading} />
           ))}
           {loading && <TypingIndicator />}
 

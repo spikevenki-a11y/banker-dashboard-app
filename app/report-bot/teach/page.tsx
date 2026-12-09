@@ -63,11 +63,14 @@ export default function ReportBotTeachPage() {
   const remove = async (id: number) => {
     try {
       const res = await fetch(`${API}?id=${id}`, { method: "DELETE" })
-      if (!res.ok) throw new Error()
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}))
+        throw new Error(json.error)
+      }
       setNotice("Phrase removed.")
       await load()
-    } catch {
-      setError("Couldn't remove the phrase. Try again.")
+    } catch (e) {
+      setError((e as Error).message || "Couldn't remove the phrase. Try again.")
     }
   }
 

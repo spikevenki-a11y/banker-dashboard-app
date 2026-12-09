@@ -13,6 +13,8 @@ export type TaughtPhrase = {
   op: string | null
   value: string | null
   created_at: string
+  /** false for an all-branch phrase another branch added */
+  can_remove?: boolean
 }
 
 export type NeedsAttention = {
