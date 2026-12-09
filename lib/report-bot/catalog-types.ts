@@ -16,7 +16,12 @@ export type Field = {
   unit?: "money" | "g" | "days" | "pct" | "num"
   /** COUNT(DISTINCT …) instead of COUNT(…) */
   distinct?: boolean
+  /** keys of Dataset.joins this field reads — those joins are added only when the field is used */
+  joins?: string[]
 }
+
+/** A join added to FROM only when a field that needs it is shown, filtered, grouped or sorted on. */
+export type LazyJoin = { key: string; sql: string }
 
 export type Dataset = {
   key: string
@@ -37,5 +42,7 @@ export type Dataset = {
   /** default measure when the user names none */
   defaultMeasure: string
   fields: Field[]
+  /** optional joins, in the order they must appear (see Field.joins). May use $1 (branch ids) and {{AS_ON}}. */
+  joins?: LazyJoin[]
 }
 

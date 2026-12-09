@@ -12,6 +12,8 @@
 
 import type { Agg, Dataset, Field, FieldType } from "./catalog-types"
 import { MORE_DATASETS, LEDGER_MODULE_WORDS } from "./catalog-more"
+import { EXTRA_DATASETS } from "./catalog-extra"
+import { MEMBER_MODULE_FIELDS, MEMBER_MODULE_JOINS } from "./catalog-members"
 export type { Agg, Dataset, Field, FieldType }
 
 // ---------- shared joins / fields ----------
@@ -178,12 +180,14 @@ const BASE_DATASETS: Dataset[] = [
   {
     key: "members",
     label: "Members",
-    synonyms: ["members", "membership", "member list", "member register", "uruppinar", "உறுப்பினர்", "share", "share capital", "share balance", "shareholders", "share holders"],
+    synonyms: ["members", "membership", "member list", "member register", "member details", "member profile", "member summary", "member financial summary",
+      "uruppinar", "உறுப்பினர்", "share", "share capital", "share balance", "shareholders", "share holders"],
     from: `memberships m
   LEFT JOIN customers c ON c.customer_code = m.customer_code
   LEFT JOIN LATERAL (SELECT * FROM customer_address x WHERE x.customer_code = m.customer_code LIMIT 1) ca ON true
   ${BRANCH_JOIN("m.branch_id")}
   ${SHARE_JOIN}`,
+    joins: MEMBER_MODULE_JOINS,
     branchColumn: "m.branch_id",
     dateField: "join_date",
     defaultColumns: ["membership_no", "member_name", "mobile", "village", "member_class", "join_date", "status", "share_balance"],
@@ -195,10 +199,11 @@ const BASE_DATASETS: Dataset[] = [
       { key: "member_type", sql: "m.member_type", label: "Member Type", type: "text", synonyms: ["member type"] },
       { key: "occupation", sql: "c.occupation", label: "Occupation", type: "text", synonyms: ["occupation", "farmer"] },
       { key: "status", sql: "UPPER(m.status)", label: "Status", type: "text", synonyms: ["status"] },
-      { key: "join_date", sql: "m.join_date", label: "Join Date", type: "date", synonyms: ["join date", "joined", "admitted"] },
+      { key: "join_date", sql: "m.join_date", label: "Join Date", type: "date", synonyms: ["join date", "joined", "admitted", "registered", "registration date", "enrolled"] },
       { key: "close_date", sql: "m.close_date", label: "Close Date", type: "date", synonyms: ["closed on", "close date"] },
       month("m.join_date"),
       SHARE_FIELD,
+      ...MEMBER_MODULE_FIELDS,
       { key: "count", sql: "m.id", label: "No. of Members", type: "number", aggregate: "COUNT", distinct: true, synonyms: ["count", "number of", "no of", "how many", "ethanai", "எத்தனை"] },
     ],
   },
@@ -271,6 +276,7 @@ const BASE_DATASETS: Dataset[] = [
   LEFT JOIN deposit_schemes ds ON ds.scheme_id = da.schemeid AND ds.branch_id = da.branch_id
   LEFT JOIN LATERAL (SELECT * FROM term_deposit_details x WHERE x.accountnumber = da.accountnumber ORDER BY x.maturitydate DESC NULLS LAST LIMIT 1) tdd ON true
   LEFT JOIN LATERAL (SELECT * FROM recurring_deposit_details x WHERE x.accountnumber = da.accountnumber ORDER BY x.maturitydate DESC NULLS LAST LIMIT 1) rdd ON true
+  LEFT JOIN LATERAL (SELECT * FROM pigmy_deposit_details x WHERE x.accountnumber = da.accountnumber LIMIT 1) pgd ON true
   LEFT JOIN ref_account_status ras ON ras.account_status_id = da.accountstatus
   ${MEMBER_JOIN("da")}
   ${BRANCH_JOIN("da.branch_id")}`,
@@ -298,6 +304,9 @@ const BASE_DATASETS: Dataset[] = [
       { key: "interest_due", sql: "COALESCE(da.interestdueforpayment,0)", label: "Interest Due", type: "number", aggregate: "SUM", synonyms: ["interest due", "interest payable"] },
       { key: "tds", sql: "COALESCE(da.tdsrecovered,0)", label: "TDS", type: "number", aggregate: "SUM", synonyms: ["tds", "tds recovered", "tds deducted"] },
       { key: "rate", sql: "da.rateofinterest", label: "ROI %", type: "number", aggregate: "AVG", synonyms: ["interest rate", "roi", "rate"] },
+      { key: "pigmy_agent", sql: "pgd.agent_id", label: "Pigmy Agent", type: "text", synonyms: ["agent", "agent wise", "pigmy agent", "collection agent"] },
+      { key: "collection_frequency", sql: "UPPER(pgd.collection_frequency)", label: "Collection", type: "text", synonyms: ["collection frequency"] },
+      { key: "last_collection", sql: "pgd.last_collection_date", label: "Last Collection", type: "date", synonyms: ["last collection", "last collected"] },
       { key: "count", sql: "da.id", label: "No. of Deposits", type: "number", aggregate: "COUNT", distinct: true, synonyms: ["count", "number of", "how many"] },
     ],
   },
@@ -383,12 +392,51 @@ export const VALUE_ALIASES: Record<string, ValueAlias[]> = {
   disbursement: [{ dataset: ["loan_txns"], field: "txn_type", op: "=", value: "DISBURSEMENT" }],
 }
 
-export const CATALOG: Dataset[] = [...BASE_DATASETS, ...MORE_DATASETS]
+export const CATALOG: Dataset[] = [...BASE_DATASETS, ...MORE_DATASETS, ...EXTRA_DATASETS]
 
 // module words → filter on the unified ledgers ("sundry creditors balance", "borrowing transactions")
 for (const [word, module] of Object.entries(LEDGER_MODULE_WORDS)) {
   VALUE_ALIASES[word] = [...(VALUE_ALIASES[word] ?? []), { dataset: ["ledgers", "ledger_txns"], field: "module", op: "=", value: module }]
 }
+
+// phrases for the catalog-extra reports
+const EXTRA_ALIASES: Record<string, ValueAlias[]> = {
+  "without pan": [{ dataset: ["kyc"], field: "has_pan", op: "=", value: "NO" }],
+  "pan missing": [{ dataset: ["kyc"], field: "has_pan", op: "=", value: "NO" }],
+  "pan not given": [{ dataset: ["kyc"], field: "has_pan", op: "=", value: "NO" }],
+  "without aadhaar": [{ dataset: ["kyc"], field: "has_aadhaar", op: "=", value: "NO" }],
+  "without aadhar": [{ dataset: ["kyc"], field: "has_aadhaar", op: "=", value: "NO" }],
+  "aadhaar missing": [{ dataset: ["kyc"], field: "has_aadhaar", op: "=", value: "NO" }],
+  "aadhaar not given": [{ dataset: ["kyc"], field: "has_aadhaar", op: "=", value: "NO" }],
+  "kyc pending": [{ dataset: ["kyc"], field: "kyc_complete", op: "=", value: "NO" }],
+  "kyc incomplete": [{ dataset: ["kyc"], field: "kyc_complete", op: "=", value: "NO" }],
+  "kyc complete": [{ dataset: ["kyc"], field: "kyc_complete", op: "=", value: "YES" }],
+  "not posted": [{ dataset: ["accruals"], field: "posted", op: "=", value: "NOT POSTED" }],
+  unposted: [{ dataset: ["accruals"], field: "posted", op: "=", value: "NOT POSTED" }],
+  "break open": [{ dataset: ["locker_events"], field: "event", op: "=", value: "BREAK OPEN" }],
+  "locker break": [{ dataset: ["locker_events"], field: "event", op: "=", value: "BREAK OPEN" }],
+  "locker renewal": [{ dataset: ["locker_events"], field: "event", op: "=", value: "RENEWED" }],
+  "locker renewals": [{ dataset: ["locker_events"], field: "event", op: "=", value: "RENEWED" }],
+  "locker release": [{ dataset: ["locker_events"], field: "event", op: "=", value: "RELEASED" }],
+  "locker released": [{ dataset: ["locker_events"], field: "event", op: "=", value: "RELEASED" }],
+  "locker allotment": [{ dataset: ["locker_events"], field: "event", op: "=", value: "ASSIGNED" }],
+  "locker allotments": [{ dataset: ["locker_events"], field: "event", op: "=", value: "ASSIGNED" }],
+  property: [{ dataset: ["security_register"], field: "kind", op: "=", value: "PROPERTY" }],
+  vehicle: [{ dataset: ["security_register"], field: "kind", op: "=", value: "VEHICLE" }],
+  insurance: [{ dataset: ["security_register"], field: "kind", op: "=", value: "INSURANCE" }],
+  "loan schemes": [{ dataset: ["schemes"], field: "module", op: "=", value: "LOAN" }],
+  "savings schemes": [{ dataset: ["schemes"], field: "module", op: "=", value: "SAVINGS" }],
+  "deposit schemes": [{ dataset: ["schemes"], field: "module", op: "=", value: "DEPOSIT" }],
+  // members
+  inactive: [{ dataset: ["members"], field: "status", op: "=", value: "INACTIVE" }],
+  female: [{ dataset: ["members", "loans", "savings", "deposits"], field: "gender", op: "ILIKE", value: "F%" }],
+  women: [{ dataset: ["members", "loans", "savings", "deposits"], field: "gender", op: "ILIKE", value: "F%" }],
+  ladies: [{ dataset: ["members", "loans", "savings", "deposits"], field: "gender", op: "ILIKE", value: "F%" }],
+  male: [{ dataset: ["members", "loans", "savings", "deposits"], field: "gender", op: "ILIKE", value: "M%" }],
+  men: [{ dataset: ["members", "loans", "savings", "deposits"], field: "gender", op: "ILIKE", value: "M%" }],
+  gents: [{ dataset: ["members", "loans", "savings", "deposits"], field: "gender", op: "ILIKE", value: "M%" }],
+}
+for (const [word, rules] of Object.entries(EXTRA_ALIASES)) VALUE_ALIASES[word] = [...(VALUE_ALIASES[word] ?? []), ...rules]
 
 export function getDataset(key: string) {
   const ds = CATALOG.find(d => d.key === key)

@@ -6,7 +6,7 @@ import { getCashAccounts } from "@/lib/fas/cash-position"
 import { PASSED_STATUSES } from "@/lib/porting/ledger-balances"
 
 export async function GET() {
-  const auth = await requireRole("admin")
+  const auth = await requireRole("MANAGER")
   if (auth instanceof NextResponse) return auth
   const u = auth.session
   const branchId = u.branch

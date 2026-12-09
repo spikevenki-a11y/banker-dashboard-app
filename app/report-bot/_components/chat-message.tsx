@@ -1,14 +1,15 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import Link from "next/link"
-import { Bot, ChevronRight, FileSpreadsheet, FileText, Loader2, RotateCw, SpellCheck, User, X } from "lucide-react"
+import { Bot, ChevronRight, FileSpreadsheet, FileText, Loader2, Printer, RotateCw, SpellCheck, User, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { BranchInfo } from "@/app/reports/_components/use-branch-info"
 import { ReportResultTable } from "./report-result-table"
-import { downloadExcel, downloadReportPdf } from "./export"
-import type { ChatMessage, Chip, ReportLink } from "./types"
+import { downloadExcel, downloadProfileExcel, downloadProfilePdf, downloadReportPdf, printProfile, printReport } from "./export"
+import { MemberProfileView } from "./member-profile-view"
+import type { ChatMessage, Chip, ReportLink, ReportResult } from "./types"
 
 const timeFormat = new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit" })
 
@@ -106,16 +107,39 @@ function UnderstoodChips({ chips, onRemove, disabled }: { chips: Chip[]; onRemov
   )
 }
 
-function ExportButtons({ message, branchInfo }: { message: ChatMessage; branchInfo: BranchInfo | null }) {
-  const [busy, setBusy] = useState<"xls" | "pdf" | null>(null)
-  const result = message.result!
-  const title = message.chips?.find((c) => c.kind === "dataset")?.label ?? "Report"
-  const subtitle = message.understood ?? ""
-  const run = async (kind: "xls" | "pdf") => {
+export type ExportKind = "xls" | "pdf" | "print"
+
+/** Title and subtitle a report answer is exported with */
+export function exportTitle(message: ChatMessage) {
+  return {
+    title: message.chips?.find((c) => c.kind === "dataset")?.label ?? (message.result ? "Member Search" : "Report"),
+    subtitle: message.understood ?? "",
+  }
+}
+
+/** Export a message's report (what is on view: chosen columns, searched + sorted rows) or its member profile. */
+export async function exportMessage(message: ChatMessage, kind: ExportKind, branchInfo: BranchInfo | null, view?: ReportResult) {
+  if (message.profile) {
+    if (kind === "xls") downloadProfileExcel(message.profile)
+    else if (kind === "pdf") await downloadProfilePdf(message.profile, branchInfo)
+    else printProfile(message.profile, branchInfo)
+    return
+  }
+  const result = view ?? message.result
+  if (!result) return
+  const { title, subtitle } = exportTitle(message)
+  if (kind === "xls") downloadExcel(result, title, subtitle)
+  else if (kind === "pdf") await downloadReportPdf(result, title, subtitle, branchInfo)
+  else printReport(result, title, subtitle, branchInfo)
+}
+
+function ExportButtons({ message, branchInfo, view }: { message: ChatMessage; branchInfo: BranchInfo | null; view: () => ReportResult | undefined }) {
+  const [busy, setBusy] = useState<ExportKind | null>(null)
+  const rows = view()?.rows.length ?? message.result?.rows.length ?? 0
+  const run = async (kind: ExportKind) => {
     setBusy(kind)
     try {
-      if (kind === "xls") downloadExcel(result, title, subtitle)
-      else await downloadReportPdf(result, title, subtitle, branchInfo)
+      await exportMessage(message, kind, branchInfo, view())
     } finally {
       setBusy(null)
     }
@@ -128,7 +152,11 @@ function ExportButtons({ message, branchInfo }: { message: ChatMessage; branchIn
       </Button>
       <Button variant="outline" size="sm" className="h-8 bg-background" onClick={() => run("pdf")} disabled={!!busy}>
         {busy === "pdf" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-        PDF{result.rows.length > 1000 ? " (large)" : ""}
+        PDF{rows > 1000 ? " (large)" : ""}
+      </Button>
+      <Button variant="outline" size="sm" className="h-8 bg-background" onClick={() => run("print")} disabled={!!busy}>
+        <Printer className="h-4 w-4" />
+        Print
       </Button>
     </div>
   )
@@ -142,14 +170,19 @@ type BubbleProps = {
   /** run a restored report again */
   onRerun?: (message: ChatMessage) => void
   busy?: boolean
+  /** receives what the report table has on view, for Excel / PDF / Print and the "export to excel" command */
+  onView?: (message: ChatMessage, view: ReportResult) => void
 }
 
-export function ChatMessageBubble({ message, branchInfo = null, onRemoveChip, onRerun, busy }: BubbleProps) {
+export function ChatMessageBubble({ message, branchInfo = null, onRemoveChip, onRerun, busy, onView }: BubbleProps) {
   const isUser = message.role === "user"
   const hasTable = !!message.result && message.result.rows.length > 0
+  const hasProfile = !!message.profile
+  const viewRef = useRef<ReportResult | undefined>(undefined)
+  const handleView = useCallback((v: ReportResult) => { viewRef.current = v; onView?.(message, v) }, [message, onView])
   const hasLinks = !!message.links?.length
   const hasChips = !!message.chips?.length
-  const wide = hasTable || hasLinks || hasChips
+  const wide = hasTable || hasLinks || hasChips || hasProfile
 
   return (
     <div className={cn("flex items-start gap-3", isUser && "flex-row-reverse")}>
@@ -183,8 +216,9 @@ export function ChatMessageBubble({ message, branchInfo = null, onRemoveChip, on
               </Button>
             </div>
           )}
-          {hasTable && <ReportResultTable result={message.result!} />}
-          {hasTable && <ExportButtons message={message} branchInfo={branchInfo} />}
+          {hasTable && <ReportResultTable result={message.result!} onView={handleView} />}
+          {hasProfile && <MemberProfileView profile={message.profile!} />}
+          {(hasTable || hasProfile) && <ExportButtons message={message} branchInfo={branchInfo} view={() => viewRef.current} />}
           {hasLinks && <ReportLinks links={message.links!} />}
         </div>
         <span className="mt-1 px-1 text-[11px] text-muted-foreground">{timeFormat.format(message.at)}</span>

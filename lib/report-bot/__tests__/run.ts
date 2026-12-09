@@ -15,7 +15,7 @@ const TEACH = {
 function check(r: any, expect: string): string[] {
   const errs: string[] = []
   const s = r.spec
-  for (const e of expect.split(" ").reduce<string[]>((a, t) => (/^(ds=|g:|c:|f:|from:|to:|df:|sum$|sort:|lim:|clean$|fix:|follow$|nofollow$|nofilter:)/.test(t) || !a.length ? [...a, t] : [...a.slice(0, -1), a[a.length - 1] + " " + t]), [])) {
+  for (const e of expect.split(" ").reduce<string[]>((a, t) => (/^(ds=|g:|c:|f:|like:|from:|to:|df:|sum$|sort:|lim:|clean$|fix:|follow$|nofollow$|nofilter:|ask$|nogroup$)/.test(t) || !a.length ? [...a, t] : [...a.slice(0, -1), a[a.length - 1] + " " + t]), [])) {
     const [k, ...rest] = e.split(/[:=]/); const v = e.slice(k.length + 1)
     if (k === "ds" && s.dataset !== v) errs.push(`dataset ${s.dataset} ≠ ${v}`)
     if (k === "g" && !s.groupBy.includes(v)) errs.push(`no group ${v} (got ${s.groupBy})`)
@@ -31,6 +31,11 @@ function check(r: any, expect: string): string[] {
     if (k === "follow" && !r.followUp) errs.push("not treated as a follow-up")
     if (k === "nofollow" && r.followUp) errs.push("wrongly treated as a follow-up")
     if (k === "nofilter" && s.filters.some((f: any) => f.field === v)) errs.push(`still filtered on ${v}`)
+    if (k === "nogroup" && (s.groupBy.length || s.summary)) errs.push(`grouped: ${s.groupBy} ${s.summary ? "(totals)" : ""}`)
+    if (k === "like") { // like:field:text → ILIKE '%text%'
+      const [fl, ...t] = v.split(":")
+      if (!s.filters.some((f: any) => f.field === fl && f.op === "ILIKE" && String(f.value).toLowerCase() === `%${t.join(":").toLowerCase()}%`)) errs.push(`no search ${v} (got ${JSON.stringify(s.filters)})`)
+    }
     if (k === "f") {
       if (/^[a-z_]+:[A-Z]+$/.test(v)) { // f:field:PREFIX → ILIKE 'PREFIX%'
         const [fl, pre] = v.split(":")
@@ -59,7 +64,8 @@ function check(r: any, expect: string): string[] {
   const fails: string[] = []
   for (const [q, expect] of CASES) {
     const r: any = parseQuestion(q, KNOWN, TODAY, TEACH)
-    if (r.ask) { fails.push(`✗ ${q}\n    → asked: ${r.ask.slice(0, 80)}`); continue }
+    if (r.ask) { if (/(^| )ask$/.test(expect)) pass++; else fails.push(`✗ ${q}\n    → asked: ${r.ask.slice(0, 80)}`); continue }
+    if (/(^| )ask$/.test(expect)) { fails.push(`✗ ${q}\n    → should have asked, got ${describe(r.spec).text}`); continue }
     const errs = check(r, expect)
     try {
       const b = buildSQL(r.spec, [1])
@@ -75,7 +81,7 @@ function check(r: any, expect: string): string[] {
     for (const [q, expect] of convo) {
       fcount++
       const r: any = parseQuestion(q, KNOWN, TODAY, TEACH, prev)
-      if (r.ask) { fails.push(`✗ [follow-up] ${q}\n    → asked`); prev = undefined; continue }
+      if (r.ask) { if (/(^| )ask$/.test(expect)) fpass++; else fails.push(`✗ [follow-up] ${q}\n    → asked: ${r.ask.slice(0, 100)}`); continue }
       const errs = check(r, expect)
       try { const b = buildSQL(r.spec, [1]); if (pg) { await pg.query("BEGIN READ ONLY"); await pg.query(b.sql, b.params); await pg.query("ROLLBACK") } }
       catch (e: any) { errs.push("SQL: " + e.message); if (pg) await pg.query("ROLLBACK").catch(() => {}) }

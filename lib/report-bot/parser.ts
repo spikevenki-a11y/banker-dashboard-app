@@ -6,6 +6,7 @@
 import { CATALOG, VALUE_ALIASES, type Dataset, type Field, type ValueAlias } from "./catalog"
 import { normalizeDates, parseDates, iso, DATE } from "./dates"
 import { applyVocabulary } from "./vocabulary"
+import { ANY_AMOUNT, applyMemberRules, extractPeople, isMemberCentric, resolveMemberAmounts } from "./member-parse"
 import type { Filter, ReportSpec } from "./spec"
 
 /** Distinct values loaded from the DB for the user's branch, e.g. { scheme: ["JEWEL LOAN", ...], village: [...] } */
@@ -134,7 +135,7 @@ function amount(num: string, unit = ""): number {
 // main
 // ---------------------------------------------------------------------------
 // A question that changes the previous report rather than asking a new one
-const FOLLOW_CUE = /^ *(now|only|just|and|also|same|instead|but|what about|how about|then|ok|okay|for|in|with|without|add|by|group by|sort by|make it|change to|show only|show it|ithula|athula|இதில்)\b/
+const FOLLOW_CUE = /^ *(now|only|just|and|also|same|instead|but|what about|how about|then|ok|okay|for|in|with|without|add|include|filter|filter by|keep only|by|group by|sort by|make it|change to|show only|show it|ithula|athula|இதில்)\b/
 
 export function parseQuestion(
   text: string, known: KnownValues = {}, today = new Date(), teach: Teach = {},
@@ -144,6 +145,10 @@ export function parseQuestion(
   const corrections: { from: string; to: string }[] = []
   const used: string[] = []
   const use = (phrase: string) => { used.push(phrase.toLowerCase()); return true }
+
+  // ---- 0. names / mobile numbers are taken out before spelling correction ("Ravi" is not a typo)
+  const people = extractPeople(text)
+  text = people.text
 
   // ---- 1. normalize
   let q = " " + text.toLowerCase().replace(/[“”"'`]/g, "").replace(/\s+/g, " ").trim() + " "
@@ -177,6 +182,16 @@ export function parseQuestion(
     for (const f of ds.fields) if (fSyn(ds, f).some(s => s.length > 3 && has(qDs, s))) score += 1
     return { ds, score, hits: own }
   }).filter(x => x.hits.length).sort((a, b) => b.score - a.score)
+
+  // ---- members first: "members with savings and loan details", "members who have loans but no savings",
+  //      and member-list follow-ups ("add their savings details", "filter balances above 50000")
+  const membersDs = CATALOG.find(d => d.key === "members")!
+  const memberish = ["members", "savings", "deposits", "loans", "lockers", "savings_txns", "loan_txns", "share_txns", "deposit_txns"]
+  const memberFollow = previous?.dataset === "members" && (FOLLOW_CUE.test(q) || /^ *(show|give|list) (their|them)\b/.test(q))
+  if ((isMemberCentric(qDs) || memberFollow || (people.filters.length && !scored.length)) && (!scored.length || memberish.includes(scored[0].ds.key))) {
+    const hits = ["members", "member", "member list", "member wise", "member-wise"].filter(w => has(qDs, w))
+    scored.splice(0, scored.length, { ds: membersDs, score: 999, hits })
+  }
 
   // ---- follow-up: no report named (or a cue word and the same report) → change the previous report
   const prevOk = previous && CATALOG.some(d => d.key === previous.dataset)
@@ -287,6 +302,8 @@ export function parseQuestion(
       if (!best || end > best.end || (end === best.end && syn.length > best.len)) best = { key: f.key, end, len: syn.length }
     }
     if (unit === "g" && (!best || !/weight/.test(best.key))) return ds.fields.find(f => f.key === "gross_weight" || f.key === "net_weight")?.key ?? best?.key ?? mainAmt
+    // Members: an amount with no column named is resolved (or asked about) once the columns are known
+    if (!best && ds.key === "members" && !/^(g|d|%)/.test(unit)) return ANY_AMOUNT
     return best?.key ?? mainAmt
   }
   const opOf = (w: string): Filter["op"] =>
@@ -352,9 +369,9 @@ export function parseQuestion(
   // ---- 7. dates
   if (/matur/.test(q) && ds.fields.some(f => f.key === "maturity_date")) { spec.dateField = "maturity_date"; use("maturity"); use("maturing"); use("matured") }
   if (/\bexpir|renewal/.test(q) && ds.fields.some(f => f.key === "expiry_date")) { spec.dateField = "expiry_date"; ["expiry", "expiring", "expired", "expires", "renewal"].forEach(use) }
-  if (/\b(opened|opening|new accounts?|joined|admitted)\b/.test(q)) {
+  if (/\b(opened|opening|new accounts?|joined|admitted|registered|registration|enrolled|new members?)\b/.test(q)) {
     const k = ds.fields.find(f => ["opening_date", "open_date", "join_date", "opened_date"].includes(f.key))?.key
-    if (k) { spec.dateField = k; ["opened", "opening", "new", "account", "accounts", "joined", "admitted"].forEach(use) }
+    if (k) { spec.dateField = k; ["opened", "opening", "new", "account", "accounts", "joined", "admitted", "registered", "registration", "enrolled", "member", "members"].forEach(use) }
   }
   if (/\bclosed (on|during|in|between|this|last)\b/.test(q)) { const k = ds.fields.find(f => /clos/.test(f.key) && f.type === "date")?.key; if (k) { spec.dateField = k; use("closed") } }
   const dr = parseDates(q, today)
@@ -431,6 +448,14 @@ export function parseQuestion(
     if (spec.filters.some(x => x.field === f.key) || spec.groupBy.includes(f.key) || spec.columns.includes(f.key)) fSyn(ds, f).filter(s => has(q, s)).forEach(use)
   })
   dsSyn(ds).filter(s => has(q, s)).forEach(use)
+
+  // ---- members: module columns, has / has-not, one row per member, searched name / mobile
+  applyMemberRules(q, spec, ds).forEach(use)
+  for (const f of people.filters) if (ds.fields.some(x => x.key === f.field)) { spec.filters = spec.filters.filter(x => x.field !== f.field); spec.filters.push(f) }
+  if (ds.key === "members") {
+    const r = resolveMemberAmounts(q, spec, ds, followUp ? previous!.columns : [])
+    if (r.ask) return { ask: r.ask, corrections }
+  }
 
   // ---- follow-up merge: the new words change the previous report, everything else stays
   let out = spec

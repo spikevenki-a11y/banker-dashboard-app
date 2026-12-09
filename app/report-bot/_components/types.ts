@@ -2,8 +2,9 @@
 // They mirror the response of POST /api/report-chat.
 import type { ReportSpec } from "@/lib/report-bot/spec"
 import type { Chip } from "@/lib/report-bot/describe"
+import type { MemberProfile } from "@/lib/report-bot/member-profile"
 
-export type { ReportSpec, Chip }
+export type { ReportSpec, Chip, MemberProfile }
 
 export type ReportHeader = {
   key: string
@@ -31,6 +32,8 @@ export type ChatMessage = {
   text: string
   /** Present when the bot ran a report */
   result?: ReportResult
+  /** One member's consolidated profile, in sections */
+  profile?: MemberProfile
   /** The report that was run — for chips, follow-up questions, export titles and "Run again" */
   spec?: ReportSpec
   /** "Loans · Village-wise · Gold Loan is YES · As on 31-03-2026" */

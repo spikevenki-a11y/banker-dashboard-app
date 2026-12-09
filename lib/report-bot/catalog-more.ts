@@ -2,14 +2,14 @@
 // Same rules as catalog.ts — only what is listed here can reach SQL.
 import type { Dataset, Field } from "./catalog-types"
 
-const MEMBER_JOIN = (alias: string) => `
+export const MEMBER_JOIN = (alias: string) => `
   LEFT JOIN memberships m ON m.membership_no::text = ${alias}.membership_no::text AND m.branch_id = ${alias}.branch_id
   LEFT JOIN customers c ON c.customer_code = m.customer_code
   LEFT JOIN LATERAL (SELECT * FROM customer_address x WHERE x.customer_code = m.customer_code LIMIT 1) ca ON true`
-const BRANCH_JOIN = (col: string) => `
+export const BRANCH_JOIN = (col: string) => `
   LEFT JOIN branchparameters bp ON bp.branch_id = ${col}`
 
-const MEMBER_FIELDS: Field[] = [
+export const MEMBER_FIELDS: Field[] = [
   { key: "membership_no", sql: "m.membership_no", label: "Member No", type: "text", synonyms: ["member no", "membership no"] },
   { key: "member_name", sql: "c.full_name", label: "Member Name", type: "text", synonyms: ["member name", "name", "member wise"] },
   { key: "mobile", sql: "c.mobile_no", label: "Mobile", type: "text", synonyms: ["mobile", "phone", "mobile no", "phone no", "cell"] },
@@ -17,12 +17,12 @@ const MEMBER_FIELDS: Field[] = [
   { key: "village", sql: "ca.village", label: "Village", type: "text", synonyms: ["village", "ooru", "கிராமம்"] },
   { key: "taluk", sql: "ca.thaluk", label: "Taluk", type: "text", synonyms: ["taluk", "thaluk"] },
 ]
-const BRANCH_FIELD: Field = { key: "branch", sql: "bp.branch_name", label: "Branch", type: "text", synonyms: ["branch", "kilai", "கிளை"] }
-const month = (d: string, key = "month", label = "Month", syn = ["month", "monthly"]): Field => ({ key, sql: `TO_CHAR(${d}, 'YYYY-MM')`, label, type: "text", synonyms: syn })
-const count = (sql: string, label: string, distinct = false): Field => ({ key: "count", sql, label, type: "number", aggregate: "COUNT", distinct, synonyms: ["count", "number of", "no of", "how many", "ethanai", "எத்தனை"] })
-const money = (key: string, sql: string, label: string, synonyms: string[], aggregate: Field["aggregate"] = "SUM"): Field => ({ key, sql, label, type: "number", aggregate, synonyms })
-const text = (key: string, sql: string, label: string, synonyms: string[]): Field => ({ key, sql, label, type: "text", synonyms })
-const date = (key: string, sql: string, label: string, synonyms: string[]): Field => ({ key, sql, label, type: "date", synonyms })
+export const BRANCH_FIELD: Field = { key: "branch", sql: "bp.branch_name", label: "Branch", type: "text", synonyms: ["branch", "kilai", "கிளை"] }
+export const month = (d: string, key = "month", label = "Month", syn = ["month", "monthly"]): Field => ({ key, sql: `TO_CHAR(${d}, 'YYYY-MM')`, label, type: "text", synonyms: syn })
+export const count = (sql: string, label: string, distinct = false): Field => ({ key: "count", sql, label, type: "number", aggregate: "COUNT", distinct, synonyms: ["count", "number of", "no of", "how many", "ethanai", "எத்தனை"] })
+export const money = (key: string, sql: string, label: string, synonyms: string[], aggregate: Field["aggregate"] = "SUM"): Field => ({ key, sql, label, type: "number", aggregate, synonyms })
+export const text = (key: string, sql: string, label: string, synonyms: string[]): Field => ({ key, sql, label, type: "text", synonyms })
+export const date = (key: string, sql: string, label: string, synonyms: string[]): Field => ({ key, sql, label, type: "date", synonyms })
 
 const PASSED = `UPPER(TRIM(gb.status)) IN ('COMPLETED','APPROVED','PASSED','POSTED')`
 
@@ -327,6 +327,7 @@ export const MORE_DATASETS: Dataset[] = [
       date("lien_release_date", "sec.lien_release_date", "Released On", ["released on", "release date"]),
       money("assessed_value", "COALESCE(sec.assessed_value,0)", "Assessed Value", ["value", "assessed value", "security value"]),
       money("forced_sale_value", "COALESCE(sec.forced_sale_value,0)", "Forced Sale Value", ["forced sale", "distress value"]),
+      text("appraiser", "gd.appraiser_name", "Appraiser", ["appraiser wise", "appraised by", "by appraiser"]),
       money("net_weight", "COALESCE(gd.net_weight_grams,0)", "Net Wt (g)", ["weight", "net weight", "gold weight"]),
       count("sec.id", "No. of Securities"),
     ],

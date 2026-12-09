@@ -28,6 +28,24 @@ export function unitOf(f: Field): string | undefined {
   return "money"
 }
 
+/** The dataset's optional joins that the report actually reads (shown, grouped, filtered, sorted or dated on). */
+function lazyJoins(ds: ReturnType<typeof getDataset>, spec: ReportSpec, F: (k: string) => Field): string {
+  if (!ds.joins?.length) return ""
+  const keys = new Set<string>([
+    ...spec.groupBy, ...spec.columns, ...spec.filters.map(f => f.field),
+    ...(spec.sort ? [spec.sort.field] : []),
+    ...(spec.groupBy.length || spec.summary ? [ds.defaultMeasure] : ds.defaultColumns),
+    ...(spec.from || spec.to ? [spec.dateField ?? ds.dateField] : []),
+  ])
+  const need = new Set<string>()
+  for (const k of keys) {
+    const f = ds.fields.find(x => x.key === k)
+    if (!f) { F(k); continue } // unknown field → the usual error
+    f.joins?.forEach(j => need.add(j))
+  }
+  return ds.joins.filter(j => need.has(j.key)).map(j => `\n  ${j.sql}`).join("")
+}
+
 export function buildSQL(spec: ReportSpec, branchIds: (number | string)[]): BuiltQuery {
   if (!branchIds.length) throw new Error("No branch in session")
   const ds = getDataset(spec.dataset)
@@ -42,7 +60,7 @@ export function buildSQL(spec: ReportSpec, branchIds: (number | string)[]): Buil
 
   for (const d of [spec.from, spec.to]) if (d && !realDate(d)) throw new Error(`${d.split("-").reverse().join("-")} is not a valid date`)
   // {{AS_ON}} = report date (default today), {{FROM}} = period start (default: beginning of time)
-  let from = ds.from
+  let from = ds.from + lazyJoins(ds, spec, F)
   if (from.includes("{{AS_ON}}")) { const ph = `${p(spec.to ?? new Date().toISOString().slice(0, 10))}::date`; from = from.replaceAll("{{AS_ON}}", ph) }
   if (from.includes("{{FROM}}")) { const ph = `${p(spec.from ?? "1900-01-01")}::date`; from = from.replaceAll("{{FROM}}", ph) }
 
