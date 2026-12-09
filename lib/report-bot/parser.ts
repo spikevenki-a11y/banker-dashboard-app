@@ -5,6 +5,8 @@
 //   3. Phrases taught by the bank (report_bot_phrases) are applied before parsing.
 import { CATALOG, VALUE_ALIASES, type Dataset, type Field, type ValueAlias } from "./catalog"
 import { normalizeDates, parseDates, iso, DATE } from "./dates"
+import { applyVocabulary } from "./vocabulary"
+import { ANY_AMOUNT, applyMemberRules, extractPeople, isMemberCentric, resolveMemberAmounts } from "./member-parse"
 import type { Filter, ReportSpec } from "./spec"
 
 /** Distinct values loaded from the DB for the user's branch, e.g. { scheme: ["JEWEL LOAN", ...], village: [...] } */
@@ -26,6 +28,8 @@ export type ParseOk = {
   corrections: { from: string; to: string }[]
   /** other reports the question could also mean */
   alternatives: string[]
+  /** true when the question changed the previous report ("now for Bhavani", "only npa") */
+  followUp?: boolean
 }
 export type ParseResult = ParseOk | { ask: string; ignored?: string[]; corrections?: { from: string; to: string }[] }
 
@@ -37,7 +41,8 @@ const STOP = new Set(("all a an the of for in on at to by with and or is are was
   "there their its this that these those from as per column columns field fields wise along including include also only just " +
   "data info information view see about every each any some value values amount amounts no number rs inr rupees " +
   "account accounts holder holders customer customers person persons people entries entry records record items item " +
-  "whole complete full entire overall current present existing available running wise list lists register").split(" "))
+  "whole complete full entire overall current present existing available running wise list lists register " +
+  "now only just also same instead then ok okay but make change it them those ithula athula இதில்").split(" "))
 
 const PHRASE_FIXES: [RegExp, string][] = [
   [/\b(less|lesser|more|greater|other) then\b/g, "$1 than"],
@@ -129,14 +134,26 @@ function amount(num: string, unit = ""): number {
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
-export function parseQuestion(text: string, known: KnownValues = {}, today = new Date(), teach: Teach = {}): ParseResult {
+// A question that changes the previous report rather than asking a new one
+const FOLLOW_CUE = /^ *(now|only|just|and|also|same|instead|but|what about|how about|then|ok|okay|for|in|with|without|add|include|filter|filter by|keep only|by|group by|sort by|make it|change to|show only|show it|ithula|athula|இதில்)\b/
+
+export function parseQuestion(
+  text: string, known: KnownValues = {}, today = new Date(), teach: Teach = {},
+  /** the spec of the previous answer in this conversation, for follow-up questions */
+  previous?: ReportSpec,
+): ParseResult {
   const corrections: { from: string; to: string }[] = []
   const used: string[] = []
   const use = (phrase: string) => { used.push(phrase.toLowerCase()); return true }
 
+  // ---- 0. names / mobile numbers are taken out before spelling correction ("Ravi" is not a typo)
+  const people = extractPeople(text)
+  text = people.text
+
   // ---- 1. normalize
   let q = " " + text.toLowerCase().replace(/[“”"'`]/g, "").replace(/\s+/g, " ").trim() + " "
   for (const r of teach.rewrites ?? []) q = q.replace(new RegExp(`(^|[^a-z0-9])${esc(r.from.toLowerCase())}(?=[^a-z0-9]|$)`, "g"), `$1${r.to.toLowerCase()}`)
+  q = applyVocabulary(q)
   for (const [re, to] of PHRASE_FIXES) q = q.replace(re, to)
   q = normalizeDates(q)
   const knownWords = Object.values(known).flat()
@@ -165,6 +182,33 @@ export function parseQuestion(text: string, known: KnownValues = {}, today = new
     for (const f of ds.fields) if (fSyn(ds, f).some(s => s.length > 3 && has(qDs, s))) score += 1
     return { ds, score, hits: own }
   }).filter(x => x.hits.length).sort((a, b) => b.score - a.score)
+
+  // ---- members first: "members with savings and loan details", "members who have loans but no savings",
+  //      and member-list follow-ups ("add their savings details", "filter balances above 50000")
+  const membersDs = CATALOG.find(d => d.key === "members")!
+  const memberish = ["members", "savings", "deposits", "loans", "lockers", "savings_txns", "loan_txns", "share_txns", "deposit_txns"]
+  const memberFollow = previous?.dataset === "members" && (FOLLOW_CUE.test(q) || /^ *(show|give|list) (their|them)\b/.test(q))
+  if ((isMemberCentric(qDs) || memberFollow || (people.filters.length && !scored.length)) && (!scored.length || memberish.includes(scored[0].ds.key))) {
+    const hits = ["members", "member", "member list", "member wise", "member-wise"].filter(w => has(qDs, w))
+    scored.splice(0, scored.length, { ds: membersDs, score: 999, hits })
+  }
+
+  // ---- follow-up: no report named (or a cue word and the same report) → change the previous report
+  const prevOk = previous && CATALOG.some(d => d.key === previous.dataset)
+  const followUp = !!prevOk && (!scored.length || (FOLLOW_CUE.test(q) && scored[0].ds.key === previous!.dataset))
+  if (followUp) {
+    const fds = CATALOG.find(d => d.key === previous!.dataset)!
+    if (!scored.length || scored[0].ds !== fds) scored.unshift({ ds: fds, score: 0, hits: [] })
+  }
+
+  // no report word, but a column is named ("roi above 10%", "sanctioned amount above 3 lakh") → the report that has it
+  if (!scored.length) {
+    const byField = CATALOG.map(d => {
+      const hits = d.fields.flatMap(f => fSyn(d, f).filter(s => s.length > 3 && has(qDs, s)))
+      return { ds: d, score: hits.reduce((a, h) => a + h.length, 0), hits: [] as string[] }
+    }).filter(x => x.score > 0).sort((a, b) => b.score - a.score)
+    if (byField.length) scored.push(byField[0])
+  }
 
   if (!scored.length) {
     return {
@@ -258,6 +302,8 @@ export function parseQuestion(text: string, known: KnownValues = {}, today = new
       if (!best || end > best.end || (end === best.end && syn.length > best.len)) best = { key: f.key, end, len: syn.length }
     }
     if (unit === "g" && (!best || !/weight/.test(best.key))) return ds.fields.find(f => f.key === "gross_weight" || f.key === "net_weight")?.key ?? best?.key ?? mainAmt
+    // Members: an amount with no column named is resolved (or asked about) once the columns are known
+    if (!best && ds.key === "members" && !/^(g|d|%)/.test(unit)) return ANY_AMOUNT
     return best?.key ?? mainAmt
   }
   const opOf = (w: string): Filter["op"] =>
@@ -280,6 +326,25 @@ export function parseQuestion(text: string, known: KnownValues = {}, today = new
     if (/^months?$/.test(unit)) continue // "next 3 months" is a date phrase
     const field = fieldBefore(mt.index!, unit)
     spec.filters.push({ field, op: opOf(mt[1]), value: toValue(mt[2], unit), scope: field === "overdue_days" ? "row" : scope }); use(mt[0])
+  }
+  // "1 to 5 lakh", "10-20 g" (a unit is required, so "top 10" or quarter names are never ranges)
+  for (const mt of rest.matchAll(new RegExp(String.raw`(?<![\w.])([\d.,]*\d) ?${U} ?(?:to|-) ?([\d.,]*\d) ?${U}(?![-\d])`, "g"))) {
+    if (!mt[2] && !mt[4]) continue
+    const field = fieldBefore(mt.index!, mt[2] || mt[4] || "")
+    const shared = (u?: string) => (u && /^(g|days?|%)$/.test(u) ? u : "")
+    // "1 to 5 lakh" → both lakh; "50000 to 1 lakh" → 50000 is already rupees
+    const n1 = parseFloat(mt[1].replace(/,/g, "")), n2 = parseFloat(mt[3].replace(/,/g, ""))
+    const u1 = mt[2] || shared(mt[4]) || (n1 < n2 ? mt[4] : "")
+    spec.filters.push({ field, op: "BETWEEN", value: toValue(mt[1], u1), value2: toValue(mt[3], mt[4] || shared(mt[2])), scope }); use(mt[0])
+    rest = rest.replace(mt[0], " ".repeat(mt[0].length))
+  }
+  // postfix: "1 lakh and above", "50 g or less", "1 lakh+", "1 lakh above" (Tamil word order)
+  for (const mt of rest.matchAll(new RegExp(String.raw`(?<![\w.])(?:rs\.? ?|₹ ?)?([\d.,]*\d) ?${U} ?(\+|and above|or above|and more|or more|& above|above|and below|or below|and less|or less|& below|below)(?![\w])`, "g"))) {
+    // already taken by a prefix condition ("above 1 lakh and …")
+    if (spec.filters.some(f => Number(f.value) === toValue(mt[1], mt[2] ?? ""))) continue
+    const unit = mt[2] ?? ""
+    const field = fieldBefore(mt.index!, unit)
+    spec.filters.push({ field, op: /above|more|\+/.test(mt[3]) ? ">=" : "<=", value: toValue(mt[1], unit), scope }); use(mt[0])
   }
   for (const f of spec.filters) {
     const fd = ds.fields.find(x => x.key === f.field)
@@ -304,9 +369,9 @@ export function parseQuestion(text: string, known: KnownValues = {}, today = new
   // ---- 7. dates
   if (/matur/.test(q) && ds.fields.some(f => f.key === "maturity_date")) { spec.dateField = "maturity_date"; use("maturity"); use("maturing"); use("matured") }
   if (/\bexpir|renewal/.test(q) && ds.fields.some(f => f.key === "expiry_date")) { spec.dateField = "expiry_date"; ["expiry", "expiring", "expired", "expires", "renewal"].forEach(use) }
-  if (/\b(opened|opening|new accounts?|joined|admitted)\b/.test(q)) {
+  if (/\b(opened|opening|new accounts?|joined|admitted|registered|registration|enrolled|new members?)\b/.test(q)) {
     const k = ds.fields.find(f => ["opening_date", "open_date", "join_date", "opened_date"].includes(f.key))?.key
-    if (k) { spec.dateField = k; ["opened", "opening", "new", "account", "accounts", "joined", "admitted"].forEach(use) }
+    if (k) { spec.dateField = k; ["opened", "opening", "new", "account", "accounts", "joined", "admitted", "registered", "registration", "enrolled", "member", "members"].forEach(use) }
   }
   if (/\bclosed (on|during|in|between|this|last)\b/.test(q)) { const k = ds.fields.find(f => /clos/.test(f.key) && f.type === "date")?.key; if (k) { spec.dateField = k; use("closed") } }
   const dr = parseDates(q, today)
@@ -319,6 +384,8 @@ export function parseQuestion(text: string, known: KnownValues = {}, today = new
 
   // balances (loans/members/savings/deposits/ledgers): a period means "as on its end", unless the question is about events in it
   const isEvent = !!spec.dateField || /join|admit|open|sanction|disburs|closed|new |matur/.test(q)
+  // "sanctioned before …", "sanctioned last month": say which date the period is on
+  if (isEvent && !spec.dateField && (spec.from || spec.to) && ds.dateMode !== "param" && ds.fields.some(f => f.key === ds.dateField && f.type === "date")) spec.dateField = ds.dateField
   if (["loans", "members", "savings", "deposits", "ledgers", "lockers", "securities"].includes(ds.key) && dr.kind !== "point" && !isEvent && spec.from && spec.to && spec.from !== spec.to) delete spec.from
   // trial balance: a point date means "from beginning to that date" (opening = 0) — use FY start as period start
   if (ds.key === "gl_balances" && spec.to && !spec.from) {
@@ -327,7 +394,7 @@ export function parseQuestion(text: string, known: KnownValues = {}, today = new
   }
 
   // Loans "as on <past date>": loan_outstanding is today's balance → ledger-rebuilt balance instead
-  if (ds.key === "loans" && spec.to && spec.to < iso(today) && !spec.from) {
+  if (ds.key === "loans" && spec.to && spec.to < iso(today) && !spec.from && !isEvent) {
     spec.columns = spec.columns.length ? spec.columns.map(c => (c === "outstanding" ? "outstanding_as_on" : c)) : ["outstanding_as_on"]
     if (!spec.groupBy.length && !spec.summary) spec.columns = Array.from(new Set(["outstanding_as_on", ...spec.columns]))
     if (!spec.filters.some(f => f.field === "outstanding_as_on")) spec.filters.push({ field: "outstanding_as_on", op: ">", value: 0 })
@@ -337,16 +404,36 @@ export function parseQuestion(text: string, known: KnownValues = {}, today = new
   const top = q.match(/\btop (\d+)\b/) ?? q.match(/\b(\d+) (?:highest|largest|biggest)\b/)
   const bottom = q.match(/\b(?:bottom|lowest|least) (\d+)\b/)
   const sortField = spec.columns[0] ?? ds.defaultMeasure
-  if (top || /\b(highest|largest|maximum|biggest|descending|desc)\b/.test(q)) { spec.sort = { field: sortField, dir: "DESC" }; spec.limit = top ? Number(top[1]) : 10; use(top?.[0] ?? "highest"); ["largest", "maximum", "biggest", "descending", "desc"].forEach(use) }
+  if (top || /\b(highest|largest|maximum|biggest|most)\b/.test(q)) { spec.sort = { field: sortField, dir: "DESC" }; spec.limit = top ? Number(top[1]) : 10; use(top?.[0] ?? "highest"); ["largest", "maximum", "biggest", "most"].forEach(use) }
   else if (bottom || /\b(lowest|smallest|minimum|ascending|asc)\b/.test(q)) { spec.sort = { field: sortField, dir: "ASC" }; spec.limit = Number(bottom?.[1] ?? 10); use(bottom?.[0] ?? "lowest"); ["smallest", "minimum", "ascending", "asc"].forEach(use) }
-  if (/\b(sort|order) by\b/.test(q)) {
-    const f = ds.fields.find(f => fSyn(ds, f).some(s => has(q, `by ${s}`)))
-    if (f) { spec.sort = { field: f.key, dir: /\b(desc|descending|high to low)\b/.test(q) ? "DESC" : "ASC" }; use("sort by"); use("order by"); fSyn(ds, f).forEach(s => use(`by ${s}`)) }
+  if (/\b(sort|sorted|order|ordered|arrange|arranged) by\b/.test(q)) {
+    const after = q.slice(q.search(/\b(sort|sorted|order|ordered|arrange|arranged) by\b/))
+    const f = [...ds.fields].sort((a, b) => Math.max(...fSyn(ds, b).map(s => s.length)) - Math.max(...fSyn(ds, a).map(s => s.length)))
+      .find(f => fSyn(ds, f).some(s => has(after, `by ${s}`)))
+    if (f) {
+      spec.sort = { field: f.key, dir: /\b(desc|descending|high to low|highest first|largest first)\b/.test(q) ? "DESC" : "ASC" }
+      if (!top && !bottom) delete spec.limit
+      ;["sort", "sorted", "order", "ordered", "arrange", "arranged", "desc", "descending", "asc", "ascending", "high to low", "low to high"].forEach(use); fSyn(ds, f).forEach(s => use(`by ${s}`))
+    }
+  } else if (!spec.sort && /\b(descending|desc|high to low)\b/.test(q)) { spec.sort = { field: sortField, dir: "DESC" }; ["descending", "desc", "high to low"].forEach(use) }
+  // "which villages have most overdue", "which scheme has highest outstanding" → that grouping, highest first
+  const which = q.match(/\bwhich ([a-z ]+?) (?:have|has|got|with|having) (?:the )?(most|highest|maximum|max|more|least|lowest|minimum|min)\b/)
+  if (which) {
+    const word = which[1].replace(/e?s$/, "")
+    const dim = dims.find(f => fSyn(ds, f).some(s => s === word || s === which[1]))
+    if (dim) {
+      if (!spec.groupBy.includes(dim.key)) spec.groupBy.push(dim.key)
+      const measure = spec.columns.find(c => ds.fields.find(f => f.key === c)?.aggregate === "SUM") ?? ds.defaultMeasure
+      if (!spec.columns.includes(measure)) spec.columns.push(measure)
+      spec.sort = { field: measure, dir: /least|lowest|minimum|min/.test(which[2]) ? "ASC" : "DESC" }
+      spec.limit = top ? Number(top[1]) : 10
+      ;[which[0], which[1], "have", "has", "got", "having"].forEach(use)
+    }
   }
 
   // ---- 9. summary vs listing, extra columns
-  const summaryWords = /\b(total|grand total|sum|how many|number of|count|summary|abstract|consolidated)\b|எத்தனை|ethanai|mothham|மொத்தம்/
-  if (!spec.groupBy.length && summaryWords.test(q) && !top && !bottom) { spec.summary = true; ["total", "grand total", "sum", "how many", "number of", "count", "summary", "abstract", "consolidated", "எத்தனை", "ethanai", "mothham", "மொத்தம்"].forEach(use) }
+  const summaryWords = /\b(total|grand total|sum|how many|how much|number of|count|summary|abstract|consolidated|overall)\b|எத்தனை|ethanai|mothham|மொத்தம்/
+  if (!spec.groupBy.length && summaryWords.test(q) && !top && !bottom) { spec.summary = true; ["total", "grand total", "sum", "how many", "how much", "number of", "count", "summary", "abstract", "consolidated", "overall", "எத்தனை", "ethanai", "mothham", "மொத்தம்"].forEach(use) }
   // "… with mobile and village", "include father name" → add those columns to a listing
   if (!spec.groupBy.length && !spec.summary) {
     const tail = q.match(/\b(?:with|include|including|along with|show|and)\b(.*)$/)?.[1] ?? ""
@@ -362,6 +449,50 @@ export function parseQuestion(text: string, known: KnownValues = {}, today = new
   })
   dsSyn(ds).filter(s => has(q, s)).forEach(use)
 
+  // ---- members: module columns, has / has-not, one row per member, searched name / mobile
+  applyMemberRules(q, spec, ds).forEach(use)
+  for (const f of people.filters) if (ds.fields.some(x => x.key === f.field)) { spec.filters = spec.filters.filter(x => x.field !== f.field); spec.filters.push(f) }
+  if (ds.key === "members") {
+    const r = resolveMemberAmounts(q, spec, ds, followUp ? previous!.columns : [])
+    if (r.ask) return { ask: r.ask, corrections }
+  }
+
+  // ---- follow-up merge: the new words change the previous report, everything else stays
+  let out = spec
+  if (followUp) {
+    const prev: ReportSpec = JSON.parse(JSON.stringify(previous))
+    const adding = /^ *(and|also|add)\b/.test(q)
+    out = { ...prev }
+    if (spec.groupBy.length) {
+      out.groupBy = adding ? Array.from(new Set([...prev.groupBy, ...spec.groupBy])) : spec.groupBy; delete out.summary
+      // "village wise" after "for Bhavani" → all villages
+      prev.filters = prev.filters.filter(f => !spec.groupBy.includes(f.field))
+    }
+    if (spec.summary && !spec.groupBy.length) { out.summary = true; out.groupBy = [] }
+    // remove an old condition on the same column, then add the new one
+    const autoRemoved = spec.filters.length ? prev.filters.filter(f => !spec.filters.some(n => n.field === f.field)) : prev.filters
+    out.filters = [...autoRemoved, ...spec.filters]
+    out.columns = Array.from(new Set([...prev.columns, ...spec.columns]))
+    if (spec.from || spec.to) {
+      out.from = spec.from; out.to = spec.to; out.dateField = spec.dateField
+      if (!spec.from) delete out.from
+      if (!spec.dateField) delete out.dateField
+      // moving a past-date loan report to today / another period
+      if (!(out.to && out.to < iso(today) && !out.from)) {
+        out.columns = out.columns.map(c => (c === "outstanding_as_on" ? "outstanding" : c))
+        out.filters = out.filters.filter(f => f.field !== "outstanding_as_on")
+      }
+    }
+    if (spec.sort) { out.sort = spec.sort; out.limit = spec.limit }
+    if (ds.key === "loans" && out.to && out.to < iso(today) && !out.from) {
+      out.columns = Array.from(new Set(out.columns.map(c => (c === "outstanding" ? "outstanding_as_on" : c))))
+      if (!out.filters.some(f => f.field === "outstanding_as_on")) out.filters.push({ field: "outstanding_as_on", op: ">", value: 0 })
+    }
+    if ((out.groupBy.length || out.summary) && !out.columns.length) out.columns = [ds.defaultMeasure]
+    // sort on a column that is actually shown ("top 5" after an "as on" report sorts the as-on balance)
+    if (out.sort && out.sort.field === "outstanding" && out.columns.includes("outstanding_as_on")) out.sort = { ...out.sort, field: "outstanding_as_on" }
+  }
+
   // ---- 10. what was not understood
   const usedWords = new Set(used.flatMap(p => p.split(/[^a-z0-9஀-௿%₹]+/)).filter(Boolean))
   const ignored = Array.from(new Set(
@@ -370,5 +501,14 @@ export function parseQuestion(text: string, known: KnownValues = {}, today = new
       !/^[\d.,]+$/.test(w) && !/^\d{1,2}-\d{1,2}-\d{4}$/.test(w) && w.length > 1)
   ))
 
-  return { spec, dataset: ds.label, ignored, corrections, alternatives }
+  // a "follow-up" that changed nothing ("xyz qwerty") is not understood, not a re-run of the last report
+  const changedNothing = !spec.groupBy.length && !spec.filters.length && !spec.columns.length && !spec.from && !spec.to && !spec.sort && !spec.summary
+  if (followUp && changedNothing && (ignored.length || !scored[0].hits.length)) {
+    return {
+      ask: `I didn't understand "${text.trim()}". Ask for a report (e.g. "scheme wise loan outstanding") or change the last one ("now for Bhavani", "village wise", "only npa").`,
+      ignored, corrections,
+    }
+  }
+
+  return { spec: out, dataset: ds.label, ignored, corrections, alternatives: followUp ? [] : alternatives, followUp }
 }

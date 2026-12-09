@@ -34,6 +34,14 @@ export function parseDates(q: string, today: Date): DateResult {
   // explicit ranges
   if ((mt = q.match(new RegExp(`(?:between|from) (${DATE}) (?:and|to|till|-) (${DATE})`)))) return r(dmy(mt[1]), dmy(mt[2]), mt[0])
   if ((mt = q.match(new RegExp(`(${DATE}) (?:to|till|-) (${DATE})`)))) return r(dmy(mt[1]), dmy(mt[2]), mt[0])
+  // open ranges: "from / since / after 01-04-2026" (to today), "before 31-03-2026"
+  if ((mt = q.match(new RegExp(`(?:from|since|after|starting|beginning) (${DATE})`)))) {
+    const f = dmy(mt[1]); const start = /after/.test(mt[0]) ? iso(new Date(new Date(f).getTime() + 86400000)) : f
+    return r(start, iso(today), mt[0])
+  }
+  if ((mt = q.match(new RegExp(`before (${DATE})`)))) {
+    return r(undefined, iso(new Date(new Date(dmy(mt[1])).getTime() - 86400000)), mt[0], "point")
+  }
   // "as on / for / upto <date>" or a bare date → point in time
   if ((mt = q.match(new RegExp(`(?:as on|as of|as at|upto|up to|till|until|for|on|dated?|date) (${DATE})`)) ?? q.match(new RegExp(`(${DATE})`)))) {
     const onlyThatDay = /^on /.test(mt[0]) || /\b(on that day|that day)\b/.test(q)
@@ -44,6 +52,21 @@ export function parseDates(q: string, today: Date): DateResult {
     const s = Number(mt[1]); return r(`${s}-04-01`, `${s + 1}-03-31`, mt[0])
   }
   const has = (w: string) => new RegExp(`(^|[^a-z])${w}([^a-z]|$)`).test(q)
+  // month ranges: "april to june 2026", "from jan to mar", "jan-mar 2026"
+  if ((mt = q.match(new RegExp(String.raw`\b(?:from |between )?${MON} ?(?:to|till|-|and) ?${MON}\b(?: (20\d{2}))?`)))) {
+    const a = monthIndex(mt[1]), b = monthIndex(mt[2])
+    let endY = mt[3] ? Number(mt[3]) : b > m ? y - 1 : y
+    let startY = a > b ? endY - 1 : endY // "jan to mar" same year, "oct to mar" spans the year end
+    if (!mt[3] && a > b && b > m) { endY = y; startY = y - 1 }
+    return r(iso(new Date(startY, a, 1)), iso(new Date(endY, b + 1, 0)), mt[0])
+  }
+  // "since april", "from april" (open to today)
+  if ((mt = q.match(new RegExp(String.raw`\b(?:since|from|after) ${MON}\b(?: (20\d{2}))?`)))) {
+    const mi = monthIndex(mt[1]); const yr = mt[2] ? Number(mt[2]) : mi > m ? y - 1 : y
+    return r(iso(new Date(yr, mi, 1)), iso(today), mt[0])
+  }
+  // calendar year: "in 2025", "during 2025", "for 2025"
+  if ((mt = q.match(/\b(?:in|during|for|of) (20\d{2})\b(?! ?[-/])/))) return r(`${mt[1]}-01-01`, `${mt[1]}-12-31`, mt[0])
   if (has("today") || has("indru") || has("இன்று")) return r(iso(today), iso(today), "today")
   if (has("yesterday") || has("netru")) { const x = iso(new Date(y, m, d - 1)); return r(x, x, "yesterday") }
   if ((mt = q.match(/\b(last|past|previous) (\d+) days?\b/))) return r(iso(new Date(y, m, d - Number(mt[2]) + 1)), iso(today), mt[0])

@@ -1,21 +1,21 @@
 -- 088_report_bot_teach.sql — phrases the bank teaches the report bot, + ignored-word logging.
 -- Safe to re-run.
 
-CREATE TABLE IF NOT EXISTS report_bot_phrases (
-  id          BIGSERIAL PRIMARY KEY,
-  branch_id   BIGINT,                       -- NULL = every branch
-  phrase      VARCHAR(80) NOT NULL,         -- what users type (stored lower-case)
-  kind        VARCHAR(10) NOT NULL CHECK (kind IN ('rewrite', 'synonym', 'value')),
-  rewrite_to  VARCHAR(200),                 -- rewrite: replacement text
-  dataset     VARCHAR(40),                  -- synonym / value: report key (loans, deposits, …)
-  field       VARCHAR(40),                  -- synonym (optional) / value: field key
-  op          VARCHAR(10),                  -- value: = != > < >= <= ILIKE NOT ILIKE
-  value       VARCHAR(200),                 -- value: compared value
-  is_active   BOOLEAN NOT NULL DEFAULT true,
-  created_by  TEXT,
-  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_report_bot_phrases_branch ON report_bot_phrases (branch_id) WHERE is_active;
+  CREATE TABLE IF NOT EXISTS report_bot_phrases (
+    id          BIGSERIAL PRIMARY KEY,
+    branch_id   BIGINT,                       -- NULL = every branch
+    phrase      VARCHAR(80) NOT NULL,         -- what users type (stored lower-case)
+    kind        VARCHAR(10) NOT NULL CHECK (kind IN ('rewrite', 'synonym', 'value')),
+    rewrite_to  VARCHAR(200),                 -- rewrite: replacement text
+    dataset     VARCHAR(40),                  -- synonym / value: report key (loans, deposits, …)
+    field       VARCHAR(40),                  -- synonym (optional) / value: field key
+    op          VARCHAR(10),                  -- value: = != > < >= <= ILIKE NOT ILIKE
+    value       VARCHAR(200),                 -- value: compared value
+    is_active   BOOLEAN NOT NULL DEFAULT true,
+    created_by  TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS idx_report_bot_phrases_branch ON report_bot_phrases (branch_id) WHERE is_active;
 
 -- the log now also keeps which words were not understood
 ALTER TABLE report_bot_log ADD COLUMN IF NOT EXISTS ignored_words TEXT[] DEFAULT '{}';

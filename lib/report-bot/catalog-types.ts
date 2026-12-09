@@ -10,9 +10,18 @@ export type Field = {
   synonyms: string[]
   /** measures only: how to aggregate when grouping */
   aggregate?: Agg
+  /** value belongs to a person, not the row (e.g. share capital in a loan list): totals count it once per this key */
+  perMember?: string
+  /** how to show it: money (default for numbers), grams, days, percent, plain number */
+  unit?: "money" | "g" | "days" | "pct" | "num"
   /** COUNT(DISTINCT …) instead of COUNT(…) */
   distinct?: boolean
+  /** keys of Dataset.joins this field reads — those joins are added only when the field is used */
+  joins?: string[]
 }
+
+/** A join added to FROM only when a field that needs it is shown, filtered, grouped or sorted on. */
+export type LazyJoin = { key: string; sql: string }
 
 export type Dataset = {
   key: string
@@ -33,5 +42,7 @@ export type Dataset = {
   /** default measure when the user names none */
   defaultMeasure: string
   fields: Field[]
+  /** optional joins, in the order they must appear (see Field.joins). May use $1 (branch ids) and {{AS_ON}}. */
+  joins?: LazyJoin[]
 }
 

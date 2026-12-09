@@ -14,7 +14,9 @@ const ALL_STEPS = [
 ] as const
 
 export async function POST() {
-  const auth = await requireRole("admin")
+  console.log("Initiating day-end process...")
+  const auth = await requireRole("MANAGER")
+  console.log("Authentication result:", auth)
   if (auth instanceof NextResponse) return auth
   const u = auth.session
   console.log("User session data:", u)

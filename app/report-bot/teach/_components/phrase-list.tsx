@@ -82,6 +82,9 @@ export function PhraseList({ phrases, catalog, onDelete }: PhraseListProps) {
                   <TableCell className="hidden md:table-cell">{p.branch_id == null ? "All branches" : "This branch"}</TableCell>
                   <TableCell className="hidden whitespace-nowrap md:table-cell">{formatDate(p.created_at)}</TableCell>
                   <TableCell>
+                    {p.can_remove === false ? (
+                      <span className="text-xs text-muted-foreground" title="Added by another branch">—</span>
+                    ) : (
                     <Button
                       variant="ghost"
                       size="icon"
@@ -91,6 +94,7 @@ export function PhraseList({ phrases, catalog, onDelete }: PhraseListProps) {
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}

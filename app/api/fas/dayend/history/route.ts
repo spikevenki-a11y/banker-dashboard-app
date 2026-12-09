@@ -3,7 +3,7 @@ import pool from "@/lib/connection/db"
 import { requireRole } from "@/lib/auth/require-role"
 
 export async function GET() {
-  const auth = await requireRole("admin")
+  const auth = await requireRole("MANAGER")
   if (auth instanceof NextResponse) return auth
   const u = auth.session
   const branchId = u.branch
