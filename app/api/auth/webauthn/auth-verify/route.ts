@@ -5,6 +5,7 @@ import { cookies } from "next/headers"
 import { verifyAuthenticationResponse } from "@simplewebauthn/server"
 import { isoBase64URL } from "@simplewebauthn/server/helpers"
 import { createSession } from "@/lib/auth/session"
+import { getHomePath } from "@/lib/auth/role-access"
 
 export async function POST(request: NextRequest) {
   try {
@@ -92,7 +93,7 @@ export async function POST(request: NextRequest) {
 
     const res = NextResponse.json({
       success: true,
-      redirectUrl: user.role === "admin" ? "/admin" : "/dashboard",
+      redirectUrl: getHomePath(user.role),
     })
 
     res.cookies.delete("webauthn_challenge")

@@ -4,9 +4,14 @@ import { useRouter } from "next/navigation"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Calculator, ShieldCheck, TrendingDown, Users, Wallet, PiggyBank, Receipt, DollarSign } from "lucide-react"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
+import { useAuth } from "@/lib/auth-context"
+import { canAccessPage } from "@/lib/auth/role-access"
 
 export default function FASPage() {
   const router = useRouter()
+  const { user } = useAuth()
+  // The Audit module is exclusive to Auditors and Admins (lib/auth/role-access.ts)
+  const showAudit = !!user && canAccessPage(user.role, "/audit")
 
   return (
     <DashboardWrapper>
@@ -137,7 +142,8 @@ export default function FASPage() {
             </CardContent>
           </Card>
 
-          <Card className="cursor-pointer transition-shadow hover:shadow-lg">
+          {showAudit && (
+          <Card className="cursor-pointer transition-shadow hover:shadow-lg" onClick={() => router.push("/audit")}>
             <CardHeader className="flex flex-row items-center justify-between pb-2">
               <CardTitle className="text-sm font-medium">Audit</CardTitle>
               <Calculator className="h-4 w-4 text-muted-foreground" />
@@ -146,8 +152,9 @@ export default function FASPage() {
               <p className="text-xs text-muted-foreground">Audit Module</p>
             </CardContent>
           </Card>
+          )}
 
-          <Card className="cursor-pointer transition-shadow hover:shadow-lg">
+          {/* <Card className="cursor-pointer transition-shadow hover:shadow-lg">
             <CardHeader className="flex flex-row items-center justify-between pb-2">
               <CardTitle className="text-sm font-medium">Trial Balance</CardTitle>
               <Calculator className="h-4 w-4 text-muted-foreground" />
@@ -155,7 +162,7 @@ export default function FASPage() {
             <CardContent>
               <p className="text-xs text-muted-foreground">View account balances</p>
             </CardContent>
-          </Card>
+          </Card> */}
 
           <Card className="hidden cursor-pointer transition-shadow hover:shadow-lg">
             <CardHeader className="flex flex-row items-center justify-between pb-2">

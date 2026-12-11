@@ -7,6 +7,8 @@ import {
   getSessionPassword,
 } from "@/lib/auth/session-config"
 import { getDayEndLockState, dayEndLockResponse } from "@/lib/dayend-check"
+import { getLiveUser, type LiveUser } from "@/lib/auth/live-role"
+import { canAccessApi, canAccessPage, getHomePath } from "@/lib/auth/role-access"
 
 // Pages that must stay reachable without a session, so the redirect below
 // never fires on them — that's what keeps this from becoming a redirect loop.
@@ -93,6 +95,25 @@ async function handleApi(request: NextRequest): Promise<NextResponse> {
   const session = await readValidSession(request)
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
+  // Role-based access: every API call is checked against the user's *current*
+  // role (read from the DB, so role changes/deactivation apply immediately).
+  // Roles with a restricted policy (e.g. Auditor) are default-deny here, so an
+  // endpoint is blocked even when called directly, not just hidden in the UI.
+  let live: LiveUser | null
+  try {
+    live = await getLiveUser(session.userId!)
+  } catch (e) {
+    console.error("Role lookup failed:", e)
+    return NextResponse.json({ error: "Unable to verify permissions. Please try again." }, { status: 503 })
+  }
+  if (!live || !live.isActive) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  if (!canAccessApi(live.role, request.method, pathname)) {
+    return NextResponse.json(
+      { error: "You do not have permission to access this resource." },
+      { status: 403 }
+    )
+  }
+
   if (!isDayEndLockedRequest(request.method, pathname)) {
     return NextResponse.next({ request })
   }
@@ -134,8 +155,30 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next({ request })
   }
 
-  if (await readValidSession(request)) {
-    return NextResponse.next({ request })
+  const session = await readValidSession(request)
+  if (session) {
+    let live: LiveUser | null
+    try {
+      live = await getLiveUser(session.userId!)
+    } catch (e) {
+      console.error("Role lookup failed:", e)
+      return new NextResponse("Unable to verify permissions. Please try again.", { status: 503 })
+    }
+
+    if (live && live.isActive) {
+      if (canAccessPage(live.role, pathname)) return NextResponse.next({ request })
+
+      // The generic landing page sends a restricted role to its own home;
+      // anything else shows the access-denied page.
+      const home = getHomePath(live.role)
+      if (pathname === "/dashboard" || pathname === "/homepage") {
+        return NextResponse.redirect(new URL(home, request.url))
+      }
+      const deniedUrl = new URL("/access-denied", request.url)
+      deniedUrl.searchParams.set("from", pathname)
+      return NextResponse.redirect(deniedUrl)
+    }
+    // Deactivated or deleted user: fall through to the login redirect.
   }
 
   const loginUrl = new URL("/login", request.url)

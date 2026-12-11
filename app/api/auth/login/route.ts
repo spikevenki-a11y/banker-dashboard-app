@@ -4,6 +4,7 @@ import { createSession, createPendingTwoFactorSession } from "@/lib/auth/session
 import { NextResponse } from "next/server"
 import bcrypt from "bcryptjs"
 import { getSession } from "@/lib/auth/session"
+import { getHomePath } from "@/lib/auth/role-access"
 
 export async function POST(request: Request) {
   console.log("Login request received")
@@ -102,7 +103,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       success: true,
-      redirectUrl: user.role === "admin" ? "/admin" : "/dashboard",
+      redirectUrl: getHomePath(user.role),
     })
   } catch (err) {
     console.error("LOGIN ERROR:", err)

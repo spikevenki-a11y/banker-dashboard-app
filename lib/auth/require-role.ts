@@ -2,6 +2,8 @@ import "server-only"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { getSession, type SessionData } from "./session"
+import { getLiveUser } from "./live-role"
+import { hasAuditAccess } from "./role-access"
 
 export type AuthResult = { session: SessionData } | NextResponse
 
@@ -16,8 +18,11 @@ function forbidden(): NextResponse {
   return NextResponse.json({ error: "Forbidden" }, { status: 403 })
 }
 
-// Ensures the caller is logged in and their session role is one of `roles`.
-// Returns { session } on success, or a 401/403 response to return as-is:
+// Ensures the caller is logged in, active, and their current role is one of
+// `roles`. The role is read from the database rather than the session, so a
+// role change or deactivation takes effect immediately (a demoted admin loses
+// admin APIs on their next request). Returns { session } on success, or a
+// 401/403 response to return as-is:
 //
 //   const auth = await requireRole("admin")
 //   if (auth instanceof NextResponse) return auth
@@ -25,8 +30,17 @@ function forbidden(): NextResponse {
 export async function requireRole(...roles: string[]): Promise<AuthResult> {
   const session = await getSession()
   if (!session) return unauthorized()
-  if (!roles.includes(session.role)) return forbidden()
-  return { session }
+
+  try {
+    const live = await getLiveUser(session.userId)
+    if (!live || !live.isActive) return forbidden()
+    if (!roles.includes(live.role)) return forbidden()
+    return { session: { ...session, role: live.role } }
+  } catch (error) {
+    // Fail closed: a failed role lookup must never grant access.
+    console.error("Role check failed:", error)
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 })
+  }
 }
 
 // Ensures the caller is logged in and their role grants `permissionCode`
@@ -56,6 +70,24 @@ export async function requirePermission(permissionCode: string): Promise<AuthRes
   } catch (error) {
     // Fail closed: a failed permission lookup must never grant access.
     console.error("Permission check failed:", error)
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 })
+  }
+}
+
+// Ensures the caller is logged in, active, and their current role has access to
+// the Audit module (Auditor or Admin — see hasAuditAccess). Same live-role rule
+// as requireRole; the proxy enforces this too, this is the route's own check.
+export async function requireAuditAccess(): Promise<AuthResult> {
+  const session = await getSession()
+  if (!session) return unauthorized()
+
+  try {
+    const live = await getLiveUser(session.userId)
+    if (!live || !live.isActive) return forbidden()
+    if (!hasAuditAccess(live.role)) return forbidden()
+    return { session: { ...session, role: live.role } }
+  } catch (error) {
+    console.error("Audit access check failed:", error)
     return NextResponse.json({ error: "Internal server error" }, { status: 500 })
   }
 }

@@ -6,6 +6,8 @@
 // sidebar use). Access follows the sidebar: `requiresAdmin` actions are for the admin
 // role only; every other module is open to all signed-in staff.
 
+import { canAccessPage } from "@/lib/auth/role-access"
+
 export type QuickAction = {
   /** Stable key saved in the database — never change an existing id */
   id: string
@@ -120,7 +122,9 @@ export const MAX_QUICK_ACTIONS = 12
 const BY_ID = new Map(QUICK_ACTIONS.map((a) => [a.id, a]))
 
 export function canUseQuickAction(action: QuickAction, role: string | null | undefined): boolean {
-  return !action.requiresAdmin || role === "admin"
+  if (action.requiresAdmin && role !== "admin") return false
+  // Same page rules as the sidebar and the proxy (e.g. the Audit module, Auditor limits)
+  return canAccessPage(role, action.href)
 }
 
 /** Every action the role may use, in catalog order. */
