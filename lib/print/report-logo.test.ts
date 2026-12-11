@@ -72,11 +72,12 @@ describe("report headers", () => {
     expect(day).toContain('<section class="sheet landscape">')
     expect(day).toContain("size: legal landscape")
     expect(day).toContain(REPORT_LOGO_PATH)
-    // Bank day-book format: logo first, then the bank name / title
+    // Bank day-book format: logo first, then the branch name / title
     expect(day.indexOf(REPORT_LOGO_PATH)).toBeLessThan(day.indexOf('class="titles"'))
     const sheets = day.split('<section class="sheet landscape">').length - 1
     expect(day.split(`src="${REPORT_LOGO_PATH}"`).length - 1).toBe(sheets) // one logo per page
-    // Branch name below the bank name on every page
-    expect(day.split('<div class="bank">Test Bank</div><div class="branch">Test Branch</div><div class="rep">').length - 1).toBe(sheets)
+    // Only the branch name (no bank name) above the title on every page
+    expect(day).not.toContain("Test Bank")
+    expect(day.split('<div class="titles"><div class="branch">Test Branch</div><div class="rep">').length - 1).toBe(sheets)
   })
 })

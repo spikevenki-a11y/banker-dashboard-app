@@ -22,8 +22,11 @@ import {
   Building2,
   PanelLeftClose,
   PanelLeftOpen,
+  ShieldCheck,
+  ClipboardCheck,
 } from "lucide-react"
 import { useAuth } from "@/lib/auth-context"
+import { canAccessPage, isAuditorRole } from "@/lib/auth/role-access"
 import { REPORT_LOGO_ALT, REPORT_LOGO_NATURAL, REPORT_LOGO_PATH } from "@/lib/print/report-logo"
 
 /** NCARDB logo for the sidebar header; `className` sets its height (width follows). */
@@ -112,6 +115,21 @@ const routes = [
     icon: BarChart3,
     href: "/reports",
   },
+  {
+    // Audit module: shown only to roles with audit access (Auditor, Admin) by the
+    // canAccessPage filter below — the same rule the proxy enforces.
+    label: "Audit",
+    icon: ClipboardCheck,
+    href: "/audit",
+  },
+  {
+    // Other roles reach voucher verification through FAS; an Auditor (who has no
+    // FAS access) gets a direct, read-only entry.
+    label: "Voucher Review",
+    icon: ShieldCheck,
+    href: "/fas/verify-vouchers",
+    auditorOnly: true,
+  },
 ]
 
 // ── Collapsed state ─────────────────────────────────────────────────────────
@@ -190,12 +208,21 @@ export function DashboardSidebar() {
   const { user } = useAuth()
   const { collapsed, isNarrow, toggle } = useSidebarState()
 
+  const role: string | undefined = user?.role
+  const isAuditor = isAuditorRole(role)
+
+  // Menus follow the shared role policy (lib/auth/role-access.ts), the same one
+  // the proxy enforces server-side, so a hidden item is also a blocked route.
   const visibleRoutes = routes.filter((route: any) => {
-    if (route.requiresAdmin) {
-      return user?.role === "admin"
-    }
-    return true
+    if (route.requiresAdmin && role !== "admin") return false
+    if (route.auditorOnly && !isAuditor) return false
+    return canAccessPage(role, route.href)
   })
+
+  // Auditors may only manage their own login security, not the settings hub.
+  const settingsHref = isAuditor ? "/settings/security" : "/settings"
+  const settingsLabel = isAuditor ? "Security" : "Settings"
+  const showReportBot = canAccessPage(role, "/report-bot")
 
   return (
     <div
@@ -267,6 +294,7 @@ export function DashboardSidebar() {
       </nav>
 
       <div className={cn("space-y-[5px] border-t border-sidebar-border py-3", collapsed ? "px-2" : "pl-[15px] pr-[5px]")}>
+        {showReportBot && (
         <Link
           href="/report-bot"
           title={collapsed ? "Report bot" : undefined}
@@ -276,14 +304,15 @@ export function DashboardSidebar() {
           <Bot {...ICON_PROPS} />
           {!collapsed && "ASK AI"}
         </Link>
+        )}
         <Link
-          href="/settings"
-          title={collapsed ? "Settings" : undefined}
-          aria-label={collapsed ? "Settings" : undefined}
-          className={itemClass(pathname === "/settings", collapsed)}
+          href={settingsHref}
+          title={collapsed ? settingsLabel : undefined}
+          aria-label={collapsed ? settingsLabel : undefined}
+          className={itemClass(pathname === settingsHref, collapsed)}
         >
           <Settings {...ICON_PROPS} />
-          {!collapsed && "Settings"}
+          {!collapsed && settingsLabel}
         </Link>
       </div>
     </div>

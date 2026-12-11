@@ -3,7 +3,7 @@
  * (Voucher No | Account Number | Particulars | Receipt Cash/Transfer/Total | Payment Cash/Transfer/Total)
  *
  * Laid out as explicit Legal pages (<section class="sheet landscape">), each with the full
- * header (logo, bank name, DAY BOOK, R.O, date, column headings) and footer (page x of n,
+ * header (logo, branch name, DAY BOOK, R.O, date, column headings) and footer (page x of n,
  * generated on / by), so the on-screen preview, the printed copy and the PDF show the same
  * pages. Follows the bank's updated Day Book format; black on white (subtotal rows in brown, the opening balance row in green), the logo keeps its colours.
  *
@@ -140,7 +140,7 @@ function itemsOf(d: DayBookData): Item[] {
 /** Rough heights, used only when no measured layout is given (e.g. outside a browser). */
 export function estimateDayBookLayout(d: DayBookData): DayBookLayout {
   return {
-    bodyMm: DAY_BOOK_PAGE.heightMm - 2 * DAY_BOOK_PAGE.marginYMm - (d.branchName ? 48 : 42), // header ≈ 31mm (+6mm branch line), footer ≈ 11mm
+    bodyMm: DAY_BOOK_PAGE.heightMm - 2 * DAY_BOOK_PAGE.marginYMm - (d.branchName ? 42 : 36), // header ≈ 31mm (25mm without the branch line), footer ≈ 11mm
     theadMm: 15,
     closingMm: 45,
     rowMm: itemsOf(d).map((it) => (it.kind === "empty" ? 14 : it.kind === "line" ? 4.2 : 5)),
@@ -226,7 +226,7 @@ function headerHtml(d: DayBookData): string {
   return `<header class="pg-head">
   <div class="band">
     <div class="logo-cell">${reportLogoImgHtml()}</div>
-    <div class="titles"><div class="bank">${esc(d.bankName)}</div>${
+    <div class="titles">${
       d.branchName ? `<div class="branch">${esc(d.branchName)}</div>` : ""
     }<div class="rep">DAY BOOK</div></div>
     <div></div>
@@ -295,13 +295,12 @@ const STYLE = `<style>
   }
   @media print { body { background: #fff; padding: 0; } .sheet { margin: 0; box-shadow: none; } }
 
-  /* Header: logo at the left, bank name and title centred on the page */
+  /* Header: logo at the left, branch name and title centred on the page */
   .band { display: grid; grid-template-columns: 30mm 1fr 30mm; align-items: center; }
   .logo-cell { display: flex; justify-content: flex-start; }
   .logo-cell img { width: auto !important; height: 20mm !important; filter: none !important; }
   .titles { text-align: center; }
-  .bank { font-size: 14pt; font-weight: 700; }
-  .branch { font-size: 11.5pt; font-weight: 700; margin-top: 0.8mm; overflow-wrap: anywhere; }
+  .branch { font-size: 14pt; font-weight: 700; overflow-wrap: anywhere; }
   .rep  { font-size: 11pt; font-weight: 700; margin-top: 4mm; }
   .meta { display: flex; justify-content: space-between; padding: 0 3mm 0.5mm 25mm; }
 

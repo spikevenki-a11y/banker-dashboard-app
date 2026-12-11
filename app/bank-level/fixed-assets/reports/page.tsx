@@ -1,13 +1,33 @@
 "use client"
 
 // Fixed Assets › Reports
-// No report screens exist for this module yet, so the page shows its "No reports available yet"
-// state. Add categories here as reports are built; each should open an existing report
-// screen whose API is scoped to the signed-in user's branch.
+// Lists the fixed asset reports that exist, grouped, and opens each one in its report screen
+// under /reports (filters, preview, print, PDF and Excel are that screen's own). Report data
+// is served by APIs scoped to the signed-in user's branch.
 
+import { Armchair } from "lucide-react"
 import { ModuleReportsPage, type ModuleReportCategory } from "@/components/module-reports/module-reports-page"
+import { reportHref } from "@/app/reports/_components/report-origin"
 
-const CATEGORIES: ModuleReportCategory[] = []
+const CATEGORIES: ModuleReportCategory[] = [
+  {
+    title: "Asset Registers",
+    description: "Statutory registers of the branch's fixed assets",
+    icon: Armchair,
+    color: "text-amber-700",
+    bgColor: "bg-amber-50",
+    reports: [
+      {
+        name: "Furniture, Fittings and Moveable Assets Register (Proforma 10)",
+        description: "Opening balance, purchases, items sold/reduced/damaged and closing balance (undepreciated cost) of each stock item",
+        // `from=fixed-assets` makes the report screen's Back button return here
+        href: reportHref("/reports/fixed-assets/proforma-10", "fixed-assets"),
+        icon: Armchair,
+        filters: ["Branch", "Category", "From Date", "To Date"],
+      },
+    ],
+  },
+]
 
 export default function FixedAssetReportsPage() {
   return (

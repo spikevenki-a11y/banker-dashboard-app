@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { verify } from "otplib"
 import { createSession, getPendingTwoFactorSession, clearPendingTwoFactorSession } from "@/lib/auth/session"
+import { getHomePath } from "@/lib/auth/role-access"
 
 // POST — verify TOTP during login, then upgrade pending session to a full session
 export async function POST(request: NextRequest) {
@@ -55,7 +56,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      redirectUrl: pendingData.role === "admin" ? "/admin" : "/dashboard",
+      redirectUrl: getHomePath(pendingData.role),
     })
   } catch (err) {
     console.error("2FA verify error:", err)
