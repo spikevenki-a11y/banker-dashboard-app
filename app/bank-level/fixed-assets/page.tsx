@@ -1040,9 +1040,9 @@ export default function FixedAssetsPage() {
                                       setPLines(prev => prev.map((l, i) =>
                                         i === idx ? { ...l, category_id: val, asset_id: "", asset_name: "" } : l))
                                     }}
-                                    className="w-64"
-                                    // Menu: at least 20rem, grows to fit long category names (up to 28rem / the screen)
-                                    contentClassName="w-max min-w-[max(var(--radix-popover-trigger-width),20rem)] max-w-[min(28rem,var(--radix-popover-content-available-width))]"
+                                    className="w-80"
+                                    // Menu: at least the field's width, grows to fit long category names (up to 32rem / the screen)
+                                    contentClassName="w-max min-w-[max(var(--radix-popover-trigger-width),20rem)] max-w-[min(32rem,var(--radix-popover-content-available-width))]"
                                   />
                                 </td>
                                 <td className="py-2 pr-2 align-top">
@@ -1060,10 +1060,12 @@ export default function FixedAssetsPage() {
                                       setPLines(prev => prev.map((l, i) =>
                                         i === idx ? { ...l, asset_id: val, asset_name: item?.asset_name ?? "" } : l))
                                     }}
-                                    className="w-48"
+                                    className="w-80"
+                                    // Menu: at least the field's width, grows to fit long asset names (up to 32rem / the screen)
+                                    contentClassName="w-max min-w-[max(var(--radix-popover-trigger-width),20rem)] max-w-[min(32rem,var(--radix-popover-content-available-width))]"
                                   />
                                   {noNames && (
-                                    <p className="mt-1 w-48 text-xs text-muted-foreground">
+                                    <p className="mt-1 w-80 text-xs text-muted-foreground">
                                       No asset names in this category. Add one in Asset Master.
                                     </p>
                                   )}

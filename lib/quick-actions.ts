@@ -69,7 +69,7 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
   { id: "loan-applications", label: "View / reject application", icon: "loan-application", href: "/loans/applications", module: "Loans" },
 
   // Bank Level
-  { id: "bl-other-bank-accounts", label: "Other bank accounts", icon: "bank", href: "/bank-level/other-bank-accounts", module: "Bank Level" },
+  { id: "bl-other-bank-accounts", label: "Bank Level", icon: "bank", href: "/bank-level", module: "Bank Level" },
   { id: "bl-borrowings", label: "Borrowings", icon: "loans", href: "/bank-level/borrowings", module: "Bank Level" },
   { id: "bl-investments", label: "Investments", icon: "deposits", href: "/bank-level/investments", module: "Investment" },
   { id: "bl-sundry-debtors", label: "Sundry debtors", icon: "transactions", href: "/bank-level/sundry-debtors", module: "Bank Level" },

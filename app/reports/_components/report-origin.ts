@@ -11,6 +11,7 @@ export const REPORT_ORIGINS = {
   members: "/members/reports",
   deposits: "/fixed-deposits/reports",
   loans: "/loans/reports",
+  "fixed-assets": "/bank-level/fixed-assets/reports",
   bot: "/report-bot",
 } as const
 

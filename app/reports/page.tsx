@@ -20,6 +20,7 @@ import {
   ChevronRight,
   ChevronsUpDown,
   ChevronsDownUp,
+  Armchair,
 } from "lucide-react"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 
@@ -120,6 +121,15 @@ const reportCategories = [
     reports: [
       { name: "Share Register",         description: "Member shareholding details",                 href: "/reports/shares?type=register" },
       { name: "Share Transaction Report", description: "Share deposits and withdrawals by period",  href: "/reports/shares?type=transactions" },
+    ],
+  },
+  {
+    title: "Fixed Asset Reports",
+    icon: Armchair,
+    color: "text-amber-700",
+    bgColor: "bg-amber-50",
+    reports: [
+      { name: "Furniture, Fittings and Moveable Assets Register (Proforma 10)", description: "Opening, purchases, disposals and closing balance (undepreciated) of moveable assets", href: "/reports/fixed-assets/proforma-10" },
     ],
   },
 ]
