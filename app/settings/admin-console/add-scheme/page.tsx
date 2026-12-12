@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/table"
 import { cn } from "@/lib/utils"
 import { formatCurrency } from "@/lib/number-format"
+import { findCategory } from "@/lib/deposit-scheme-categories"
 
 /* ── Module config ─────────────────────────────────────────────────── */
 
@@ -93,7 +94,7 @@ export default function AddSchemePage() {
   /* ── Column helpers ─────────────────────────────────────── */
   const columnHeaders =
     selectedModule === "savings"  ? ["Rate (%)", "Frequency", "Min Balance"] :
-    selectedModule === "deposits" ? ["Type", "Rate (%)", "Period (Months)"] :
+    selectedModule === "deposits" ? ["Category", "Rate (%)", "Period (Months)"] :
     selectedModule === "loans"    ? ["Loan Type", "Rate (%)", "Period (Months)"] : []
 
   function rowCols(m: any): string[] {
@@ -103,7 +104,7 @@ export default function AddSchemePage() {
       m.min_balance != null ? `${formatCurrency(m.min_balance)}` : "—",
     ]
     if (selectedModule === "deposits") return [
-      m.deposit_type ?? "—",
+      findCategory(m.category_id)?.name ?? "No category",
       m.interest_rate != null ? `${m.interest_rate}%` : "—",
       [m.minimum_period_months, m.maximum_period_months].filter((v) => v != null && v !== 0).join(" – ") || "—",
     ]

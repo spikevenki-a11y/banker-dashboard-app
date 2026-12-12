@@ -5,6 +5,7 @@ import { DEPOSIT_STATUS } from "@/lib/deposit-account-status"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
 import { getMemberNotActiveError } from "@/lib/member-closure"
 import { cleanNominees, depositNomineeAccountKey, saveSavingsNominees } from "@/lib/savings-nominees"
+import { findCategory } from "@/lib/deposit-scheme-categories"
 import { computeTermMaturity, findApplicablePolicy, memberAgeOn, termPeriod, type AppliedPolicy } from "@/lib/fd-interest-policy"
 
 export async function POST(req: Request) {
@@ -43,6 +44,8 @@ export async function POST(req: Request) {
       installment_frequency,
       number_of_installments,
       penal_rate,
+      // Category the account is being opened under (Locker / TD Non-Cumulative / ...)
+      category,
     } = await req.json()
 
     if (!membership_no || !scheme_id || !deposit_type || !account_open_date) {
@@ -77,6 +80,18 @@ export async function POST(req: Request) {
     }
 
     const scheme = schemeResult.rows[0]
+
+    // A category-specific opening screen may only open schemes of that category
+    if (category !== undefined && category !== null && category !== "") {
+      const wanted = findCategory(category)
+      if (!wanted || Number(scheme.category_id) !== wanted.id) {
+        await client.query("ROLLBACK")
+        return NextResponse.json(
+          { error: `Scheme ${scheme.scheme_name} is not a ${wanted ? wanted.name : "valid category"} scheme.` },
+          { status: 400 }
+        )
+      }
+    }
 
     // Generate account number: branch(3) + scheme(2) + seq(6) = 14 digits padded
     // Map deposit type to a code: T=10, R=20, P=30
@@ -140,7 +155,8 @@ export async function POST(req: Request) {
         months,
         days,
         compounding: appliedPolicy.compounding_frequency,
-        rounding: appliedPolicy.maturity_rounding,
+        // The policy's Interest Rounding Method, applied to the final interest only
+        interestRounding: appliedPolicy.interest_rounding,
         // Compounding only for cumulative deposits (interest paid at maturity)
         cumulative: (interest_payout_frequency || "ON_MATURITY") === "ON_MATURITY",
       })

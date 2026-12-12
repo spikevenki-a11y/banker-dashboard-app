@@ -1,7 +1,7 @@
 "use client"
 
 import { useRouter } from "next/navigation"
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -39,16 +39,25 @@ import {
   PiggyBank,
   Landmark,
   HandCoins,
+  Plus,
+  Search,
 } from "lucide-react"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DashboardWrapper } from "../../_components/dashboard-wrapper"
 import { formatAmount } from "@/lib/number-format"
+import {
+  DEPOSIT_SCHEME_CATEGORIES,
+  countByCategory,
+  filterSchemes,
+  findCategory,
+} from "@/lib/deposit-scheme-categories"
 
 /* ── field definitions per module ────────────────────────────────── */
 
 interface FieldDef {
   key: string
   label: string
-  type: "text" | "number" | "boolean" | "select"
+  type: "text" | "number" | "boolean" | "select" | "category"
   options?: string[]
   group?: string
   readOnly?: boolean
@@ -79,9 +88,12 @@ const DEPOSIT_FIELDS: FieldDef[] = [
   { key: "scheme_name", label: "Scheme Name", type: "text", group: "General" },
   { key: "scheme_description", label: "Description", type: "text", group: "General" },
   { key: "scheme_status", label: "Status", type: "select", options: ["ACTIVE", "INACTIVE", "CLOSED"], group: "General" },
-  { key: "deposit_type", label: "Deposit Type", type: "select", options: ["FIXED", "RECURRING", "CUMULATIVE", "NON_CUMULATIVE"], group: "General" },
+  // Every deposit scheme belongs to one of the fixed categories; the category decides
+  // the account type (TERM / RECURRING) its accounts are opened as
+  { key: "category_id", label: "Category *", type: "category", group: "General" },
+  { key: "deposit_type", label: "Account Type", type: "text", group: "General", readOnly: true },
   { key: "interest_rate", label: "Interest Rate (%)", type: "number", group: "Interest" },
-  { key: "interest_frequency", label: "Interest Frequency", type: "select", options: ["MONTHLY", "QUARTERLY", "HALF_YEARLY", "YEARLY"], group: "Interest" },
+  { key: "interest_frequency", label: "Interest Frequency", type: "select", options: ["ON_MATURITY", "MONTHLY", "QUARTERLY", "HALF_YEARLY", "YEARLY"], group: "Interest" },
   { key: "interest_calculation_method", label: "Calculation Method", type: "select", options: ["SIMPLE", "COMPOUND"], group: "Interest" },
   { key: "compounding_frequency", label: "Compounding Frequency", type: "select", options: ["MONTHLY", "QUARTERLY", "HALF_YEARLY", "YEARLY"], group: "Interest" },
   { key: "interest_rounding", label: "Rounding", type: "select", options: ["ROUND", "FLOOR", "CEIL"], group: "Interest" },
@@ -173,8 +185,21 @@ export default function SchemeMaintenancePage() {
   const [editValues, setEditValues] = useState<Record<string, any>>({})
   const [isSaving, setIsSaving] = useState(false)
   const [saveMessage, setSaveMessage] = useState<{ type: "success" | "error"; text: string } | null>(null)
+  // Deposit schemes: organised by category, with search and status filter within the category
+  const [dialogMode, setDialogMode] = useState<"edit" | "add">("edit")
+  const [activeCategory, setActiveCategory] = useState<string>(String(DEPOSIT_SCHEME_CATEGORIES[0].id))
+  const [search, setSearch] = useState("")
+  const [statusFilter, setStatusFilter] = useState("all")
+  const isDeposits = selectedModule === "deposits"
+  const categoryCounts = useMemo(() => countByCategory(isDeposits ? schemes : []), [isDeposits, schemes])
+  const categorySchemes = useMemo(
+    () => (isDeposits ? filterSchemes(schemes, { categoryId: activeCategory, search, status: statusFilter }) : schemes),
+    [isDeposits, schemes, activeCategory, search, statusFilter]
+  )
 
   useEffect(() => {
+    setSearch("")
+    setStatusFilter("all")
     if (!selectedModule) {
       setSchemes([])
       return
@@ -200,9 +225,73 @@ export default function SchemeMaintenancePage() {
   }
 
   function openEdit(scheme: any) {
+    setDialogMode("edit")
     setEditScheme(scheme)
-    setEditValues({ ...scheme })
+    setEditValues({ ...scheme, category_id: scheme.category_id != null ? String(scheme.category_id) : "" })
     setSaveMessage(null)
+  }
+
+  // Add a deposit scheme: from a category tab the category is preselected; from the
+  // general Add Scheme action it is chosen in the form
+  function openAdd(categoryId?: number) {
+    const category = categoryId ? findCategory(categoryId) : null
+    setDialogMode("add")
+    setEditScheme({})
+    setEditValues({
+      category_id: category ? String(category.id) : "",
+      deposit_type: category?.accountDepositType ?? "",
+      scheme_status: "ACTIVE",
+      interest_frequency: "ON_MATURITY",
+      interest_calculation_method: "SIMPLE",
+      premature_closure_allowed: true,
+      auto_renewal_allowed: false,
+      tds_applicable: false,
+      is_staff_only: false,
+    })
+    setSaveMessage(null)
+  }
+
+  function closeDialog() {
+    setEditScheme(null)
+    setSaveMessage(null)
+  }
+
+  async function handleAdd() {
+    if (!findCategory(editValues.category_id)) {
+      setSaveMessage({ type: "error", text: "Please select a category." })
+      return
+    }
+    setIsSaving(true)
+    setSaveMessage(null)
+    const scheme: Record<string, any> = {}
+    for (const f of DEPOSIT_FIELDS) {
+      if (f.readOnly) continue
+      const v = editValues[f.key]
+      scheme[f.key] = f.type === "number" || f.type === "category" ? (v === "" || v == null ? null : Number(v)) : v
+    }
+    try {
+      const res = await fetch("/api/schemes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ module: "deposits", scheme }),
+      })
+      const data = await res.json()
+      if (data.success) {
+        setSchemes((prev) => [...prev, data.scheme])
+        setActiveCategory(String(data.scheme.category_id))
+        setDialogMode("edit")
+        setEditScheme(data.scheme)
+        setEditValues({ ...data.scheme, category_id: String(data.scheme.category_id) })
+        setSaveMessage({ type: "success", text: `Scheme ${data.scheme.scheme_id} added under ${data.scheme.category_name}.` })
+      } else {
+        setSaveMessage({ type: "error", text: data.error || "Failed to add scheme." })
+      }
+    } catch {
+      setSaveMessage({ type: "error", text: "Network error. Please try again." })
+    } finally {
+      setIsSaving(false)
+    }
   }
 
   function handleFieldChange(key: string, value: any) {
@@ -221,6 +310,10 @@ export default function SchemeMaintenancePage() {
       if (f.readOnly) continue
       const newVal = editValues[f.key]
       const oldVal = editScheme[f.key]
+      if (f.type === "category") {
+        if (String(newVal ?? "") !== String(oldVal ?? "")) updates[f.key] = Number(newVal)
+        continue
+      }
       if (newVal !== oldVal) {
         if (f.type === "number") {
           updates[f.key] = newVal === "" || newVal === null ? null : Number(newVal)
@@ -249,7 +342,7 @@ export default function SchemeMaintenancePage() {
         // Update local list
         setSchemes((prev) => prev.map((s) => (s.id === editScheme.id ? data.scheme : s)))
         setEditScheme(data.scheme)
-        setEditValues({ ...data.scheme })
+        setEditValues({ ...data.scheme, ...(selectedModule === "deposits" ? { category_id: String(data.scheme.category_id) } : {}) })
       } else {
         setSaveMessage({ type: "error", text: data.error || "Failed to save." })
       }
@@ -285,6 +378,60 @@ export default function SchemeMaintenancePage() {
   }
 
   const amountColumns = ["min_balance", "minimum_deposit", "minimum_loan_amount", "maximum_loan_amount"]
+
+  // The scheme table (same columns and Edit action for every module and category)
+  function renderSchemeTable(rows: any[]) {
+    return (
+      <div className="overflow-x-auto">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              {summaryColumns.map((col) => (
+                <TableHead key={col}>{summaryLabels[col] || col}</TableHead>
+              ))}
+              <TableHead className="text-right">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((scheme) => (
+              <TableRow key={scheme.id}>
+                {summaryColumns.map((col) => (
+                  <TableCell key={col}>
+                    {col === "scheme_status" ? (
+                      <Badge
+                        variant={scheme[col] === "ACTIVE" ? "default" : "secondary"}
+                        className={
+                          scheme[col] === "ACTIVE"
+                            ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-100"
+                            : ""
+                        }
+                      >
+                        {scheme[col]}
+                      </Badge>
+                    ) : col === "interest_rate" ? (
+                      `${scheme[col] ?? "-"}`
+                    ) : col === "loan_type" ? (
+                      scheme[col] ? String(scheme[col]).replace(/_/g, " ") : "-"
+                    ) : amountColumns.includes(col) ? (
+                      formatAmount(scheme[col], { empty: "-" })
+                    ) : (
+                      scheme[col] ?? "-"
+                    )}
+                  </TableCell>
+                ))}
+                <TableCell className="text-right">
+                  <Button variant="outline" size="sm" onClick={() => openEdit(scheme)} className="bg-transparent">
+                    <Pencil className="mr-1 h-3.5 w-3.5" />
+                    Edit
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    )
+  }
 
   return (
     <DashboardWrapper>
@@ -343,8 +490,8 @@ export default function SchemeMaintenancePage() {
           </div>
         )}
 
-        {/* Schemes Table */}
-        {!isLoading && selectedModule && schemes.length > 0 && (
+        {/* Schemes Table (savings and loans) */}
+        {!isLoading && selectedModule && !isDeposits && schemes.length > 0 && (
           <Card>
             <CardHeader>
               <CardTitle>
@@ -354,55 +501,73 @@ export default function SchemeMaintenancePage() {
                 {schemes.length} scheme{schemes.length !== 1 ? "s" : ""} found. Click Edit to modify a scheme.
               </CardDescription>
             </CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      {summaryColumns.map((col) => (
-                        <TableHead key={col}>{summaryLabels[col] || col}</TableHead>
-                      ))}
-                      <TableHead className="text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {schemes.map((scheme) => (
-                      <TableRow key={scheme.id}>
-                        {summaryColumns.map((col) => (
-                          <TableCell key={col}>
-                            {col === "scheme_status" ? (
-                              <Badge
-                                variant={scheme[col] === "ACTIVE" ? "default" : "secondary"}
-                                className={
-                                  scheme[col] === "ACTIVE"
-                                    ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-100"
-                                    : ""
-                                }
-                              >
-                                {scheme[col]}
-                              </Badge>
-                            ) : col === "interest_rate" ? (
-                              `${scheme[col] ?? "-"}`
-                            ) : col === "loan_type" ? (
-                              scheme[col] ? String(scheme[col]).replace(/_/g, " ") : "-"
-                            ) : amountColumns.includes(col) ? (
-                              formatAmount(scheme[col], { empty: "-" })
-                            ) : (
-                              scheme[col] ?? "-"
-                            )}
-                          </TableCell>
-                        ))}
-                        <TableCell className="text-right">
-                          <Button variant="outline" size="sm" onClick={() => openEdit(scheme)} className="bg-transparent">
-                            <Pencil className="mr-1 h-3.5 w-3.5" />
-                            Edit
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+            <CardContent>{renderSchemeTable(schemes)}</CardContent>
+          </Card>
+        )}
+
+        {/* Deposit Schemes, by category */}
+        {!isLoading && isDeposits && !loadError && (
+          <Card>
+            <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
+              <div className="space-y-1.5">
+                <CardTitle>Deposit Schemes</CardTitle>
+                <CardDescription>
+                  {schemes.length} scheme{schemes.length !== 1 ? "s" : ""} in {DEPOSIT_SCHEME_CATEGORIES.length} categories. Click Edit to modify a scheme.
+                </CardDescription>
               </div>
+              <Button onClick={() => openAdd()} className="gap-2">
+                <Plus className="h-4 w-4" />
+                Add Scheme
+              </Button>
+            </CardHeader>
+            <CardContent>
+              <Tabs value={activeCategory} onValueChange={setActiveCategory}>
+                <TabsList className="h-auto flex-wrap">
+                  {DEPOSIT_SCHEME_CATEGORIES.map((c) => (
+                    <TabsTrigger key={c.id} value={String(c.id)} className="gap-2">
+                      {c.name}
+                      <Badge variant="secondary" className="px-1.5 py-0 text-xs">{categoryCounts[c.id]}</Badge>
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+                {DEPOSIT_SCHEME_CATEGORIES.map((c) => (
+                  <TabsContent key={c.id} value={String(c.id)} className="space-y-4 pt-2">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="relative min-w-[220px] flex-1">
+                        <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                        <Input
+                          value={search}
+                          onChange={(e) => setSearch(e.target.value)}
+                          placeholder={`Search ${c.name} schemes by ID, name or description`}
+                          className="pl-8"
+                        />
+                      </div>
+                      <Select value={statusFilter} onValueChange={setStatusFilter}>
+                        <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All statuses</SelectItem>
+                          <SelectItem value="ACTIVE">ACTIVE</SelectItem>
+                          <SelectItem value="INACTIVE">INACTIVE</SelectItem>
+                          <SelectItem value="CLOSED">CLOSED</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Button variant="outline" onClick={() => openAdd(c.id)} className="gap-2 bg-transparent">
+                        <Plus className="h-4 w-4" />
+                        Add {c.name} Scheme
+                      </Button>
+                    </div>
+                    {categorySchemes.length > 0 ? (
+                      renderSchemeTable(categorySchemes)
+                    ) : (
+                      <p className="rounded-md border border-dashed py-10 text-center text-sm text-muted-foreground">
+                        {categoryCounts[c.id] === 0
+                          ? `No ${c.name} schemes yet. Use Add ${c.name} Scheme to create one.`
+                          : "No schemes in this category match the search or status filter."}
+                      </p>
+                    )}
+                  </TabsContent>
+                ))}
+              </Tabs>
             </CardContent>
           </Card>
         )}
@@ -420,7 +585,7 @@ export default function SchemeMaintenancePage() {
         )}
 
         {/* Empty state */}
-        {!isLoading && selectedModule && !loadError && schemes.length === 0 && (
+        {!isLoading && selectedModule && !isDeposits && !loadError && schemes.length === 0 && (
           <Card>
             <CardContent className="flex flex-col items-center justify-center py-16">
               <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted mb-4">
@@ -451,14 +616,16 @@ export default function SchemeMaintenancePage() {
       </div>
 
       {/* ── Edit Dialog ──────────────────────────────────────── */}
-      <Dialog open={!!editScheme} onOpenChange={(open) => { if (!open) { setEditScheme(null); setSaveMessage(null) } }}>
+      <Dialog open={!!editScheme} onOpenChange={(open) => { if (!open) closeDialog() }}>
         <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              Edit Scheme: {editValues.scheme_name || ""}
+              {dialogMode === "add" ? "Add Deposit Scheme" : `Edit Scheme: ${editValues.scheme_name || ""}`}
             </DialogTitle>
             <DialogDescription>
-              Scheme ID: {editValues.scheme_id} &middot; Modify the fields below and save.
+              {dialogMode === "add"
+                ? "Choose the category and fill in the scheme details. The scheme ID is assigned when it is saved."
+                : <>Scheme ID: {editValues.scheme_id} &middot; Modify the fields below and save.</>}
             </DialogDescription>
           </DialogHeader>
 
@@ -478,7 +645,25 @@ export default function SchemeMaintenancePage() {
                       .map((f) => (
                         <div key={f.key} className={f.type === "boolean" ? "flex items-center justify-between rounded-md border px-3 py-2" : "space-y-1.5"}>
                           <Label htmlFor={f.key} className={f.type === "boolean" ? "text-sm" : "text-sm"}>{f.label}</Label>
-                          {f.type === "boolean" ? (
+                          {f.type === "category" ? (
+                            <Select
+                              value={editValues[f.key] ? String(editValues[f.key]) : ""}
+                              onValueChange={(v) => {
+                                handleFieldChange(f.key, v)
+                                // The account type follows the category
+                                handleFieldChange("deposit_type", findCategory(v)?.accountDepositType ?? "")
+                              }}
+                            >
+                              <SelectTrigger id={f.key}>
+                                <SelectValue placeholder="Select a category..." />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {DEPOSIT_SCHEME_CATEGORIES.map((c) => (
+                                  <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          ) : f.type === "boolean" ? (
                             <Switch
                               id={f.key}
                               disabled={f.readOnly}
@@ -521,12 +706,12 @@ export default function SchemeMaintenancePage() {
           )}
 
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => { setEditScheme(null); setSaveMessage(null) }} className="bg-transparent">
+            <Button variant="outline" onClick={closeDialog} className="bg-transparent">
               Cancel
             </Button>
-            <Button onClick={handleSave} disabled={isSaving}>
+            <Button onClick={dialogMode === "add" ? handleAdd : handleSave} disabled={isSaving}>
               {isSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Save Changes
+              {dialogMode === "add" ? "Add Scheme" : "Save Changes"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { getSession } from "@/lib/auth/session"
+import { findCategory } from "@/lib/deposit-scheme-categories"
 
 export async function GET(req: NextRequest) {
   const session = await getSession()
@@ -14,6 +15,17 @@ export async function GET(req: NextRequest) {
     const toDate = url.searchParams.get("to_date") || ""
     const reportDate = url.searchParams.get("report_date") || ""
     const schemeId = url.searchParams.get("scheme_id") || ""
+    // Deposit scheme category (id or code); "all" or empty = every category
+    const categoryParam = url.searchParams.get("category") || ""
+    const category = categoryParam && categoryParam !== "all" ? findCategory(categoryParam) : null
+    if (categoryParam && categoryParam !== "all" && !category) {
+      return NextResponse.json({ error: "Invalid deposit scheme category" }, { status: 400 })
+    }
+    const categoryFilter = (params: any[]) => {
+      if (!category) return ""
+      params.push(category.id)
+      return ` AND ds.category_id = $${params.length}`
+    }
 
     const baseSelect = `
       SELECT da.accountnumber::text AS account_number,
@@ -28,10 +40,12 @@ export async function GET(req: NextRequest) {
              tdd.maturityamount AS maturity_amount,
              tdd.periodmonths AS period_months,
              ds.scheme_name,
+             dsc.category_name,
              c.full_name, c.mobile_no
       FROM deposit_account da
       LEFT JOIN term_deposit_details tdd ON tdd.accountnumber = da.accountnumber
       LEFT JOIN deposit_schemes ds ON ds.scheme_id = da.schemeid::int AND ds.branch_id = da.branch_id
+      LEFT JOIN deposit_scheme_categories dsc ON dsc.category_id = ds.category_id
       LEFT JOIN memberships m ON m.membership_no::text = da.membership_no::text AND m.branch_id = da.branch_id
       LEFT JOIN customers c ON c.customer_code = m.customer_code
       WHERE da.branch_id = $1
@@ -52,6 +66,7 @@ export async function GET(req: NextRequest) {
         params.push(schemeId)
         dateWhere += ` AND da.schemeid::int = $${params.length}`
       }
+      dateWhere += categoryFilter(params)
       const result = await pool.query(
         `${baseSelect} AND da.accountstatus = 1${dateWhere} ORDER BY tdd.maturitydate ASC`,
         params
@@ -76,6 +91,7 @@ export async function GET(req: NextRequest) {
         params.push(schemeId)
         outWhere += ` AND da.schemeid::int = $${params.length}`
       }
+      outWhere += categoryFilter(params)
       const result = await pool.query(
         `${baseSelect}${outWhere} ORDER BY da.accountopendate DESC`,
         params
@@ -92,6 +108,7 @@ export async function GET(req: NextRequest) {
       let dateWhere = ""
       if (fromDate) { params.push(fromDate); dateWhere += ` AND da.accountclosedate >= $${params.length}` }
       if (toDate)   { params.push(toDate);   dateWhere += ` AND da.accountclosedate <= $${params.length}` }
+      dateWhere += categoryFilter(params)
       const result = await pool.query(
         `${baseSelect} AND da.accountstatus IN (6, 9, 10)${dateWhere} ORDER BY da.accountclosedate DESC NULLS LAST`,
         params
