@@ -66,13 +66,13 @@ export async function POST(request: Request) {
     }
 
     // Successful login cleanup + audit
-    await pool.query(`DELETE FROM staff_login_failures WHERE staff_id = $1`, [user.id])
-    console.log("Login successful for user:", user.username)
-    await pool.query(
-      `INSERT INTO staff_login_audit (staff_id, branch_id, ip_address, success)
-       VALUES ($1, $2, $3, $4)`,
-      [user.id, user.branch, request.headers.get("x-forwarded-for"), true]
-    )
+    // await pool.query(`DELETE FROM staff_login_failures WHERE staff_id = $1`, [user.id])
+    // console.log("Login successful for user:", user.username)
+    // await pool.query(
+    //   `INSERT INTO staff_login_audit (staff_id, branch_id, ip_address, success)
+    //    VALUES ($1, $2, $3, $4)`,
+    //   [user.id, user.branch, request.headers.get("x-forwarded-for"), true]
+    // )
 
     // If 2FA is enabled, set a short-lived signed pending session and signal the client
     if (user.two_factor_enabled && user.two_factor_secret) {

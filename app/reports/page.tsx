@@ -21,6 +21,7 @@ import {
   ChevronsUpDown,
   ChevronsDownUp,
   Armchair,
+  KeyRound,
 } from "lucide-react"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 
@@ -35,6 +36,7 @@ const reportCategories = [
       { name: "Inactive Members Report", description: "Dormant and inactive accounts",                 href: "/reports/members?type=inactive" },
       { name: "Member KYC Status",     description: "KYC verification status of all members",          href: "/reports/members?type=kyc" },
       { name: "Membership Register (Proforma 2)", description: "Particulars, nominee, share capital, borrowings and deposits of members registered in the period", href: "/reports/members/proforma-2" },
+      { name: "Accounts Opened and Closed Register (Proforma 23) – Membership", description: "Memberships admitted and closed in the period, class-wise, with members subsisting and totals", href: "/reports/accounts-register?module=membership" },
     ],
   },
   {
@@ -44,10 +46,12 @@ const reportCategories = [
     bgColor: "bg-teal-50",
     reports: [
       { name: "Savings Account Statement",  description: "Detailed account statements with transactions", href: "/reports/savings?type=statement" },
+      { name: "Savings Account Ledger (Proforma 3)", description: "Ledger of one savings account: passed transactions, balances, monthly minimum balance and interest", href: "/reports/savings/proforma-3" },
       { name: "Savings Outstanding Report", description: "Outstanding balance summary of all accounts",   href: "/reports/savings?type=outstanding" },
       { name: "Deposit Summary",            description: "Total deposits by period",                       href: "/reports/savings?type=deposits" },
       { name: "Withdrawal Summary",         description: "Total withdrawals by period",                    href: "/reports/savings?type=withdrawals" },
       { name: "Dormant Accounts",           description: "Accounts with no activity in 180+ days",        href: "/reports/savings?type=dormant" },
+      { name: "Accounts Opened and Closed Register (Proforma 23) – Savings", description: "Savings accounts opened and closed in the period, scheme-wise, with accounts subsisting and totals", href: "/reports/accounts-register?module=savings" },
     ],
   },
   {
@@ -59,6 +63,7 @@ const reportCategories = [
       { name: "FD Maturity Report",   description: "Upcoming and matured fixed deposits",        href: "/reports/deposits?type=maturity" },
       { name: "Outstanding FD Report", description: "All currently active fixed deposits",        href: "/reports/deposits?type=outstanding" },
       { name: "FD Closure Report",    description: "Closed and premature closure details",        href: "/reports/deposits?type=closure" },
+      { name: "Accounts Opened and Closed Register (Proforma 23) – Term Deposit", description: "Term and recurring deposit accounts opened and closed in the period, scheme-wise, with totals", href: "/reports/accounts-register?module=term-deposit" },
     ],
   },
   {
@@ -71,8 +76,18 @@ const reportCategories = [
       { name: "Loan Outstanding Report",  description: "Current outstanding loan balances",        href: "/reports/loans?type=outstanding" },
       { name: "Overdue Loans Report",     description: "Loans with overdue payments",              href: "/reports/loans?type=overdue" },
       { name: "Loan Closure Report",      description: "Fully repaid and closed loans",            href: "/reports/loans?type=closure" },
+      { name: "Accounts Opened and Closed Register (Proforma 23) – Loans", description: "Loan accounts opened (disbursed) and closed in the period, scheme-wise, with totals", href: "/reports/accounts-register?module=loans" },
       { name: "Loan Application",         description: "Print or download a member's loan application form", href: "/reports/loans/application" },
       { name: "Loan Demand Notice",       description: "First, second or auction notice for a member's loans", href: "/reports/loans/demand-notice" },
+    ],
+  },
+  {
+    title: "Locker Reports",
+    icon: KeyRound,
+    color: "text-slate-600",
+    bgColor: "bg-slate-100",
+    reports: [
+      { name: "Accounts Opened and Closed Register (Proforma 23) – Locker", description: "Locker accounts opened and closed in the period, locker type-wise, with totals", href: "/reports/accounts-register?module=locker" },
     ],
   },
   {

@@ -5,7 +5,7 @@
 // existing report screen (filters, preview, print and PDF are those screens' own).
 // Report data is served by the existing APIs, scoped to the signed-in user's branch.
 
-import { BadgeCheck, Coins, IdCard, List, Repeat, UserX, Users } from "lucide-react"
+import { BadgeCheck, BookOpenCheck, Coins, IdCard, List, Repeat, UserX, Users } from "lucide-react"
 import { ModuleReportsPage, type ModuleReportCategory } from "@/components/module-reports/module-reports-page"
 import { reportHref } from "@/app/reports/_components/report-origin"
 
@@ -41,6 +41,13 @@ const CATEGORIES: ModuleReportCategory[] = [
         href: memberReport("kyc"),
         icon: BadgeCheck,
         filters: [],
+      },
+      {
+        name: "Accounts Opened and Closed Register (Proforma 23)",
+        description: "Memberships admitted and closed in a period, class-wise, with members subsisting and totals",
+        href: reportHref("/reports/accounts-register", "members", { module: "membership" }),
+        icon: BookOpenCheck,
+        filters: ["From Date", "To Date"],
       },
     ],
   },

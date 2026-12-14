@@ -48,6 +48,7 @@ import {
   XCircle,
 } from "lucide-react"
 import { SearchableSelect } from "@/components/ui/searchable-select"
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 import { formatCurrency } from "@/lib/number-format"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -588,9 +589,12 @@ export function OtherBankAccountsPanel() {
                     : `${user?.branch?.name || "Branch"} — Accounts held with other banks`}
                 </p>
               </div>
-              <Button onClick={fetchAccounts} variant="outline" size="icon" aria-label="Refresh">
-                <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
-              </Button>
+              <div className="flex gap-2">
+                <ModuleReportsButton href="/bank-level/reports" />
+                <Button onClick={fetchAccounts} variant="outline" size="icon" aria-label="Refresh">
+                  <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
+                </Button>
+              </div>
             </div>
 
             {/* Stats cards */}

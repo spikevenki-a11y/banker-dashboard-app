@@ -5,7 +5,7 @@
 // existing report screen (filters, preview, print and PDF are those screens' own).
 // Report data is served by the existing APIs, scoped to the signed-in user's branch.
 
-import { CalendarClock, PiggyBank, Scale, XCircle } from "lucide-react"
+import { BookOpenCheck, CalendarClock, PiggyBank, Scale, XCircle } from "lucide-react"
 import { ModuleReportsPage, type ModuleReportCategory } from "@/components/module-reports/module-reports-page"
 import { reportHref } from "@/app/reports/_components/report-origin"
 
@@ -40,6 +40,13 @@ const CATEGORIES: ModuleReportCategory[] = [
         href: depositReport("closure"),
         icon: XCircle,
         filters: ["Closure From", "Closure To"],
+      },
+      {
+        name: "Accounts Opened and Closed Register (Proforma 23)",
+        description: "Term and recurring deposit accounts opened and closed in a period, scheme-wise, with accounts subsisting and totals",
+        href: reportHref("/reports/accounts-register", "deposits", { module: "term-deposit" }),
+        icon: BookOpenCheck,
+        filters: ["From Date", "To Date"],
       },
     ],
   },
