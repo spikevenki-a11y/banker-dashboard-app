@@ -22,6 +22,7 @@ import {
   ChevronsDownUp,
   Armchair,
   KeyRound,
+  BarChart3,
 } from "lucide-react"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 
@@ -64,6 +65,10 @@ const reportCategories = [
       { name: "Outstanding FD Report", description: "All currently active fixed deposits",        href: "/reports/deposits?type=outstanding" },
       { name: "FD Closure Report",    description: "Closed and premature closure details",        href: "/reports/deposits?type=closure" },
       { name: "Accounts Opened and Closed Register (Proforma 23) – Term Deposit", description: "Term and recurring deposit accounts opened and closed in the period, scheme-wise, with totals", href: "/reports/accounts-register?module=term-deposit" },
+      { name: "Deposit Ledger (Proforma 4)", description: "Ledger of one term or recurring deposit: particulars, lien, nominee, passed transactions, balances and progressive interest", href: "/reports/deposits/proforma-4" },
+      { name: "Deposit Ledger – Reinvestment Deposit (Proforma 4)", description: "Ledger of one reinvestment (cumulative) deposit: particulars, lien, nominee, passed transactions, balances and progressive interest", href: "/reports/deposits/proforma-4?kind=reinvestment" },
+      { name: "Monthly Interest Payment Register (Proforma 22)", description: "Interest paid on monthly-interest fixed deposits in a period, deposit by deposit, with the total", href: "/reports/deposits/proforma-22" },
+      { name: "Maturity Register (Proforma 25)", description: "Term, recurring and reinvestment deposits maturing in a period: amount payable, amount paid and balance, with type-wise subtotals", href: "/reports/deposits/proforma-25" },
     ],
   },
   {
@@ -76,9 +81,21 @@ const reportCategories = [
       { name: "Loan Outstanding Report",  description: "Current outstanding loan balances",        href: "/reports/loans?type=outstanding" },
       { name: "Overdue Loans Report",     description: "Loans with overdue payments",              href: "/reports/loans?type=overdue" },
       { name: "Loan Closure Report",      description: "Fully repaid and closed loans",            href: "/reports/loans?type=closure" },
+      { name: "MT/LT Disbursement cum Loan Ledger (Proforma 9)", description: "Ledger of medium and long term loans: particulars, disbursements, recoveries, balances, products and interest due / received", href: "/reports/loans/proforma-9" },
+      { name: "Gold Stock Register (Proforma 24)", description: "Gold bags lodged in and withdrawn from the safe against jewel loans, with the bags in the safe", href: "/reports/loans/proforma-24" },
+      { name: "Register for Acknowledgement of Debt (Proforma 26)", description: "Loans outstanding at the end of the financial year, for the borrowers' and sureties' acknowledgement", href: "/reports/loans/proforma-26" },
       { name: "Accounts Opened and Closed Register (Proforma 23) – Loans", description: "Loan accounts opened (disbursed) and closed in the period, scheme-wise, with totals", href: "/reports/accounts-register?module=loans" },
       { name: "Loan Application",         description: "Print or download a member's loan application form", href: "/reports/loans/application" },
       { name: "Loan Demand Notice",       description: "First, second or auction notice for a member's loans", href: "/reports/loans/demand-notice" },
+    ],
+  },
+  {
+    title: "MIS Reports",
+    icon: BarChart3,
+    color: "text-violet-600",
+    bgColor: "bg-violet-50",
+    reports: [
+      { name: "MIS Annexure V – MT and LT Loans Issued by Category of Borrowers", description: "Medium and long term loans disbursed in the year, purpose-wise, with SC/ST, minority and women borrowers", href: "/reports/mis/annexure-5" },
     ],
   },
   {

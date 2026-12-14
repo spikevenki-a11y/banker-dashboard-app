@@ -1,0 +1,375 @@
+"use client"
+
+import { Suspense, useEffect, useState } from "react"
+import { useRouter, useSearchParams } from "next/navigation"
+import { AlertTriangle, ArrowLeft, Eye, FileDown, FileSpreadsheet, Loader2, Printer, Search } from "lucide-react"
+import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { reportBackHref } from "../../_components/report-origin"
+import { useBranchInfo } from "../../_components/use-branch-info"
+import { P9_LABELS, P9_NIL, P9_NUMBERS, P9_TITLE, amt, dmy, proforma9FileTitle, type Proforma9Data } from "@/lib/print/proforma-9"
+import { outputProforma9 } from "@/lib/print/print-proforma-9"
+import { buildProforma9Workbook } from "@/lib/reports/proforma-9-excel"
+import type { P9Ledger } from "@/lib/reports/proforma-9"
+
+type Scheme = { schemeId: number; schemeName: string; loanType: string }
+type Loan = { loanNo: string; membershipNo: string; name: string; schemeName: string }
+type ReportData = Proforma9Data & { skipped: number }
+
+const isoDate = (d: Date) => {
+  const p = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+/** The last completed month. */
+function lastMonth(today = new Date()): [string, string] {
+  return [isoDate(new Date(today.getFullYear(), today.getMonth() - 1, 1)), isoDate(new Date(today.getFullYear(), today.getMonth(), 0))]
+}
+
+function saveFile(content: string, type: string, name: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }))
+  const a = document.createElement("a")
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+const th = "border border-slate-400 bg-slate-50 px-2 py-1 text-center text-xs font-semibold align-middle"
+const td = "border border-slate-300 px-2 py-1 text-xs align-top"
+const tdL = `${td} font-semibold bg-slate-50`
+const tdR = `${td} text-right tabular-nums whitespace-nowrap`
+const ALL = "ALL"
+const val = (v: number | null) => (v === null ? "" : amt(v))
+
+function LedgerView({ l }: { l: P9Ledger }) {
+  const p = l.particulars
+  const L = P9_LABELS
+  return (
+    <div className="space-y-3 rounded-md border p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+        <span className="font-semibold">Loan No. {l.loanNo} – {p.borrowerName}</span>
+        <span className="text-xs text-muted-foreground">{l.schemeName} ({l.term})</span>
+      </div>
+      {l.notes.length > 0 && (
+        <Alert variant={l.reconciled ? "default" : "destructive"}>
+          <AlertTriangle className="h-4 w-4" />
+          <AlertTitle>{l.reconciled ? "About this ledger" : "This ledger does not reconcile"}</AlertTitle>
+          <AlertDescription><ul className="list-disc space-y-1 pl-4">{l.notes.map((n) => <li key={n}>{n}</li>)}</ul></AlertDescription>
+        </Alert>
+      )}
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[900px] table-fixed border-collapse">
+          <tbody>
+            {[
+              [L.loanNo, p.loanNo, L.membershipNo, p.membershipNo],
+              [L.name, p.borrowerName, L.address, p.address],
+              [L.village, p.village, L.maxBorrowing, val(p.maxBorrowingPower)],
+              [L.box1[0], val(p.sanctionedAmount), L.box1[1], p.purpose],
+              [L.box1[2], val(p.costOfInvestment), L.box1[3], val(p.loanAmount)],
+              [L.box1[4], p.benefitingArea, L.voucher, p.disbursementVoucherNo],
+              [L.resolution, p.resolution, L.dccb, p.dccbLoanNo],
+              [L.landVillage, p.landVillage, L.holding, p.totalHolding],
+              [L.wet, p.wet, L.dry, p.dry],
+              [L.value, val(p.propertyValue), L.assignee, p.assignee],
+              [L.deed, p.mortgageDeed, L.extent, p.extentMortgaged],
+              [L.remarks, p.remarks, "", ""],
+            ].map(([a, b, c, d]) => (
+              <tr key={a}>
+                <td className={tdL}>{a}</td>
+                <td className={td}>{b || <span className="text-muted-foreground">Not recorded</span>}</td>
+                <td className={tdL}>{c}</td>
+                <td className={td}>{c ? d || <span className="text-muted-foreground">Not recorded</span> : ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[1000px] table-fixed border-collapse">
+          <thead>
+            <tr>
+              {["Date", "Particulars", "Debit", "Credit", "Balance", "No. of days", "Initials", "Products"].map((h) => <th key={h} rowSpan={2} className={th}>{h}</th>)}
+              <th colSpan={2} className={th}>Interest</th>
+              <th rowSpan={2} className={th}>Initials</th>
+            </tr>
+            <tr><th className={th}>Due</th><th className={th}>Recd</th></tr>
+            <tr>{P9_NUMBERS.map((n, i) => <th key={i} className={th}>{n}</th>)}</tr>
+          </thead>
+          <tbody>
+            {l.rows.length === 0 && <tr><td className={td} /><td colSpan={10} className={`${td} italic text-muted-foreground`}>{P9_NIL}</td></tr>}
+            {l.rows.map((r, i) => (
+              <tr key={i} className={r.kind === "OPENING" ? "italic" : ""}>
+                <td className={td}>{dmy(r.date)}</td>
+                <td className={td}>{r.particulars}</td>
+                <td className={tdR}>{val(r.debit)}</td>
+                <td className={tdR}>{val(r.credit)}</td>
+                <td className={tdR}>{amt(r.balance)}</td>
+                <td className={tdR}>{r.days ?? ""}</td>
+                <td className={td}>{r.initials}</td>
+                <td className={tdR}>{val(r.products)}</td>
+                <td className={tdR}>{val(r.interestDue)}</td>
+                <td className={tdR}>{val(r.interestRecd)}</td>
+                <td className={td}>{r.interestInitials}</td>
+              </tr>
+            ))}
+            <tr className="font-semibold">
+              <td className={td} />
+              <td className={td}>Total</td>
+              <td className={tdR}>{amt(l.totals.debit)}</td>
+              <td className={tdR}>{amt(l.totals.credit)}</td>
+              <td className={td} />
+              <td className={td} />
+              <td className={td} />
+              <td className={tdR}>{amt(l.totals.products)}</td>
+              <td className={tdR}>{amt(l.totals.interestDue)}</td>
+              <td className={tdR}>{amt(l.totals.interestRecd)}</td>
+              <td className={td} />
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="text-xs text-muted-foreground">
+        Opening balance {amt(l.opening)} · Closing balance {amt(l.closing)}
+        {l.excluded.length > 0 && <> · Left out: {l.excluded.map((e) => `${e.type.toLowerCase()} of ${amt(e.amount)} on ${dmy(e.date)} (${e.reason === "NO_VOUCHER" ? "no voucher" : e.reason.toLowerCase()})`).join("; ")}</>}
+      </div>
+    </div>
+  )
+}
+
+function LedgerContent() {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const backHref = reportBackHref(searchParams.get("from"))
+  const branchInfo = useBranchInfo()
+
+  const [m0, m1] = lastMonth()
+  const [fromDate, setFromDate] = useState(m0)
+  const [toDate, setToDate] = useState(m1)
+  const [scheme, setScheme] = useState(ALL)
+  const [loan, setLoan] = useState(ALL)
+  const [schemes, setSchemes] = useState<Scheme[]>([])
+  const [loans, setLoans] = useState<Loan[]>([])
+  const [data, setData] = useState<ReportData | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [busy, setBusy] = useState<"" | "print" | "preview" | "pdf" | "excel">("")
+  const [error, setError] = useState("")
+  const [loadedQuery, setLoadedQuery] = useState("")
+
+  useEffect(() => {
+    fetch("/api/reports/loans/proforma-9?list=schemes", { credentials: "include", cache: "no-store" })
+      .then((r) => r.json())
+      .then((j) => setSchemes(Array.isArray(j.schemes) ? j.schemes : []))
+      .catch(() => setSchemes([]))
+  }, [])
+
+  useEffect(() => {
+    setLoan(ALL)
+    fetch(`/api/reports/loans/proforma-9?list=loans&scheme=${encodeURIComponent(scheme)}`, { credentials: "include", cache: "no-store" })
+      .then((r) => r.json())
+      .then((j) => setLoans(Array.isArray(j.loans) ? j.loans : []))
+      .catch(() => setLoans([]))
+  }, [scheme])
+
+  function validate(): string {
+    if (!fromDate || !toDate) return "Please select the From Date and To Date"
+    if (toDate < fromDate) return "To Date must be on or after From Date"
+    return ""
+  }
+
+  const query = () => {
+    const qs = new URLSearchParams({ from: fromDate, to: toDate, scheme })
+    if (loan !== ALL) qs.set("loan", loan)
+    return qs.toString()
+  }
+
+  async function load(): Promise<ReportData | null> {
+    const problem = validate()
+    if (problem) { setError(problem); return null }
+    setLoading(true)
+    setError("")
+    try {
+      const q = query()
+      const res = await fetch(`/api/reports/loans/proforma-9?${q}`, { credentials: "include", cache: "no-store" })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error || "Failed to load report")
+      setData(json)
+      setLoadedQuery(q)
+      return json
+    } catch (e) {
+      setData(null)
+      setError(e instanceof Error ? e.message : "Failed to load report")
+      return null
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const current = () => (data && loadedQuery === query() ? Promise.resolve(data) : load())
+
+  async function output(mode: "print" | "preview" | "pdf") {
+    const win = mode === "preview" ? window.open("", "_blank") : null
+    setBusy(mode)
+    try {
+      const d = await current()
+      if (!d) { win?.close(); return }
+      await outputProforma9({ ...d, generatedOn: new Date() }, mode, win)
+    } catch (e) {
+      win?.close()
+      setError(e instanceof Error ? e.message : "Failed to prepare the report")
+    } finally {
+      setBusy("")
+    }
+  }
+
+  async function exportExcel() {
+    setBusy("excel")
+    try {
+      const d = await current()
+      if (!d) return
+      saveFile(buildProforma9Workbook({ ...d, generatedOn: new Date() }), "application/vnd.ms-excel", `${proforma9FileTitle(d)}.xls`)
+    } finally {
+      setBusy("")
+    }
+  }
+
+  const S = data?.summary
+
+  return (
+    <DashboardWrapper>
+      <main className="flex-1 space-y-6 overflow-y-auto bg-background p-4 md:p-6">
+        <div className="flex items-center gap-4">
+          <Button variant="outline" size="icon" className="h-10 w-10 shrink-0 bg-transparent" onClick={() => router.push(backHref)} aria-label="Back">
+            <ArrowLeft className="h-5 w-5" />
+          </Button>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">MT/LT Disbursement cum Loan Ledger</h1>
+            <p className="text-sm text-muted-foreground">Proforma 9 · disbursements, recoveries, balances and interest of medium and long term loans</p>
+          </div>
+        </div>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Report filters</CardTitle>
+            <CardDescription>
+              MT / LT follows the loan type of the scheme. Only transactions whose voucher has been passed in Verify Vouchers are in the ledger;
+              balances are worked out from them. Interest Due is the interest of instalments falling due in the period, from the loan interest calculation.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <form className="grid gap-4 md:grid-cols-5" onSubmit={(e) => { e.preventDefault(); load() }}>
+              <div className="space-y-1.5">
+                <Label>Branch</Label>
+                <Select value="session" disabled>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="session">{branchInfo?.branch_name || "Your branch"}</SelectItem></SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Scheme</Label>
+                <Select value={scheme} onValueChange={setScheme}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>All MT / LT loan schemes</SelectItem>
+                    <SelectItem value="MT">Medium Term loan schemes</SelectItem>
+                    <SelectItem value="LT">Long Term loan schemes</SelectItem>
+                    {schemes.map((s) => <SelectItem key={s.schemeId} value={String(s.schemeId)}>{s.schemeName} ({s.loanType})</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Loan</Label>
+                <Select value={loan} onValueChange={setLoan}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>All loans of the scheme(s)</SelectItem>
+                    {loans.map((l) => <SelectItem key={l.loanNo} value={l.loanNo}>{l.loanNo} – {l.name || l.membershipNo}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="p9-from">From Date</Label>
+                <Input id="p9-from" type="date" value={fromDate} max={toDate || undefined} onChange={(e) => setFromDate(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="p9-to">To Date</Label>
+                <Input id="p9-to" type="date" value={toDate} min={fromDate || undefined} onChange={(e) => setToDate(e.target.value)} />
+              </div>
+              <button type="submit" hidden />
+            </form>
+
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={() => load()} disabled={loading || !!busy} className="gap-2">
+                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                View Report
+              </Button>
+              <Button variant="outline" className="gap-2 bg-transparent" onClick={() => output("preview")} disabled={loading || !!busy}>
+                {busy === "preview" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4" />}
+                Print Preview
+              </Button>
+              <Button variant="outline" className="gap-2 bg-transparent" onClick={() => output("print")} disabled={loading || !!busy}>
+                {busy === "print" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
+                Print
+              </Button>
+              <Button variant="outline" className="gap-2 bg-transparent" onClick={() => output("pdf")} disabled={loading || !!busy}>
+                {busy === "pdf" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+                Export PDF
+              </Button>
+              <Button variant="outline" className="gap-2 bg-transparent" onClick={exportExcel} disabled={loading || !!busy}>
+                {busy === "excel" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
+                Export Excel
+              </Button>
+            </div>
+
+            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+          </CardContent>
+        </Card>
+
+        {data && S && (
+          <Card>
+            <CardHeader className="space-y-1 text-center">
+              <div className="text-base font-bold">{data.societyName}</div>
+              <div className="text-sm font-semibold">{P9_TITLE}</div>
+              <div className="pt-2 text-right text-xs">From Date : {dmy(data.from)}</div>
+              <div className="grid grid-cols-[1fr_2fr_1fr] items-baseline text-xs">
+                <span className="text-left font-semibold">Scheme :</span>
+                <span className="font-semibold">{data.ledgers.length === 1 ? data.ledgers[0].schemeName : data.schemeName}</span>
+                <span className="text-right">To : {dmy(data.to)}</span>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              {data.ledgers.length === 0 && (
+                <Alert><AlertDescription>No MT / LT loan has a balance, a transaction or interest due in this period.</AlertDescription></Alert>
+              )}
+              {data.ledgers.map((l) => <LedgerView key={l.loanNo} l={l} />)}
+
+              {data.ledgers.length > 0 && (
+                <div className="grid gap-2 text-xs sm:grid-cols-5">
+                  <div className="rounded border p-2">Loans: <b>{S.loans}</b>{data.skipped > 0 && <> ({data.skipped} without activity not shown)</>}</div>
+                  <div className="rounded border p-2">Total Debit: <b>{amt(S.debit)}</b></div>
+                  <div className="rounded border p-2">Total Credit: <b>{amt(S.credit)}</b></div>
+                  <div className="rounded border p-2">Total Interest Due: <b>{amt(S.interestDue)}</b></div>
+                  <div className="rounded border p-2">Total Interest Received: <b>{amt(S.interestRecd)}</b></div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+      </main>
+    </DashboardWrapper>
+  )
+}
+
+export default function Proforma9Page() {
+  return (
+    <Suspense>
+      <LedgerContent />
+    </Suspense>
+  )
+}
