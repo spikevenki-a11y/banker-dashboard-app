@@ -10,7 +10,7 @@
 
 import { calculateAge } from "@/lib/member-age"
 import { formatDate } from "@/lib/date-format"
-import { addSimpleInterest, compound, sub, toPaise, toRupees, type Rounding } from "@/lib/money"
+import { add, applyRate, compoundInterest, toPaise, toRupees } from "@/lib/money"
 
 type Queryable = { query: (text: string, values?: any[]) => Promise<{ rows: any[] }> }
 
@@ -36,6 +36,24 @@ export const MATURITY_ROUNDING = [
   { value: "ROUND_DOWN_RUPEE", label: "Round down to rupee" },
 ] as const
 export type MaturityRounding = (typeof MATURITY_ROUNDING)[number]["value"]
+
+// Interest Rounding Method: applied once, to the final calculated interest amount
+// (never to intermediate values). Round Down drops fractional paise to the rupee
+// (₹125.78 → ₹125); Round Up raises any fraction to the next rupee (₹125.01 → ₹126,
+// ₹125.00 stays ₹125). Versions saved before this setting existed are ROUND_DOWN.
+export const INTEREST_ROUNDING = [
+  { value: "ROUND_DOWN", label: "Round Down" },
+  { value: "ROUND_UP", label: "Round Up" },
+] as const
+export type InterestRounding = (typeof INTEREST_ROUNDING)[number]["value"]
+export const DEFAULT_INTEREST_ROUNDING: InterestRounding = "ROUND_DOWN"
+
+/** A saved or submitted rounding method, with anything missing read as the default. */
+export const interestRoundingOf = (v: unknown): InterestRounding =>
+  INTEREST_ROUNDING.some((r) => r.value === v) ? (v as InterestRounding) : DEFAULT_INTEREST_ROUNDING
+
+/** lib/money mode for a method: down or up to the whole rupee. */
+const moneyRounding = (m: InterestRounding) => (m === "ROUND_UP" ? "RUPEE_UP" : "RUPEE_DOWN") as "RUPEE_UP" | "RUPEE_DOWN"
 
 /** Highest interest or penal rate accepted (% p.a.) */
 export const MAX_INTEREST_RATE = 50
@@ -67,6 +85,8 @@ export type PolicyTerms = {
   premature_lock_in_days: number
   premature_penal_rate: number
   maturity_rounding: MaturityRounding
+  /** Rounding of the final interest amount; ROUND_DOWN for versions saved before it existed */
+  interest_rounding: InterestRounding
   // Senior Citizen Benefit: regular tenure rate + additional rate, for members at or
   // above the minimum age on the opening date, within the benefit period
   senior_benefit_enabled: boolean
@@ -159,8 +179,15 @@ export function parsePolicyInput(body: any): { terms: PolicyTerms } | { error: s
     return { error: "Premature penal rate must be between 0 and 100, with at most 2 decimal places." }
   }
 
-  const rounding = body?.maturity_rounding
+  // Kept on each version for the record; the interest rounding method decides the amount
+  const rounding = body?.maturity_rounding ?? "NEAREST_RUPEE"
   if (!MATURITY_ROUNDING.some((r) => r.value === rounding)) return { error: "Please select a maturity rounding rule." }
+
+  // Not sent (older clients) = Round Down; anything else must be a known method
+  const interestRounding = body?.interest_rounding ?? DEFAULT_INTEREST_ROUNDING
+  if (!INTEREST_ROUNDING.some((r) => r.value === interestRounding)) {
+    return { error: "Interest Rounding Method must be Round Down or Round Up." }
+  }
 
   let seniorAge: number | null = null
   let seniorExtra: number | null = null
@@ -204,6 +231,7 @@ export function parsePolicyInput(body: any): { terms: PolicyTerms } | { error: s
       premature_lock_in_days: lockIn,
       premature_penal_rate: penal,
       maturity_rounding: rounding,
+      interest_rounding: interestRounding,
       senior_benefit_enabled: seniorEnabled,
       senior_min_age: seniorAge,
       senior_additional_rate: seniorExtra,
@@ -226,7 +254,7 @@ const VERSION_COLUMNS = `v.version_id, v.policy_id, v.version_no, v.policy_name,
   TO_CHAR(v.effective_from, 'YYYY-MM-DD') AS effective_from,
   TO_CHAR(v.effective_to, 'YYYY-MM-DD') AS effective_to,
   v.premature_closure_allowed, v.premature_lock_in_days, v.premature_penal_rate::float8 AS premature_penal_rate,
-  v.maturity_rounding, v.change_type, v.change_remarks, v.created_by, v.created_at,
+  v.maturity_rounding, v.interest_rounding, v.change_type, v.change_remarks, v.created_by, v.created_at,
   v.senior_benefit_enabled, v.senior_min_age, v.senior_additional_rate::float8 AS senior_additional_rate,
   TO_CHAR(v.senior_effective_from, 'YYYY-MM-DD') AS senior_effective_from,
   TO_CHAR(v.senior_effective_to, 'YYYY-MM-DD') AS senior_effective_to`
@@ -234,15 +262,17 @@ const VERSION_COLUMNS = `v.version_id, v.policy_id, v.version_no, v.policy_name,
 /** Current version of every policy in the branch (with the scheme it belongs to). */
 export async function listPolicies(db: Queryable, branchId: string | number) {
   const { rows } = await db.query(
-    `SELECT ${VERSION_COLUMNS}, p.scheme_id, ds.scheme_name, p.updated_at
+    `SELECT ${VERSION_COLUMNS}, p.scheme_id, ds.scheme_name, p.updated_at,
+            ds.category_id, dsc.category_name
        FROM fd_interest_policies p
        JOIN fd_interest_policy_versions v ON v.policy_id = p.policy_id AND v.version_no = p.current_version
        LEFT JOIN deposit_schemes ds ON ds.scheme_id = p.scheme_id AND ds.branch_id = p.branch_id
+       LEFT JOIN deposit_scheme_categories dsc ON dsc.category_id = ds.category_id
       WHERE p.branch_id = $1
-      ORDER BY ds.scheme_name NULLS LAST, v.effective_from DESC, p.policy_id DESC`,
+      ORDER BY dsc.display_order NULLS LAST, ds.scheme_name NULLS LAST, v.effective_from DESC, p.policy_id DESC`,
     [Number(branchId)]
   )
-  return rows as (PolicyVersion & { scheme_name: string | null })[]
+  return rows as (PolicyVersion & { scheme_name: string | null; category_id: number | null; category_name: string | null })[]
 }
 
 export async function getPolicyHistory(db: Queryable, branchId: string | number, policyId: number) {
@@ -312,6 +342,7 @@ export const termsOfVersion = (v: PolicyVersion & { scheme_id: number | string }
   premature_lock_in_days: v.premature_lock_in_days,
   premature_penal_rate: Number(v.premature_penal_rate),
   maturity_rounding: v.maturity_rounding,
+  interest_rounding: interestRoundingOf(v.interest_rounding),
   senior_benefit_enabled: !!v.senior_benefit_enabled,
   senior_min_age: v.senior_min_age,
   senior_additional_rate: v.senior_additional_rate != null ? Number(v.senior_additional_rate) : null,
@@ -392,8 +423,9 @@ export async function insertVersion(
        policy_id, version_no, policy_name, status, calculation_method, senior_citizen_age, rate_slabs,
        compounding_frequency, effective_from, effective_to, premature_closure_allowed,
        premature_lock_in_days, premature_penal_rate, maturity_rounding, change_type, change_remarks, created_by,
-       senior_benefit_enabled, senior_min_age, senior_additional_rate, senior_effective_from, senior_effective_to
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+       senior_benefit_enabled, senior_min_age, senior_additional_rate, senior_effective_from, senior_effective_to,
+       interest_rounding
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
     [
       policyId, versionNo, terms.policy_name, status, terms.calculation_method, terms.senior_citizen_age,
       JSON.stringify(terms.rate_slabs), terms.compounding_frequency, terms.effective_from, terms.effective_to,
@@ -401,6 +433,7 @@ export async function insertVersion(
       terms.maturity_rounding, changeType, remarks, userId,
       terms.senior_benefit_enabled, terms.senior_min_age, terms.senior_additional_rate,
       terms.senior_effective_from, terms.senior_effective_to,
+      interestRoundingOf(terms.interest_rounding),
     ]
   )
   await db.query(
@@ -424,9 +457,11 @@ export function termPeriod(openDate: string, months: number, days: number) {
 }
 
 /**
- * Maturity amount for a term deposit. With compounding NONE and nearest-rupee
- * rounding this is exactly the existing calculation: principal + P×R×days/36500.
- * Compounding is only applied when interest is paid at maturity (cumulative).
+ * Interest and maturity amount for a term deposit opened under a policy.
+ * Interest is worked out exactly (simple: P×R×days/36500; compounded at the policy's
+ * frequency when interest is paid at maturity) and rounded once, to whole rupees, by the
+ * policy's Interest Rounding Method. Maturity amount = principal + that interest, so the
+ * interest shown, stored (maturity − principal) and paid out are the same amount.
  */
 export function computeTermMaturity(params: {
   principal: number
@@ -435,30 +470,36 @@ export function computeTermMaturity(params: {
   months: number
   days: number
   compounding?: CompoundingFrequency
-  rounding?: MaturityRounding
+  interestRounding?: InterestRounding
   cumulative?: boolean
 }) {
   const { principal, annualRate, openDate, months, days } = params
   const { maturityDate, totalDays } = termPeriod(openDate, months, days)
   const perYear = params.cumulative === false ? 0 : COMPOUNDING_FREQUENCIES.find((c) => c.value === params.compounding)?.perYear || 0
+  const method = interestRoundingOf(params.interestRounding)
 
-  // Worked in integer paise (lib/money); the maturity amount is rounded once, from the
-  // exact value, to the policy's unit using banker's rounding (or down, for ROUND_DOWN_RUPEE).
+  // Worked in integer paise (lib/money). Simple interest is an exact fraction, so it is
+  // rounded straight to the rupee; compound interest is a float rounded the same way.
   const P = toPaise(principal)
-  const rounding = params.rounding || "NEAREST_RUPEE"
-  const mode: Rounding = rounding === "NEAREST_PAISE" ? "PAISA" : rounding === "ROUND_DOWN_RUPEE" ? "RUPEE_DOWN" : "RUPEE"
-  const maturity =
+  const interest =
     perYear > 0
-      ? compound(P, annualRate, perYear, (perYear * totalDays) / 365, mode)
-      : addSimpleInterest(P, annualRate, totalDays, 365, mode)
+      ? compoundInterest(P, annualRate, perYear, (perYear * totalDays) / 365, moneyRounding(method))
+      : applyRate(P, annualRate, totalDays, 365, moneyRounding(method))
 
   return {
     maturityDate,
     totalDays,
-    maturityAmount: toRupees(maturity),
-    interest: toRupees(sub(maturity, P)),
+    maturityAmount: toRupees(add(P, interest)),
+    interest: toRupees(interest),
     compounded: perYear > 0,
   }
+}
+
+/** Simple interest for one payout period of a policy deposit, rounded by the policy's method. */
+export function periodInterest(principal: number, annualRate: number, days: number, method?: InterestRounding): number {
+  if (!(days > 0)) return 0
+  const m = interestRoundingOf(method)
+  return toRupees(applyRate(toPaise(principal), annualRate, days, 365, moneyRounding(m)))
 }
 
 export type AppliedPolicy = {
@@ -481,6 +522,7 @@ export type AppliedPolicy = {
   slab: RateSlab
   compounding_frequency: CompoundingFrequency
   maturity_rounding: MaturityRounding
+  interest_rounding: InterestRounding
   premature_closure_allowed: boolean
   premature_lock_in_days: number
   premature_penal_rate: number
@@ -561,6 +603,7 @@ export async function findApplicablePolicy(
       slab,
       compounding_frequency: v.compounding_frequency,
       maturity_rounding: v.maturity_rounding,
+      interest_rounding: interestRoundingOf(v.interest_rounding),
       premature_closure_allowed: v.premature_closure_allowed,
       premature_lock_in_days: v.premature_lock_in_days,
       premature_penal_rate: Number(v.premature_penal_rate),

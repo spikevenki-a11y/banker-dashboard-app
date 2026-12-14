@@ -12,11 +12,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { ArrowLeft, Landmark, Loader2, Plus, Pencil, Eye, Power, Trash2 } from "lucide-react"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DashboardWrapper } from "../../_components/dashboard-wrapper"
+import { INTEREST_POLICY_CATEGORIES, findCategory, isInterestPolicyScheme } from "@/lib/deposit-scheme-categories"
 import { formatDate, formatDateTime } from "@/lib/date-format"
 import {
   COMPOUNDING_FREQUENCIES,
-  MATURITY_ROUNDING,
+  DEFAULT_INTEREST_ROUNDING,
+  INTEREST_ROUNDING,
+  interestRoundingOf,
   labelOf,
   parsePolicyInput,
   planSupersede,
@@ -24,12 +28,14 @@ import {
   type PolicyVersion,
 } from "@/lib/fd-interest-policy"
 
-type Scheme = { scheme_id: number; scheme_name: string; deposit_type: string; interest_rate: number }
-type PolicyRow = PolicyVersion & { scheme_id: number; scheme_name: string | null }
+type Scheme = { scheme_id: number; scheme_name: string; deposit_type: string; interest_rate: number; category_id: number; category_name?: string }
+type PolicyRow = PolicyVersion & { scheme_id: number; scheme_name: string | null; category_id: number | null; category_name: string | null }
 type SlabForm = { from: string; to: string; rate: string }
 
 type FormState = {
   policy_name: string
+  /** Deposit scheme category; narrows the scheme list (the scheme decides the policy's category) */
+  category_id: string
   scheme_id: string
   slabs: SlabForm[]
   compounding_frequency: string
@@ -39,6 +45,7 @@ type FormState = {
   premature_lock_in_days: string
   premature_penal_rate: string
   maturity_rounding: string
+  interest_rounding: string
   senior_benefit_enabled: boolean
   senior_min_age: string
   senior_additional_rate: string
@@ -51,6 +58,7 @@ const emptySlab: SlabForm = { from: "", to: "", rate: "" }
 
 const emptyForm: FormState = {
   policy_name: "",
+  category_id: "",
   scheme_id: "",
   slabs: [{ ...emptySlab }],
   compounding_frequency: "NONE",
@@ -60,6 +68,7 @@ const emptyForm: FormState = {
   premature_lock_in_days: "0",
   premature_penal_rate: "0",
   maturity_rounding: "NEAREST_RUPEE",
+  interest_rounding: DEFAULT_INTEREST_ROUNDING,
   senior_benefit_enabled: false,
   senior_min_age: "",
   senior_additional_rate: "",
@@ -70,6 +79,7 @@ const emptyForm: FormState = {
 
 const formFromPolicy = (p: PolicyRow): FormState => ({
   policy_name: p.policy_name,
+  category_id: p.category_id != null ? String(p.category_id) : "",
   scheme_id: String(p.scheme_id),
   slabs: (p.rate_slabs || []).map((s) => ({
     from: String(s.tenure_from_days),
@@ -83,6 +93,7 @@ const formFromPolicy = (p: PolicyRow): FormState => ({
   premature_lock_in_days: String(p.premature_lock_in_days ?? 0),
   premature_penal_rate: String(p.premature_penal_rate ?? 0),
   maturity_rounding: p.maturity_rounding,
+  interest_rounding: interestRoundingOf(p.interest_rounding),
   ...seniorFormFromPolicy(p),
   remarks: "",
 })
@@ -114,6 +125,8 @@ function seniorFormFromPolicy(p: PolicyRow) {
 // Form → API body (numbers where the server expects them)
 const bodyFromForm = (f: FormState) => ({
   policy_name: f.policy_name,
+  // The server checks the scheme belongs to this category
+  category: f.category_id || null,
   scheme_id: Number(f.scheme_id) || null,
   rate_slabs: f.slabs.map((s) => ({
     tenure_from_days: s.from === "" ? null : Number(s.from),
@@ -127,6 +140,7 @@ const bodyFromForm = (f: FormState) => ({
   premature_lock_in_days: f.premature_lock_in_days === "" ? 0 : Number(f.premature_lock_in_days),
   premature_penal_rate: f.premature_penal_rate === "" ? 0 : Number(f.premature_penal_rate),
   maturity_rounding: f.maturity_rounding,
+  interest_rounding: f.interest_rounding,
   senior_benefit_enabled: f.senior_benefit_enabled,
   senior_min_age: f.senior_min_age === "" ? null : Number(f.senior_min_age),
   senior_additional_rate: f.senior_additional_rate === "" ? null : Number(f.senior_additional_rate),
@@ -174,6 +188,8 @@ export default function FdInterestPolicyPage() {
   const [loadError, setLoadError] = useState("")
   const [schemeFilter, setSchemeFilter] = useState("all")
   const [statusFilter, setStatusFilter] = useState("all")
+  // Policies are organised by the deposit scheme category of their scheme
+  const [activeCategory, setActiveCategory] = useState(String(INTEREST_POLICY_CATEGORIES[0].id))
 
   // Add / Edit
   const [formOpen, setFormOpen] = useState(false)
@@ -206,9 +222,7 @@ export default function FdInterestPolicyPage() {
       loadPolicies(),
       fetch("/api/deposits/schemes", { credentials: "include" })
         .then((r) => r.json())
-        .then((d) =>
-          setSchemes((d.schemes || []).filter((s: Scheme) => s.deposit_type === "TERM" || s.deposit_type === "T"))
-        ),
+        .then((d) => setSchemes((d.schemes || []).filter((s: Scheme) => isInterestPolicyScheme(s)))),
     ])
       .catch((e) => setLoadError(e.message || "Failed to load"))
       .finally(() => setLoading(false))
@@ -218,19 +232,42 @@ export default function FdInterestPolicyPage() {
     () =>
       policies.filter(
         (p) =>
+          String(p.category_id) === activeCategory &&
           (schemeFilter === "all" || String(p.scheme_id) === schemeFilter) &&
           (statusFilter === "all" || p.status === statusFilter)
       ),
-    [policies, schemeFilter, statusFilter]
+    [policies, activeCategory, schemeFilter, statusFilter]
   )
+  const policyCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const c of INTEREST_POLICY_CATEGORIES) counts[c.id] = policies.filter((p) => Number(p.category_id) === c.id).length
+    return counts
+  }, [policies])
+  const tabSchemes = schemes.filter((s) => String(s.category_id) === activeCategory)
+  const formSchemes = schemes.filter((s) => String(s.category_id) === form.category_id)
+  const activeCategoryName = findCategory(activeCategory)?.name ?? ""
+
+  // Open on the first category that has policies
+  useEffect(() => {
+    if (loading) return
+    const first = INTEREST_POLICY_CATEGORIES.find((c) => policyCounts[c.id] > 0)
+    if (first) setActiveCategory(String(first.id))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading])
+
+  const changeCategory = (v: string) => {
+    setActiveCategory(v)
+    setSchemeFilter("all")
+  }
 
   const up = (patch: Partial<FormState>) => setForm((f) => ({ ...f, ...patch }))
   const upSlab = (i: number, patch: Partial<SlabForm>) =>
     setForm((f) => ({ ...f, slabs: f.slabs.map((s, idx) => (idx === i ? { ...s, ...patch } : s)) }))
 
-  const openAdd = () => {
+  // From a category tab the category is preselected; from the general Add Policy it is chosen
+  const openAdd = (categoryId?: string) => {
     setEditing(null)
-    setForm({ ...emptyForm, slabs: [{ ...emptySlab }] })
+    setForm({ ...emptyForm, category_id: categoryId ?? "", slabs: [{ ...emptySlab }] })
     setFormError("")
     setFormOpen(true)
   }
@@ -360,12 +397,12 @@ export default function FdInterestPolicyPage() {
               <div>
                 <h2 className="text-3xl font-bold tracking-tight text-foreground">Interest Policy Configuration</h2>
                 <p className="text-muted-foreground">
-                  Fixed deposit interest policies by scheme, tenure and age. New deposits use the policy in force when they are opened.
+                  Interest policies for Locker Deposit and Term Deposit schemes, by category, scheme, tenure and age. New deposits use the policy in force when they are opened.
                 </p>
               </div>
             </div>
           </div>
-          <Button onClick={openAdd} className="gap-2" disabled={loading || schemes.length === 0}>
+          <Button onClick={() => openAdd()} className="gap-2" disabled={loading || schemes.length === 0}>
             <Plus className="h-4 w-4" /> Add Policy
           </Button>
         </div>
@@ -380,8 +417,8 @@ export default function FdInterestPolicyPage() {
               <Select value={schemeFilter} onValueChange={setSchemeFilter}>
                 <SelectTrigger className="w-52"><SelectValue placeholder="Scheme" /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">All schemes</SelectItem>
-                  {schemes.map((s) => (
+                  <SelectItem value="all">All {activeCategoryName} schemes</SelectItem>
+                  {tabSchemes.map((s) => (
                     <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>{s.scheme_name}</SelectItem>
                   ))}
                 </SelectContent>
@@ -394,17 +431,41 @@ export default function FdInterestPolicyPage() {
                   <SelectItem value="INACTIVE">Inactive</SelectItem>
                 </SelectContent>
               </Select>
+              <Button
+                variant="outline"
+                className="gap-2 bg-transparent"
+                onClick={() => openAdd(activeCategory)}
+                disabled={loading || tabSchemes.length === 0}
+              >
+                <Plus className="h-4 w-4" /> Add {activeCategoryName} Policy
+              </Button>
             </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-4">
+            <Tabs value={activeCategory} onValueChange={changeCategory}>
+              <TabsList className="h-auto flex-wrap">
+                {INTEREST_POLICY_CATEGORIES.map((c) => (
+                  <TabsTrigger key={c.id} value={String(c.id)} className="gap-2">
+                    {c.name}
+                    <Badge variant="secondary" className="px-1.5 py-0 text-xs">{policyCounts[c.id]}</Badge>
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
             {loading ? (
               <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</div>
             ) : loadError ? (
               <p className="text-sm text-destructive">{loadError}</p>
             ) : schemes.length === 0 && policies.length === 0 ? (
               <p className="text-sm text-muted-foreground">No active fixed deposit schemes in this branch. Add one in Scheme Maintenance first.</p>
+            ) : tabSchemes.length === 0 && policyCounts[Number(activeCategory)] === 0 ? (
+              <p className="text-sm text-muted-foreground">No active {activeCategoryName} schemes in this branch. Add one in Scheme Maintenance first.</p>
             ) : filtered.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No interest policies yet. Use Add Policy to create one.</p>
+              <p className="text-sm text-muted-foreground">
+                {policyCounts[Number(activeCategory)] === 0
+                  ? `No ${activeCategoryName} interest policies yet. Use Add ${activeCategoryName} Policy to create one.`
+                  : "No policies in this category match the scheme or status filter."}
+              </p>
             ) : (
               <div className="overflow-x-auto">
                 <Table>
@@ -474,7 +535,7 @@ export default function FdInterestPolicyPage() {
             <DialogDescription>
               {editing
                 ? `Saving creates version ${editing.version_no + 1}. Deposits already opened keep the version they were opened with.`
-                : "Applies to new fixed deposits of the scheme opened from the Effective From date. The policy it replaces ends the day before."}
+                : "Applies to new deposits of the scheme opened from the Effective From date. The policy it replaces ends the day before."}
             </DialogDescription>
           </DialogHeader>
 
@@ -485,19 +546,48 @@ export default function FdInterestPolicyPage() {
                 <Input id="pol-name" maxLength={100} value={form.policy_name} onChange={(e) => up({ policy_name: e.target.value })} placeholder="e.g. FD rates 2026-27" />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="pol-scheme">Deposit Scheme *</Label>
-                <Select value={form.scheme_id} onValueChange={(v) => up({ scheme_id: v })} disabled={!!editing}>
-                  <SelectTrigger id="pol-scheme" className="w-full"><SelectValue placeholder="Select fixed deposit scheme" /></SelectTrigger>
+                <Label htmlFor="pol-category">Category *</Label>
+                <Select
+                  value={form.category_id}
+                  onValueChange={(v) =>
+                    // A scheme from another category no longer applies
+                    up({ category_id: v, scheme_id: schemes.some((s) => String(s.scheme_id) === form.scheme_id && String(s.category_id) === v) ? form.scheme_id : "" })
+                  }
+                  disabled={!!editing}
+                >
+                  <SelectTrigger id="pol-category" className="w-full"><SelectValue placeholder="Select deposit category" /></SelectTrigger>
                   <SelectContent>
-                    {schemes.map((s) => (
+                    {INTEREST_POLICY_CATEGORIES.map((c) => (
+                      <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>
+                    ))}
+                    {editing && !form.category_id && <SelectItem value="none" disabled>{editing.category_name || "No category"}</SelectItem>}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pol-scheme">Deposit Scheme *</Label>
+                <Select value={form.scheme_id} onValueChange={(v) => up({ scheme_id: v })} disabled={!!editing || !form.category_id}>
+                  <SelectTrigger id="pol-scheme" className="w-full">
+                    <SelectValue
+                      placeholder={
+                        !form.category_id
+                          ? "Select a category first"
+                          : formSchemes.length === 0
+                            ? "No active schemes in this category"
+                            : "Select deposit scheme"
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {formSchemes.map((s) => (
                       <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>{s.scheme_name}</SelectItem>
                     ))}
-                    {editing && !schemes.some((s) => String(s.scheme_id) === form.scheme_id) && (
+                    {editing && !formSchemes.some((s) => String(s.scheme_id) === form.scheme_id) && (
                       <SelectItem value={form.scheme_id}>{editing.scheme_name || `Scheme ${editing.scheme_id}`}</SelectItem>
                     )}
                   </SelectContent>
                 </Select>
-                {editing && <p className="text-xs text-muted-foreground">The scheme cannot be changed; add a new policy for another scheme.</p>}
+                {editing && <p className="text-xs text-muted-foreground">The category and scheme cannot be changed; add a new policy for another scheme.</p>}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="pol-from">Effective From *</Label>
@@ -629,14 +719,19 @@ export default function FdInterestPolicyPage() {
                 <p className="text-xs text-muted-foreground">Applied when interest is paid at maturity; periodic payouts use simple interest.</p>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="pol-rounding">Maturity Amount Rounding *</Label>
-                <Select value={form.maturity_rounding} onValueChange={(v) => up({ maturity_rounding: v })}>
-                  <SelectTrigger id="pol-rounding" className="w-full"><SelectValue /></SelectTrigger>
+                <Label htmlFor="pol-interest-rounding">Interest Rounding Method *</Label>
+                <Select value={form.interest_rounding} onValueChange={(v) => up({ interest_rounding: v })}>
+                  <SelectTrigger id="pol-interest-rounding" className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {MATURITY_ROUNDING.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
+                    {INTEREST_ROUNDING.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
                   </SelectContent>
                 </Select>
-                <p className="text-xs text-muted-foreground">Interest uses actual days ÷ 365.</p>
+                <p className="text-xs text-muted-foreground">
+                  {form.interest_rounding === "ROUND_UP"
+                    ? "Any fraction of a rupee is raised to the next rupee (₹125.01 → ₹126.00)."
+                    : "Fractional paise are dropped (₹125.78 → ₹125.00)."}{" "}
+                  Applied to the final interest; interest uses actual days ÷ 365.
+                </p>
               </div>
             </div>
 
@@ -695,11 +790,12 @@ export default function FdInterestPolicyPage() {
           {viewTerms && (
             <div className="space-y-5 text-sm">
               <div className="grid gap-3 sm:grid-cols-3">
+                <Info label="Category" value={viewing?.category_name || "—"} />
                 <Info label="Effective Period" value={periodText(viewTerms)} />
                 <Info label="Senior Citizen Benefit" value={seniorText(viewTerms)} />
                 {viewTerms.senior_benefit_enabled && <Info label="Senior Benefit Period" value={seniorPeriodText(viewTerms)} />}
                 <Info label="Compounding" value={labelOf(COMPOUNDING_FREQUENCIES, viewTerms.compounding_frequency)} />
-                <Info label="Maturity Rounding" value={labelOf(MATURITY_ROUNDING, viewTerms.maturity_rounding)} />
+                <Info label="Interest Rounding Method" value={labelOf(INTEREST_ROUNDING, interestRoundingOf(viewTerms.interest_rounding))} />
                 <Info
                   label="Premature Closure"
                   value={

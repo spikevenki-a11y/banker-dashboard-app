@@ -28,7 +28,8 @@ import { ArrowLeft, Search, Loader2, CheckCircle2, User, Banknote, Calendar, Wal
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { NomineeEditor, nomineeTotals, type NomineeEntry } from "@/components/nominee-editor"
 import { MemberSummaryCard } from "@/components/member-summary-card"
-import { computeTermMaturity, labelOf, COMPOUNDING_FREQUENCIES, type AppliedPolicy } from "@/lib/fd-interest-policy"
+import { DEPOSIT_SCHEME_CATEGORIES, findCategory } from "@/lib/deposit-scheme-categories"
+import { computeTermMaturity, periodInterest, labelOf, COMPOUNDING_FREQUENCIES, INTEREST_ROUNDING, type AppliedPolicy } from "@/lib/fd-interest-policy"
 import { formatCurrency } from "@/lib/number-format"
 import { reportLogoImgHtml } from "@/lib/print/report-logo"
 
@@ -52,6 +53,9 @@ type Scheme = {
   scheme_name: string
   scheme_description: string
   deposit_type: string
+  category_id: number
+  category_code: string
+  category_name: string
   minimum_deposit: number
   maximum_deposit: number
   minimum_period_months: number
@@ -100,6 +104,10 @@ export default function CreateDepositPage() {
 
   const [schemes, setSchemes] = useState<Scheme[]>([])
   const [selectedScheme, setSelectedScheme] = useState<Scheme | null>(null)
+  // Deposit category the account is opened under; only that category's schemes are offered.
+  // A link with ?category=LOCKER (or TD_NON_CUMULATIVE, TD_CUMULATIVE, RECURRING) presets it.
+  const [schemeCategory, setSchemeCategory] = useState("")
+  const categorySchemes = schemes.filter((s) => String(s.category_id) === schemeCategory)
 
   const [depositType, setDepositType] = useState("")
   const [depositAmount, setDepositAmount] = useState("")
@@ -154,6 +162,8 @@ export default function CreateDepositPage() {
   useEffect(() => {
   fetchSchemes()
   getLogindate()
+  const preset = findCategory(new URLSearchParams(window.location.search).get("category"))
+  if (preset) setSchemeCategory(String(preset.id))
 }, [])
 
 const getLogindate = async () => {
@@ -289,8 +299,17 @@ const getLogindate = async () => {
     fetchSavingsAccounts(member.membership_no)
   }
 
+  // Changing the category clears a scheme chosen from another category
+  const handleCategorySelect = (categoryId: string) => {
+    setSchemeCategory(categoryId)
+    if (selectedScheme && String(selectedScheme.category_id) !== categoryId) {
+      setSelectedScheme(null)
+      setDepositType("")
+    }
+  }
+
   const handleSchemeSelect = (schemeId: string) => {
-    const scheme = schemes.find((s) => String(s.scheme_id) === schemeId)
+    const scheme = categorySchemes.find((s) => String(s.scheme_id) === schemeId)
     console.log("the scheme",scheme)
     if (scheme) {
       setSelectedScheme(scheme)
@@ -385,7 +404,7 @@ const getLogindate = async () => {
 
     if (amt <= 0 || rate <= 0 || (months <= 0 && days <= 0)) return null
 
-    // Policy deposits: same calculation the server uses (compounding, rounding rule)
+    // Policy deposits: same calculation the server uses (compounding, interest rounding method)
     if (appliedPolicy && openingDate) {
       const r = computeTermMaturity({
         principal: amt,
@@ -394,7 +413,7 @@ const getLogindate = async () => {
         months,
         days,
         compounding: appliedPolicy.compounding_frequency,
-        rounding: appliedPolicy.maturity_rounding,
+        interestRounding: appliedPolicy.interest_rounding,
         cumulative: interestPayoutFrequency === "ON_MATURITY",
       })
       return { interest: r.interest, maturityAmount: r.maturityAmount, maturityDate: r.maturityDate }
@@ -453,7 +472,11 @@ const getLogindate = async () => {
     return boundaries.slice(1).map((periodEnd, idx) => {
       const periodStart = boundaries[idx]
       const periodDaysCount = Math.round((periodEnd.getTime() - periodStart.getTime()) / (1000 * 60 * 60 * 24))
-      const interestPayable = Math.round((amt * rate * periodDaysCount) / (365 * 100))
+      // Policy deposits: paid at maturity, the chart shows the same interest as the maturity
+      // calculation; periodic payouts are rounded by the policy's Interest Rounding Method
+      const interestPayable = appliedPolicy
+        ? (!step && maturityCalc ? maturityCalc.interest : periodInterest(amt, rate, periodDaysCount, appliedPolicy.interest_rounding))
+        : Math.round((amt * rate * periodDaysCount) / (365 * 100))
       return {
         period: `Period ${idx + 1}`,
         date: periodEnd.toISOString().split("T")[0],
@@ -627,6 +650,8 @@ const getLogindate = async () => {
         membership_no: memberInfo.membership_no,
         scheme_id: selectedScheme.scheme_id,
         deposit_type: depositType,
+        // The server checks the scheme belongs to this category
+        category: selectedScheme.category_id,
         deposit_amount: Number(depositAmount) || 0,
         period_months: Number(periodMonths) || 0,
         period_days: Number(periodDays) || 0,
@@ -817,13 +842,42 @@ const getLogindate = async () => {
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <div className="space-y-2">
-                      <Label>Deposit Scheme</Label>
-                      <Select onValueChange={handleSchemeSelect} disabled={!memberInfo}>
+                      <Label>Deposit Category</Label>
+                      <Select value={schemeCategory} onValueChange={handleCategorySelect} disabled={!memberInfo}>
                         <SelectTrigger>
-                          <SelectValue placeholder={!memberInfo ? "Search a member first" : "Select a deposit scheme"} />
+                          <SelectValue placeholder={!memberInfo ? "Search a member first" : "Select a deposit category"} />
                         </SelectTrigger>
                         <SelectContent>
-                          {schemes.map((s) => (
+                          {DEPOSIT_SCHEME_CATEGORIES.map((c) => (
+                            <SelectItem key={c.id} value={String(c.id)}>
+                              {c.name} ({schemes.filter((s) => Number(s.category_id) === c.id).length})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Deposit Scheme</Label>
+                      <Select
+                        value={selectedScheme ? String(selectedScheme.scheme_id) : ""}
+                        onValueChange={handleSchemeSelect}
+                        disabled={!memberInfo || !schemeCategory}
+                      >
+                        <SelectTrigger>
+                          <SelectValue
+                            placeholder={
+                              !memberInfo
+                                ? "Search a member first"
+                                : !schemeCategory
+                                  ? "Select a deposit category first"
+                                  : categorySchemes.length === 0
+                                    ? "No active schemes in this category"
+                                    : "Select a deposit scheme"
+                            }
+                          />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {categorySchemes.map((s) => (
                             <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>
                               {s.scheme_name} - {depositTypeLabel(s.deposit_type)}
                               {/* {s.scheme_name} - {depositTypeLabel(s.deposit_type)} ({s.interest_rate}%) */}
@@ -976,6 +1030,7 @@ const getLogindate = async () => {
                                   {appliedPolicy.compounding_frequency !== "NONE" && interestPayoutFrequency !== "ON_MATURITY"
                                     ? " (not applied: interest is paid out periodically)"
                                     : ""}
+                                  {" · "}Interest rounding: {labelOf(INTEREST_ROUNDING, appliedPolicy.interest_rounding)}
                                   {" · "}Premature closure:{" "}
                                   {appliedPolicy.premature_closure_allowed
                                     ? `allowed${appliedPolicy.premature_lock_in_days ? ` after ${appliedPolicy.premature_lock_in_days} days` : ""}, penal ${appliedPolicy.premature_penal_rate}% of interest`

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { requireRole } from "@/lib/auth/require-role"
 import { insertLoanSchemeFromMaster } from "@/lib/loan-scheme-import"
+import { findCategory } from "@/lib/deposit-scheme-categories"
 
 /* ── GET: master schemes + already-imported names ─────────────────── */
 export async function GET(req: NextRequest) {
@@ -125,7 +126,15 @@ export async function POST(req: NextRequest) {
 
     /* ── Deposits ─────────────────────────────────────────────────── */
     } else if (module === "deposits") {
-      // deposit_scheme_master uses interest_policy_id; deposit_schemes calls it interest_code
+      // deposit_scheme_master uses interest_policy_id; deposit_schemes calls it interest_code.
+      // The template's category comes with it (scripts/100_deposit_scheme_categories.sql)
+      const category = findCategory(m.category_id)
+      if (!category) {
+        return NextResponse.json(
+          { error: "This scheme template has no deposit scheme category. Set its category before importing it." },
+          { status: 400 }
+        )
+      }
       const { rows: idRows } = await pool.query(
         `SELECT COALESCE(MAX(scheme_id), 22000) + 1 AS next_id
            FROM deposit_schemes WHERE branch_id = $1`,
@@ -146,11 +155,11 @@ export async function POST(req: NextRequest) {
            auto_renewal_allowed, tds_applicable,
            deposit_gl_account, interest_payable_gl_account,
            interest_expense_gl_account, penal_interest_gl_account,
-           minimum_age, maximum_age, is_staff_only, scheme_status
+           minimum_age, maximum_age, is_staff_only, scheme_status, category_id
          ) VALUES (
            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
            $18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,
-           $33,$34,$35,$36
+           $33,$34,$35,$36,$37
          ) RETURNING *`,
         [
           branchId,
@@ -189,6 +198,7 @@ export async function POST(req: NextRequest) {
           Number(m.maximum_age) || 0,
           m.is_staff_only ?? false,
           m.scheme_status || "ACTIVE",
+          category.id,
         ]
       )
       newScheme = rows[0]

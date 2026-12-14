@@ -5,14 +5,14 @@
 // under /reports (filters, preview, print, PDF and Excel are that screen's own). Report data
 // is served by APIs scoped to the signed-in user's branch.
 
-import { Armchair } from "lucide-react"
+import { Armchair, TrendingDown } from "lucide-react"
 import { ModuleReportsPage, type ModuleReportCategory } from "@/components/module-reports/module-reports-page"
 import { reportHref } from "@/app/reports/_components/report-origin"
 
 const CATEGORIES: ModuleReportCategory[] = [
   {
     title: "Asset Registers",
-    description: "Statutory registers of the branch's fixed assets",
+    description: "Statutory registers and charts of the branch's fixed assets",
     icon: Armchair,
     color: "text-amber-700",
     bgColor: "bg-amber-50",
@@ -24,6 +24,13 @@ const CATEGORIES: ModuleReportCategory[] = [
         href: reportHref("/reports/fixed-assets/proforma-10", "fixed-assets"),
         icon: Armchair,
         filters: ["Branch", "Category", "From Date", "To Date"],
+      },
+      {
+        name: "Depreciation Chart (Proforma 11)",
+        description: "Opening cost and WDV, additions, assets sold or written off, depreciation and closing WDV of each asset group, with subtotals and grand total",
+        href: reportHref("/reports/fixed-assets/proforma-11", "fixed-assets"),
+        icon: TrendingDown,
+        filters: ["Branch", "From Date", "To Date"],
       },
     ],
   },

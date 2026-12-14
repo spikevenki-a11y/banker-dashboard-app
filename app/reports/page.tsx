@@ -34,6 +34,7 @@ const reportCategories = [
       { name: "Member List Report",    description: "Comprehensive list of all members with details",  href: "/reports/members?type=all" },
       { name: "Inactive Members Report", description: "Dormant and inactive accounts",                 href: "/reports/members?type=inactive" },
       { name: "Member KYC Status",     description: "KYC verification status of all members",          href: "/reports/members?type=kyc" },
+      { name: "Membership Register (Proforma 2)", description: "Particulars, nominee, share capital, borrowings and deposits of members registered in the period", href: "/reports/members/proforma-2" },
     ],
   },
   {
@@ -121,6 +122,7 @@ const reportCategories = [
     reports: [
       { name: "Share Register",         description: "Member shareholding details",                 href: "/reports/shares?type=register" },
       { name: "Share Transaction Report", description: "Share deposits and withdrawals by period",  href: "/reports/shares?type=transactions" },
+      { name: "Share Capital Ledger (Proforma 1)", description: "Member-wise shares allotted, redeemed and balance, with grand totals for all members", href: "/reports/shares/proforma-1" },
     ],
   },
   {
@@ -130,6 +132,7 @@ const reportCategories = [
     bgColor: "bg-amber-50",
     reports: [
       { name: "Furniture, Fittings and Moveable Assets Register (Proforma 10)", description: "Opening, purchases, disposals and closing balance (undepreciated) of moveable assets", href: "/reports/fixed-assets/proforma-10" },
+      { name: "Depreciation Chart (Proforma 11)", description: "Cost, written down value and depreciation of fixed assets by asset group, with subtotals and grand total", href: "/reports/fixed-assets/proforma-11" },
     ],
   },
 ]

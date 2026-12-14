@@ -145,6 +145,18 @@ describe("maturity rounding", () => {
     expect(roundToRupee(rupees("-101.01"), "RUPEE_DOWN")).toBe(-10200)
   })
 
+  it("rounds up to the rupee when asked, leaving whole rupees alone", () => {
+    expect(roundToRupee(rupees("125.01"), "RUPEE_UP")).toBe(12600)
+    expect(roundToRupee(rupees("125.00"), "RUPEE_UP")).toBe(12500)
+    expect(roundToRupee(rupees("-101.99"), "RUPEE_UP")).toBe(-10100)
+  })
+
+  it("rounds an exact rate fraction up to the rupee", () => {
+    // ₹12,500.40 × 1% × 365/365 = ₹125.004 exactly: up → ₹126 (not ₹125 via paise first)
+    expect(applyRate(rupees("12500.40"), 1, 365, 365, "RUPEE_UP")).toBe(12600)
+    expect(applyRate(rupees("12500"), 1, 365, 365, "RUPEE_UP")).toBe(12500)
+  })
+
   it("compounds and rounds once", () => {
     // ₹10,000 at 8% compounded quarterly for 1 year: 10000 × 1.02^4 = 10824.3216
     expect(compound(rupees("10000"), 8, 4, 4)).toBe(1082432)

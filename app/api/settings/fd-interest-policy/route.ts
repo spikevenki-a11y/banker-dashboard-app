@@ -12,6 +12,7 @@ import {
   planSupersede,
 } from "@/lib/fd-interest-policy"
 import { formatDate } from "@/lib/date-format"
+import { findCategory, isInterestPolicyScheme } from "@/lib/deposit-scheme-categories"
 
 // Fixed Deposit interest policies for the user's branch.
 // GET: current version of every policy.
@@ -47,15 +48,25 @@ export async function POST(req: Request) {
   try {
     await client.query("BEGIN")
 
-    // Scheme must be an active term deposit scheme of this branch
+    // Scheme must be an active term deposit scheme of this branch, in a category interest
+    // policies apply to (Locker Deposit, Term Deposit – Non-Cumulative / Cumulative)
     const { rows: schemes } = await client.query(
-      `SELECT scheme_id FROM deposit_schemes
-        WHERE scheme_id = $1 AND branch_id = $2 AND scheme_status = 'ACTIVE' AND deposit_type IN ('TERM', 'T')`,
+      `SELECT scheme_id, category_id, deposit_type FROM deposit_schemes
+        WHERE scheme_id = $1 AND branch_id = $2 AND scheme_status = 'ACTIVE'`,
       [terms.scheme_id, session.branch]
     )
-    if (schemes.length === 0) {
+    if (schemes.length === 0 || !isInterestPolicyScheme(schemes[0])) {
       await client.query("ROLLBACK")
-      return NextResponse.json({ error: "Please select an active fixed deposit scheme." }, { status: 400 })
+      return NextResponse.json(
+        { error: "Please select an active Locker Deposit or Term Deposit (Non-Cumulative / Cumulative) scheme." },
+        { status: 400 }
+      )
+    }
+    // Added from a category: the scheme must belong to it
+    const wanted = body?.category ? findCategory(body.category) : null
+    if (body?.category && (!wanted || wanted.id !== Number(schemes[0].category_id))) {
+      await client.query("ROLLBACK")
+      return NextResponse.json({ error: `The selected scheme is not a ${wanted ? wanted.name : "valid category"} scheme.` }, { status: 400 })
     }
 
     // One policy at a time per scheme, period and tenure (lock the branch's policies while checking)

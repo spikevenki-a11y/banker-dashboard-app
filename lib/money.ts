@@ -18,7 +18,7 @@
 export type Paise = number & { readonly __unit: "paise" }
 
 /** How a calculated amount is rounded. All modes are applied to the exact value, once. */
-export type Rounding = "PAISA" | "RUPEE" | "RUPEE_DOWN"
+export type Rounding = "PAISA" | "RUPEE" | "RUPEE_DOWN" | "RUPEE_UP"
 
 export class MoneyError extends Error {
   constructor(message: string) {
@@ -99,6 +99,11 @@ function divFloor(n: bigint, d: bigint): bigint {
   return n < ZERO && q * d !== n ? q - ONE : q
 }
 
+/** n / d rounded up (towards +∞). */
+function divCeil(n: bigint, d: bigint): bigint {
+  return -divFloor(-n, d)
+}
+
 /** Rounds the exact paise amount n / d according to `rounding`. */
 function roundFraction(n: bigint, d: bigint, rounding: Rounding): Paise {
   switch (rounding) {
@@ -108,6 +113,8 @@ function roundFraction(n: bigint, d: bigint, rounding: Rounding): Paise {
       return bigToPaise(divHalfEven(n, d * PAISE_PER_RUPEE) * PAISE_PER_RUPEE)
     case "RUPEE_DOWN":
       return bigToPaise(divFloor(n, d * PAISE_PER_RUPEE) * PAISE_PER_RUPEE)
+    case "RUPEE_UP":
+      return bigToPaise(divCeil(n, d * PAISE_PER_RUPEE) * PAISE_PER_RUPEE)
   }
 }
 
@@ -202,8 +209,8 @@ export function divideBy(p: Paise, n: number): Paise {
   return bigToPaise(divHalfEven(BigInt(p), BigInt(n)))
 }
 
-/** Rounds an amount already in paise to whole rupees (half to even, or down). */
-export function roundToRupee(p: Paise, mode: "RUPEE" | "RUPEE_DOWN" = "RUPEE"): Paise {
+/** Rounds an amount already in paise to whole rupees (half to even, down, or up). */
+export function roundToRupee(p: Paise, mode: "RUPEE" | "RUPEE_DOWN" | "RUPEE_UP" = "RUPEE"): Paise {
   return roundFraction(BigInt(p), ONE, mode)
 }
 
@@ -277,11 +284,38 @@ export function compound(
   const rate = Number(annualRatePercent)
   if (!Number.isFinite(rate) || !(periodsPerYear > 0)) throw new MoneyError("Invalid compounding")
   const gross = p * Math.pow(1 + rate / (100 * periodsPerYear), periods)
+  return asPaise(roundFloat(gross, rounding))
+}
+
+/**
+ * Compound interest alone: p × ((1 + rate%/periodsPerYear)^periods − 1), rounded once.
+ * Used where the interest (not the maturity amount) is what gets rounded.
+ */
+export function compoundInterest(
+  p: Paise,
+  annualRatePercent: string | number,
+  periodsPerYear: number,
+  periods: number,
+  rounding: Rounding = "PAISA"
+): Paise {
+  const rate = Number(annualRatePercent)
+  if (!Number.isFinite(rate) || !(periodsPerYear > 0)) throw new MoneyError("Invalid compounding")
+  const interest = p * (Math.pow(1 + rate / (100 * periodsPerYear), periods) - 1)
+  // Within 1e-6 paise of a whole paisa: snap to it, so floating-point noise
+  // (12500.0000000001) never pushes an exact amount up (or down) a whole rupee
+  const snapped = Math.abs(interest - Math.round(interest)) < 1e-6 ? Math.round(interest) : interest
+  return asPaise(roundFloat(snapped, rounding))
+}
+
+/** Rounds a floating-point paise amount to `rounding`'s unit (ties to even for PAISA/RUPEE). */
+function roundFloat(paise: number, rounding: Rounding): number {
   const unit = rounding === "PAISA" ? 1 : 100
-  const q = gross / unit
+  const q = paise / unit
   let whole: number
   if (rounding === "RUPEE_DOWN") {
     whole = Math.floor(q)
+  } else if (rounding === "RUPEE_UP") {
+    whole = Math.ceil(q)
   } else {
     const f = Math.floor(q)
     const diff = q - f

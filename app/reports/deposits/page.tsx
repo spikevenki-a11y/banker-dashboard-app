@@ -18,6 +18,7 @@ import { openPrintWindow } from "../_components/open-print-window"
 import { downloadPdf } from "../_components/download-pdf"
 import { formatCurrency as fmt } from "@/lib/number-format"
 import { reportBackHref } from "../_components/report-origin"
+import { DEPOSIT_SCHEME_CATEGORIES, findCategory } from "@/lib/deposit-scheme-categories"
 
 const fmtDate = (d: string | null) =>
   d ? formatDate(d) : "—"
@@ -43,7 +44,10 @@ function DepositsReportContent() {
   const [toDate, setToDate] = useState("")
   const [reportDate, setReportDate] = useState("")
   const [schemeId, setSchemeId] = useState("")
-  const [schemes, setSchemes] = useState<{ scheme_id: number; scheme_name: string }[]>([])
+  const [schemes, setSchemes] = useState<{ scheme_id: number; scheme_name: string; category_id: number }[]>([])
+  // Deposit scheme category; narrows both the scheme list and the report
+  const [categoryId, setCategoryId] = useState(searchParams.get("category") ? String(findCategory(searchParams.get("category"))?.id ?? "all") : "all")
+  const reportSchemes = categoryId === "all" ? schemes : schemes.filter(s => String(s.category_id) === categoryId)
   const [rows, setRows] = useState<any[]>([])
   const [summary, setSummary] = useState<any>(null)
   const [loading, setLoading] = useState(false)
@@ -72,6 +76,7 @@ function DepositsReportContent() {
       if ((tab === "maturity" || tab === "outstanding") && schemeId && schemeId !== "all") {
         p.set("scheme_id", schemeId)
       }
+      if (categoryId !== "all") p.set("category", categoryId)
       const res = await fetch(`/api/reports/deposits?${p}`, { credentials: "include" })
       const data = await res.json()
       if (!res.ok) { setError(data.error || "Failed to load report"); return }
@@ -90,6 +95,12 @@ function DepositsReportContent() {
   }
 
   function getDateRangeLabel() {
+    const label = getFilterLabel()
+    const cat = categoryId !== "all" ? findCategory(categoryId)?.name : undefined
+    return cat ? [`Category: ${cat}`, label].filter(Boolean).join("  ·  ") : label
+  }
+
+  function getFilterLabel() {
     const schemeName = schemeId && schemeId !== "all"
       ? schemes.find(s => String(s.scheme_id) === schemeId)?.scheme_name
       : undefined
@@ -167,6 +178,28 @@ function DepositsReportContent() {
                 {activeTab === "maturity" && !fromDate && !toDate && (
                   <p className="text-xs text-muted-foreground self-end pb-2">Defaults to next 90 days</p>
                 )}
+                <div className="space-y-1">
+                  <Label className="text-xs">Category</Label>
+                  <Select
+                    value={categoryId}
+                    onValueChange={v => {
+                      setCategoryId(v)
+                      // A scheme from another category no longer applies
+                      if (schemeId && schemeId !== "all" && v !== "all" &&
+                          String(schemes.find(s => String(s.scheme_id) === schemeId)?.category_id) !== v) setSchemeId("")
+                    }}
+                  >
+                    <SelectTrigger className="w-60">
+                      <SelectValue placeholder="All Categories" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Categories</SelectItem>
+                      {DEPOSIT_SCHEME_CATEGORIES.map(c => (
+                        <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
                 {activeTab === "maturity" && (
                   <div className="space-y-1">
                     <Label className="text-xs">Scheme</Label>
@@ -176,7 +209,7 @@ function DepositsReportContent() {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">All Schemes</SelectItem>
-                        {schemes.map(s => (
+                        {reportSchemes.map(s => (
                           <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>{s.scheme_name}</SelectItem>
                         ))}
                       </SelectContent>
@@ -197,7 +230,7 @@ function DepositsReportContent() {
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="all">All Schemes</SelectItem>
-                          {schemes.map(s => (
+                          {reportSchemes.map(s => (
                             <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>{s.scheme_name}</SelectItem>
                           ))}
                         </SelectContent>

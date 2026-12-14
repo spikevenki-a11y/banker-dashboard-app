@@ -46,7 +46,7 @@ const settingsCards = [
   {
     id: "fd-interest-policy",
     title: "Interest Policy Configuration",
-    description: "Fixed deposit interest policies: rates by tenure and age, compounding, premature and maturity rules",
+    description: "Interest policies by deposit category (Locker, Term Deposit Non-Cumulative / Cumulative): rates by tenure and age, compounding, interest rounding, premature rules",
     icon: Landmark,
     color: "text-teal-600",
     bgColor: "bg-teal-50",
