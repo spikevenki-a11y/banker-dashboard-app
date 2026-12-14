@@ -5,7 +5,7 @@
 // existing report screen (filters, preview, print and PDF are those screens' own).
 // Report data is served by the existing APIs, scoped to the signed-in user's branch.
 
-import { AlertTriangle, BellRing, CheckCircle2, CreditCard, FileSignature, FileText, HandCoins, Scale } from "lucide-react"
+import { AlertTriangle, BellRing, BookOpenCheck, CheckCircle2, CreditCard, FileSignature, FileText, HandCoins, Scale } from "lucide-react"
 import { ModuleReportsPage, type ModuleReportCategory } from "@/components/module-reports/module-reports-page"
 import { reportHref } from "@/app/reports/_components/report-origin"
 
@@ -46,6 +46,13 @@ const CATEGORIES: ModuleReportCategory[] = [
         description: "Fully repaid and closed loans",
         href: loanReport("closure"),
         icon: CheckCircle2,
+        filters: ["From Date", "To Date"],
+      },
+      {
+        name: "Accounts Opened and Closed Register (Proforma 23)",
+        description: "Loan accounts opened (disbursed) and closed in a period, scheme-wise, with accounts subsisting and totals",
+        href: reportHref("/reports/accounts-register", "loans", { module: "loans" }),
+        icon: BookOpenCheck,
         filters: ["From Date", "To Date"],
       },
     ],

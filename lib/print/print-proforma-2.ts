@@ -15,7 +15,7 @@ import { printHtml } from "./print-html"
 import { heightMm, measureInIframe } from "./paged-measure"
 
 /** One photo as a data: URL (same checks as fetchMemberPhoto); undefined when unavailable. */
-async function photoDataUrl(id: string): Promise<string | undefined> {
+export async function photoDataUrl(id: string): Promise<string | undefined> {
   try {
     const res = await fetch(`/api/customers/documents/file?id=${encodeURIComponent(id)}`, { credentials: "include" })
     if (!res.ok) return undefined

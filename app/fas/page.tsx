@@ -6,6 +6,7 @@ import { Calculator, ShieldCheck, TrendingDown, Users, Wallet, PiggyBank, Receip
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 import { useAuth } from "@/lib/auth-context"
 import { canAccessPage } from "@/lib/auth/role-access"
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
 export default function FASPage() {
   const router = useRouter()
@@ -16,9 +17,12 @@ export default function FASPage() {
   return (
     <DashboardWrapper>
       <div className="p-8">
-        <div className="mb-6">
-          <h1 className="text-3xl font-bold text-foreground">FAS</h1>
-          <p className="text-muted-foreground">Financial Accounting System</p>
+        <div className="mb-6 flex items-start gap-4">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-3xl font-bold text-foreground">FAS</h1>
+            <p className="text-muted-foreground">Financial Accounting System</p>
+          </div>
+          <ModuleReportsButton href="/fas/reports" />
         </div>
 
         <div className="grid gap-6 md:grid-cols-2">
@@ -130,6 +134,8 @@ export default function FASPage() {
             </CardContent>
           </Card>
 
+          {/* Journal Entries is for audit: shown only to roles with audit access, as the Audit card below */}
+          {showAudit && (
           <Card className="cursor-pointer transition-shadow hover:shadow-lg">
             <CardHeader className="flex flex-row items-center justify-between pb-2">
               <CardTitle className="text-sm font-medium">Journal Entries</CardTitle>
@@ -141,6 +147,7 @@ export default function FASPage() {
               </p>
             </CardContent>
           </Card>
+          )}
 
           {showAudit && (
           <Card className="cursor-pointer transition-shadow hover:shadow-lg" onClick={() => router.push("/audit")}>

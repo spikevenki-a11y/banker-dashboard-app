@@ -5,7 +5,7 @@
 // existing report screen (filters, preview, print and PDF are those screens' own).
 // Report data is served by the existing APIs, scoped to the signed-in user's branch.
 
-import { ArrowDownLeft, ArrowUpRight, BookOpen, Calculator, Moon, Percent, Repeat, Scale, Wallet } from "lucide-react"
+import { ArrowDownLeft, ArrowUpRight, BookOpen, BookOpenCheck, Calculator, Moon, NotebookText, Percent, Repeat, Scale, Wallet } from "lucide-react"
 import { ModuleReportsPage, type ModuleReportCategory } from "@/components/module-reports/module-reports-page"
 import { reportHref } from "@/app/reports/_components/report-origin"
 
@@ -28,6 +28,13 @@ const CATEGORIES: ModuleReportCategory[] = [
         filters: ["Account Number", "From Date", "To Date"],
       },
       {
+        name: "Savings Account Ledger (Proforma 3)",
+        description: "Ledger of one savings account: passed transactions, balances, monthly minimum balance and interest",
+        href: reportHref("/reports/savings/proforma-3", "savings", {}),
+        icon: NotebookText,
+        filters: ["Account Number", "From Date", "To Date"],
+      },
+      {
         name: "Savings Balance Report",
         description: "Outstanding balance of every active savings account, with member and scheme",
         href: savingsReport("outstanding"),
@@ -40,6 +47,13 @@ const CATEGORIES: ModuleReportCategory[] = [
         href: savingsReport("dormant"),
         icon: Moon,
         filters: [],
+      },
+      {
+        name: "Accounts Opened and Closed Register (Proforma 23)",
+        description: "Savings accounts opened and closed in a period, scheme-wise, with accounts subsisting and totals",
+        href: reportHref("/reports/accounts-register", "savings", { module: "savings" }),
+        icon: BookOpenCheck,
+        filters: ["From Date", "To Date"],
       },
     ],
   },
