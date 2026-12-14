@@ -5,7 +5,7 @@
 // existing report screen (filters, preview, print and PDF are those screens' own).
 // Report data is served by the existing APIs, scoped to the signed-in user's branch.
 
-import { BookOpenCheck, CalendarClock, PiggyBank, Scale, XCircle } from "lucide-react"
+import { BookOpenCheck, CalendarCheck, CalendarClock, HandCoins, NotebookText, PiggyBank, Scale, XCircle } from "lucide-react"
 import { ModuleReportsPage, type ModuleReportCategory } from "@/components/module-reports/module-reports-page"
 import { reportHref } from "@/app/reports/_components/report-origin"
 
@@ -47,6 +47,34 @@ const CATEGORIES: ModuleReportCategory[] = [
         href: reportHref("/reports/accounts-register", "deposits", { module: "term-deposit" }),
         icon: BookOpenCheck,
         filters: ["From Date", "To Date"],
+      },
+      {
+        name: "Deposit Ledger (Proforma 4)",
+        description: "Ledger of one term or recurring deposit: particulars, lien, nominee, passed transactions with balances and progressive interest",
+        href: reportHref("/reports/deposits/proforma-4", "deposits"),
+        icon: NotebookText,
+        filters: ["Account Number", "From Date", "To Date"],
+      },
+      {
+        name: "Deposit Ledger – Reinvestment Deposit (Proforma 4)",
+        description: "Ledger of one reinvestment (cumulative) deposit: particulars, lien, nominee, passed transactions with balances and progressive interest",
+        href: reportHref("/reports/deposits/proforma-4", "deposits", { kind: "reinvestment" }),
+        icon: NotebookText,
+        filters: ["Account Number", "From Date", "To Date"],
+      },
+      {
+        name: "Monthly Interest Payment Register (Proforma 22)",
+        description: "Interest paid on monthly-interest fixed deposits in a period, deposit by deposit, with the Total Interest Paid",
+        href: reportHref("/reports/deposits/proforma-22", "deposits"),
+        icon: HandCoins,
+        filters: ["Scheme", "F.D. No.", "From Date", "To Date"],
+      },
+      {
+        name: "Maturity Register (Proforma 25)",
+        description: "Term, recurring and reinvestment deposits maturing in a period: amount payable on maturity, amount paid and balance, with type-wise subtotals",
+        href: reportHref("/reports/deposits/proforma-25", "deposits"),
+        icon: CalendarCheck,
+        filters: ["Deposit Type", "From Date", "To Date"],
       },
     ],
   },

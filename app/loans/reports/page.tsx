@@ -5,7 +5,7 @@
 // existing report screen (filters, preview, print and PDF are those screens' own).
 // Report data is served by the existing APIs, scoped to the signed-in user's branch.
 
-import { AlertTriangle, BellRing, BookOpenCheck, CheckCircle2, CreditCard, FileSignature, FileText, HandCoins, Scale } from "lucide-react"
+import { AlertTriangle, BarChart3, BellRing, BookOpenCheck, CheckCircle2, CreditCard, FileSignature, FileText, HandCoins, NotebookText, Scale, Signature, Users, Vault } from "lucide-react"
 import { ModuleReportsPage, type ModuleReportCategory } from "@/components/module-reports/module-reports-page"
 import { reportHref } from "@/app/reports/_components/report-origin"
 
@@ -54,6 +54,43 @@ const CATEGORIES: ModuleReportCategory[] = [
         href: reportHref("/reports/accounts-register", "loans", { module: "loans" }),
         icon: BookOpenCheck,
         filters: ["From Date", "To Date"],
+      },
+      {
+        name: "MT/LT Disbursement cum Loan Ledger (Proforma 9)",
+        description: "Ledger of medium and long term loans: particulars, disbursements, recoveries, balances, products and interest due / received",
+        href: reportHref("/reports/loans/proforma-9", "loans"),
+        icon: NotebookText,
+        filters: ["Scheme", "Loan", "From Date", "To Date"],
+      },
+      {
+        name: "Gold Stock Register (Proforma 24)",
+        description: "Gold bags lodged in and withdrawn from the safe against jewel loans, with the bags in the safe",
+        href: reportHref("/reports/loans/proforma-24", "loans"),
+        icon: Vault,
+        filters: ["Scheme", "From Date", "To Date"],
+      },
+      {
+        name: "Register for Acknowledgement of Debt (Proforma 26)",
+        description: "Loans outstanding at the end of the financial year, for the borrowers' and sureties' acknowledgement",
+        href: reportHref("/reports/loans/proforma-26", "loans"),
+        icon: Signature,
+        filters: ["Scheme", "From Date", "To Date"],
+      },
+    ],
+  },
+  {
+    title: "MIS Reports",
+    description: "Statutory MIS annexures on loans",
+    icon: BarChart3,
+    color: "text-violet-600",
+    bgColor: "bg-violet-50",
+    reports: [
+      {
+        name: "MIS Annexure V – MT and LT Loans Issued by Category of Borrowers",
+        description: "Medium and long term loans disbursed in the year, purpose-wise, with SC/ST, minority and women borrowers",
+        href: reportHref("/reports/mis/annexure-5", "loans"),
+        icon: Users,
+        filters: ["Scheme", "From Date", "To Date"],
       },
     ],
   },
