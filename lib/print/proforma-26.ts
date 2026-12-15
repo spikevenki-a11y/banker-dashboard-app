@@ -77,7 +77,7 @@ export function registerRowsHtml(d: Proforma26Data): string[] {
   for (const grp of g.groups) {
     for (const r of grp.rows) {
       out.push(
-        `<tr><td class="r">${r.sno}</td><td class="r">${esc(r.membershipNo)}</td><td>${esc(r.borrower)}</td><td class="r">${esc(r.loanNo)}</td><td>${esc(r.typeOfLoan)}</td><td class="r">${amt(r.outstanding)}</td><td></td><td></td></tr>`
+        `<tr><td class="r">${r.sno}</td><td class="r mno">${esc(r.membershipNo)}</td><td>${esc(r.borrower)}</td><td class="r">${esc(r.loanNo)}</td><td>${esc(r.typeOfLoan)}</td><td class="r">${amt(r.outstanding)}</td><td></td><td></td></tr>`
       )
     }
     if (sub) out.push(`<tr class="sub"><td></td><td></td><td>${esc(subtotalText(grp.label))}</td><td></td><td></td><td class="r">${amt(grp.total)}</td><td></td><td></td></tr>`)
@@ -148,6 +148,8 @@ const STYLE = `<style>
   .reg thead th { font-weight: 700; text-align: center; vertical-align: middle; }
   .reg tr.h1 th, .reg tr.h2 th { height: 6.35mm; line-height: 1.05; }
   .reg td.r { white-space: nowrap; }
+  /* membership numbers run to 15 digits: wrap inside the column rather than over the name */
+  .reg td.r.mno { white-space: normal; overflow-wrap: anywhere; word-break: break-all; }
   .reg tr.nil td { font-style: italic; }
   .reg tr.sub td, .reg tr.tot td { font-weight: 700; }
 

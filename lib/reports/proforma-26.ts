@@ -247,7 +247,7 @@ export function buildRegister(input: P26Loan[], asOn: string): P26Register {
   if (rej.length) notes.push(`${nf(rej.length)} transaction(s) up to the As on date were rejected in voucher verification and are not counted.`)
   if (migratedLoans) notes.push(`${nf(migratedLoans)} loan(s) rest on migrated transactions that have no GL voucher; they are taken as the balance brought in.`)
   if (credit.length) notes.push(`${nf(credit.length)} loan(s) have a credit balance on the As on date and are not listed: ${credit.slice(0, 10).map((c) => `${c.loanNo} (${amt(c.balance)})`).join(", ")}${credit.length > 10 ? ", …" : ""}.`)
-  if (mismatch.length) notes.push(`${nf(mismatch.length)} loan(s) with no transaction after the As on date have a ledger balance that differs from the loan master balance: ${mismatch.slice(0, 10).map((m) => `${m.loanNo} (ledger ${amt(m.ledger)}, master ${amt(m.master)})`).join(", ")}${mismatch.length > 10 ? ", …" : ""}.`)
+  if (mismatch.length) notes.push(`${nf(mismatch.length)} loan(s) with no transaction after the As on date have a ledger balance that differs from the loan master balance (the loan master is updated when a transaction is entered, before its voucher is passed or rejected): ${mismatch.slice(0, 10).map((m) => `${m.loanNo} (ledger ${amt(m.ledger)}, master ${amt(m.master)})`).join(", ")}${mismatch.length > 10 ? ", …" : ""}.`)
   if (!reconciled) notes.push("The loan type subtotals do not add up to the grand total.")
 
   return { asOn, groups, total, count: sno, reconciled, excluded, credit, mismatch, migratedLoans, notes }

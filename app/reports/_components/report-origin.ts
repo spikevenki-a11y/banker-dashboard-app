@@ -13,6 +13,7 @@ export const REPORT_ORIGINS = {
   loans: "/loans/reports",
   lockers: "/lockers/reports",
   "fixed-assets": "/bank-level/fixed-assets/reports",
+  borrowings: "/bank-level/borrowings/reports",
   "bank-level": "/bank-level/reports",
   fas: "/fas/reports",
   bot: "/report-bot",
