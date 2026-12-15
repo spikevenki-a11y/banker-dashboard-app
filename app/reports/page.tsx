@@ -23,6 +23,7 @@ import {
   Armchair,
   KeyRound,
   BarChart3,
+  Landmark,
 } from "lucide-react"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 
@@ -96,6 +97,15 @@ const reportCategories = [
     bgColor: "bg-violet-50",
     reports: [
       { name: "MIS Annexure V – MT and LT Loans Issued by Category of Borrowers", description: "Medium and long term loans disbursed in the year, purpose-wise, with SC/ST, minority and women borrowers", href: "/reports/mis/annexure-5" },
+    ],
+  },
+  {
+    title: "Borrowing Reports",
+    icon: Landmark,
+    color: "text-amber-700",
+    bgColor: "bg-amber-50",
+    reports: [
+      { name: "Borrowings Ledger (Proforma 5)", description: "Drawals, repayments, balances, products and interest due / paid on the society's borrowings, borrowing type-wise", href: "/reports/borrowings/proforma-5" },
     ],
   },
   {
