@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { getSession } from "@/lib/auth/session"
+import { dayBookLinesQuery } from "@/lib/reports/day-book"
 
 export async function GET(req: NextRequest) {
   const session = await getSession()
@@ -205,48 +206,12 @@ export async function GET(req: NextRequest) {
         // APPROVED / PASSED / POSTED are accepted as the same "passed" state.
         // Pending, Rejected, Cancelled, etc. are excluded here, so totals use passed vouchers only.
         //
-        // Lines are grouped under their Parent Head (the posted account's parent in the
-        // Chart of Accounts), ordered as the COA tree shows them: depth-first, siblings by
-        // account code — the same sequence as Settings → Chart of Accounts.
-        const { rows: data } = await pool.query(`
-          WITH RECURSIVE coa_tree AS (
-            SELECT accountcode, ARRAY[accountcode] AS sort_path
-            FROM chart_of_accounts
-            WHERE branch_id = $1 AND COALESCE(parentaccountcode, 0) = 0
-            UNION ALL
-            SELECT c.accountcode, t.sort_path || c.accountcode
-            FROM chart_of_accounts c
-            JOIN coa_tree t ON c.parentaccountcode = t.accountcode
-            WHERE c.branch_id = $1 AND NOT c.accountcode = ANY(t.sort_path)
-          )
-          SELECT
-            gb.business_date,
-            gb.batch_id,
-            gb.voucher_id  AS voucher_no,
-            gb.voucher_type,
-            gb.status,
-            gbl.accountcode,
-            coa.accountname,
-            ph.accountcode AS parent_head_code,
-            ph.accountname AS parent_head_name,
-            gbl.narration,
-            gbl.debit_amount,
-            gbl.credit_amount
-          FROM gl_batch_lines gbl
-          JOIN gl_batches gb
-            ON gbl.branch_id = gb.branch_id AND gbl.batch_id = gb.batch_id
-          LEFT JOIN chart_of_accounts coa
-            ON coa.accountcode = gbl.accountcode AND coa.branch_id = gbl.branch_id
-          LEFT JOIN chart_of_accounts ph
-            ON ph.branch_id = gbl.branch_id
-           AND ph.accountcode = COALESCE(NULLIF(coa.parentaccountcode, 0), gbl.accountcode)
-          LEFT JOIN coa_tree pt ON pt.accountcode = ph.accountcode
-          WHERE gbl.branch_id = $1
-            AND gb.business_date::date = $2::date
-            AND UPPER(TRIM(gb.status)) = ANY($3::text[])
-          ORDER BY pt.sort_path NULLS LAST, ph.accountcode NULLS LAST,
-                   gb.batch_id, gbl.accountcode
-        `, [branchId, dayDate, ["COMPLETED", "APPROVED", "PASSED", "POSTED"]])
+        // Lines are grouped Category → Scheme (Loans, Savings, Deposits by scheme master;
+        // everything else under "Other Transactions" by posted GL / Parent Head), in Chart of
+        // Accounts order within each group — the same grouping as the printed Day Book
+        // (lib/reports/day-book.ts). The cash account's own lines are listed here too.
+        const dayQuery = dayBookLinesQuery(branchId, dayDate)
+        const { rows: data } = await pool.query(dayQuery.text, dayQuery.values)
         rows = data
         const totDR = data.reduce((s: number, r: any) => s + Number(r.debit_amount || 0), 0)
         const totCR = data.reduce((s: number, r: any) => s + Number(r.credit_amount || 0), 0)

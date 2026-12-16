@@ -7,6 +7,11 @@
  * generated on / by), so the on-screen preview, the printed copy and the PDF show the same
  * pages. Follows the bank's updated Day Book format; black on white (subtotal rows in brown, the opening balance row in green), the logo keeps its colours.
  *
+ * Rows are grouped Category → Scheme / Subhead → lines: each category (LOANS, SAVINGS, DEPOSITS
+ * by scheme; BORROWINGS, INVESTMENTS by subhead; SUNDRY DEBTORS, SUNDRY CREDITORS by ledger;
+ * OTHER TRANSACTIONS), numbered in order, has a heading, one group per scheme / subhead /
+ * ledger with its own total, then the category total. Grand totals and the cash balance cover every line, as before.
+ *
  * Page breaks come from a DayBookLayout: real heights measured in the browser
  * (measureDayBookLayout in print-day-book.ts), or estimates when none are given.
  */
@@ -17,6 +22,8 @@ export type DayBookLine = {
   voucherNo: number | string
   accountNo?: string
   particulars: string
+  /** Posted GL, shown under the particulars when a scheme group mixes heads (principal / interest) */
+  head?: string
   receiptCash: number
   receiptTransfer: number
   paymentCash: number
@@ -24,6 +31,9 @@ export type DayBookLine = {
 }
 
 export type DayBookGroup = { code?: string; name: string; lines: DayBookLine[] }
+
+/** A transaction category (Loans, Savings, Deposits, Other Transactions) and its scheme groups. */
+export type DayBookSection = { key?: string; title: string; groups: DayBookGroup[] }
 
 export type DayBookData = {
   date: string // YYYY-MM-DD
@@ -33,7 +43,10 @@ export type DayBookData = {
   regionOffice?: string
   generatedBy?: string
   generatedOn?: Date
-  groups: DayBookGroup[]
+  /** Category → Scheme groups (what /api/reports/day-book returns) */
+  sections?: DayBookSection[]
+  /** Flat groups without categories (older callers); used only when sections is not given */
+  groups?: DayBookGroup[]
   openingBalance: number
   closingBalance?: number // defaults to opening + cash receipts − cash payments
 }
@@ -112,7 +125,8 @@ export type DayBookLayout = {
   theadMm: number
   /** Grand totals, opening / closing balance, closing cash in words and signatures (kept together) */
   closingMm: number
-  /** Height of every table row, in order (group headings, lines, subtotals; or the "no vouchers" row) */
+  /** Height of every table row, in order (category headings, group headings, lines, subtotals,
+   *  category totals; or the "no vouchers" row) */
   rowMm: number[]
 }
 
@@ -120,21 +134,41 @@ export type DayBookLayout = {
 const SAFETY_MM = 2
 
 type Item =
-  | { kind: "group"; g: number }
-  | { kind: "line"; g: number; i: number }
-  | { kind: "sub"; g: number }
+  | { kind: "cat"; s: number }
+  | { kind: "group"; s: number; g: number }
+  | { kind: "line"; s: number; g: number; i: number }
+  | { kind: "sub"; s: number; g: number }
+  | { kind: "catTotal"; s: number }
   | { kind: "empty" }
 
-/** Every table row in order: each group's heading, its lines, then its subtotal. */
+/** The report's sections; flat groups (no sections given) become one untitled section. */
+function sectionsOf(d: DayBookData): DayBookSection[] {
+  if (d.sections) return d.sections.filter((s) => s.groups.length > 0)
+  return d.groups && d.groups.length ? [{ title: "", groups: d.groups }] : []
+}
+
+/**
+ * Every table row in order: per category its heading, then per scheme the scheme heading,
+ * its lines and its total, then the category total. An untitled section has no heading or total.
+ */
 function itemsOf(d: DayBookData): Item[] {
-  if (d.groups.length === 0) return [{ kind: "empty" }]
+  const sections = sectionsOf(d)
+  if (sections.length === 0) return [{ kind: "empty" }]
   const out: Item[] = []
-  d.groups.forEach((g, gi) => {
-    out.push({ kind: "group", g: gi })
-    g.lines.forEach((_, i) => out.push({ kind: "line", g: gi, i }))
-    out.push({ kind: "sub", g: gi })
+  sections.forEach((sec, si) => {
+    if (sec.title) out.push({ kind: "cat", s: si })
+    sec.groups.forEach((g, gi) => {
+      out.push({ kind: "group", s: si, g: gi })
+      g.lines.forEach((_, i) => out.push({ kind: "line", s: si, g: gi, i }))
+      out.push({ kind: "sub", s: si, g: gi })
+    })
+    if (sec.title) out.push({ kind: "catTotal", s: si })
   })
   return out
+}
+
+function lineOf(d: DayBookData, it: { s: number; g: number; i: number }): DayBookLine {
+  return sectionsOf(d)[it.s].groups[it.g].lines[it.i]
 }
 
 /** Rough heights, used only when no measured layout is given (e.g. outside a browser). */
@@ -143,13 +177,17 @@ export function estimateDayBookLayout(d: DayBookData): DayBookLayout {
     bodyMm: DAY_BOOK_PAGE.heightMm - 2 * DAY_BOOK_PAGE.marginYMm - (d.branchName ? 42 : 36), // header ≈ 31mm (25mm without the branch line), footer ≈ 11mm
     theadMm: 15,
     closingMm: 45,
-    rowMm: itemsOf(d).map((it) => (it.kind === "empty" ? 14 : it.kind === "line" ? 4.2 : 5)),
+    rowMm: itemsOf(d).map((it) =>
+      it.kind === "empty" ? 14
+      : it.kind === "line" ? (lineOf(d, it).head ? 7.6 : 4.2)
+      : it.kind === "cat" || it.kind === "catTotal" ? 5.8
+      : 5),
   }
 }
 
 /**
- * Splits the rows into pages. A group heading never ends a page on its own (it moves
- * with its first line), and the closing block (totals, words, signatures) stays whole.
+ * Splits the rows into pages. A category or scheme heading never ends a page on its own (it
+ * moves with the rows under it), and the closing block (totals, words, signatures) stays whole.
  */
 export function paginateDayBook(d: DayBookData, layout: DayBookLayout): { items: Item[]; closing: boolean }[] {
   const items = itemsOf(d)
@@ -166,8 +204,11 @@ export function paginateDayBook(d: DayBookData, layout: DayBookLayout): { items:
   items.forEach((it, k) => {
     const h = layout.rowMm[k] ?? 4.2
     const head = page.items.length === 0 ? layout.theadMm : 0
-    // A heading needs room for itself and the row after it
-    const need = h + head + (it.kind === "group" ? layout.rowMm[k + 1] ?? 4.2 : 0)
+    // A scheme heading needs room for its first line; a category heading for its first
+    // scheme heading and that scheme's first line
+    const follow = it.kind === "group" ? 1 : it.kind === "cat" ? 2 : 0
+    let need = h + head
+    for (let f = 1; f <= follow; f++) need += layout.rowMm[k + f] ?? 4.2
     if (used + need > room && page.items.length > 0) next()
     used += h + (page.items.length === 0 ? layout.theadMm : 0)
     page.items.push(it)
@@ -194,11 +235,18 @@ const THEAD = `<thead>
 
 type Sums = { rc: number; rt: number; pc: number; pt: number }
 
+const ZERO: Sums = { rc: 0, rt: 0, pc: 0, pt: 0 }
+const addSums = (a: Sums, b: Sums): Sums => ({ rc: a.rc + b.rc, rt: a.rt + b.rt, pc: a.pc + b.pc, pt: a.pt + b.pt })
+
 function groupSums(g: DayBookGroup): Sums {
   return g.lines.reduce(
     (s, l) => ({ rc: s.rc + l.receiptCash, rt: s.rt + l.receiptTransfer, pc: s.pc + l.paymentCash, pt: s.pt + l.paymentTransfer }),
-    { rc: 0, rt: 0, pc: 0, pt: 0 }
+    ZERO
   )
+}
+
+function sectionSums(sec: DayBookSection): Sums {
+  return sec.groups.map(groupSums).reduce(addSums, ZERO)
 }
 
 function amountCells(rc: number, rt: number, pc: number, pt: number): string {
@@ -208,17 +256,31 @@ function amountCells(rc: number, rt: number, pc: number, pt: number): string {
 
 function itemHtml(d: DayBookData, it: Item): string {
   if (it.kind === "empty") return `<tr><td colspan="9" class="c" style="padding:6mm">No passed vouchers for this date</td></tr>`
-  const g = d.groups[it.g]
+  const sections = sectionsOf(d)
+  const sec = sections[it.s]
+  // Category headings are numbered among the categories that have lines: 1. LOANS, 2. SAVINGS…
+  const no = sections.slice(0, it.s + 1).filter((x) => x.title).length
+  if (it.kind === "cat") {
+    return `<tr class="ch"><td></td><td></td><td class="b">${no}. ${esc(sec.title.toUpperCase())}</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>`
+  }
+  if (it.kind === "catTotal") {
+    const s = sectionSums(sec)
+    return `<tr class="ctot"><td></td><td></td><td>Total ${esc(sec.title)} (₹)</td>${amountCells(s.rc, s.rt, s.pc, s.pt)}</tr>`
+  }
+  const g = sec.groups[it.g]
+  const indent = sec.title ? " in" : ""
   if (it.kind === "group") {
-    return `<tr class="gh"><td></td><td></td><td class="b">${esc(g.name)}</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>`
+    return `<tr class="gh"><td></td><td></td><td class="b${indent}">${esc(g.name)}</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>`
   }
   if (it.kind === "sub") {
     const s = groupSums(g)
-    return `<tr class="sub"><td></td><td></td><td>Subtotal(₹)</td>${amountCells(s.rc, s.rt, s.pc, s.pt)}</tr>`
+    const label = sec.title ? `${esc(g.name)} Total(₹)` : "Subtotal(₹)"
+    return `<tr class="sub"><td></td><td></td><td class="p${indent}">${label}</td>${amountCells(s.rc, s.rt, s.pc, s.pt)}</tr>`
   }
   const l = g.lines[it.i]
+  const head = l.head ? `<div class="hd">${esc(l.head)}</div>` : ""
   return `<tr>
-  <td class="c">${esc(l.voucherNo)}</td><td class="r">${esc(l.accountNo ?? "")}</td><td class="p">${esc(l.particulars)}</td>
+  <td class="c">${esc(l.voucherNo)}</td><td class="r">${esc(l.accountNo ?? "")}</td><td class="p">${esc(l.particulars)}${head}</td>
   ${amountCells(l.receiptCash, l.receiptTransfer, l.paymentCash, l.paymentTransfer)}</tr>`
 }
 
@@ -236,10 +298,7 @@ function headerHtml(d: DayBookData): string {
 }
 
 function closingHtml(d: DayBookData): string {
-  const tot = d.groups.map(groupSums).reduce(
-    (a, s) => ({ rc: a.rc + s.rc, rt: a.rt + s.rt, pc: a.pc + s.pc, pt: a.pt + s.pt }),
-    { rc: 0, rt: 0, pc: 0, pt: 0 }
-  )
+  const tot = sectionsOf(d).map(sectionSums).reduce(addSums, ZERO)
   const closing = d.closingBalance ?? d.openingBalance + tot.rc - tot.pc
   const receiptSide = d.openingBalance + tot.rc
   const paymentSide = closing + tot.pc
@@ -312,6 +371,10 @@ const STYLE = `<style>
   .book td.p { white-space: normal; overflow: visible; }
   .gh td { border-top: 1px solid #000; }
   .sub td { font-weight: 700; color: #8b4513; border-top: 1px solid #000; border-bottom: 1.5px solid #000; } /* subtotal rows in brown */
+  .ch td { border-top: 1.5px solid #000; padding-top: 1mm; font-size: 10pt; text-decoration: underline; }
+  .ctot td { font-weight: 700; border-top: 1.5px solid #000; border-bottom: 3px double #000; padding: 0.8mm 1mm; }
+  .in { padding-left: 4mm; }
+  .hd { font-size: 7.5pt; color: #444; }
   .b { font-weight: 700; }
   .c { text-align: center; }
   .r { text-align: right; }
