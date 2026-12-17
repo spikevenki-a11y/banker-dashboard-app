@@ -70,6 +70,7 @@ async function loadLoan(db: Queryable, loanAccountNo: string, branchId: string) 
      LEFT JOIN LATERAL (
        SELECT * FROM loan_sanction_details s
        WHERE s.loan_application_id = la.loan_application_id
+         And s.branch_id = la.branch_id
          AND COALESCE(s.sanction_status, 'SANCTIONED') <> 'REJECTED'
        ORDER BY s.sanction_date DESC NULLS LAST, s.created_at DESC NULLS LAST
        LIMIT 1

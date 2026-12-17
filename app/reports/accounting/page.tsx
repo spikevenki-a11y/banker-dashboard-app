@@ -17,6 +17,7 @@ import { downloadPdf } from "../_components/download-pdf"
 import { reportBackHref } from "../_components/report-origin"
 import { formatCurrency, type Numeric } from "@/lib/number-format"
 import { printDayBook } from "@/lib/print/print-day-book"
+import { groupDayBookLines } from "@/lib/reports/day-book"
 import { ReportLogo } from "@/components/report-logo"
 import { printCashBook } from "@/lib/print/print-cash-book"
 
@@ -322,21 +323,13 @@ function GLTable({ rows, summary, showAccount }: { rows: any[]; summary: any; sh
 }
 
 /* ── Day Book ──────────────────────────────────────────────────────────────
-   Passed vouchers only, grouped by Parent Head. The API returns the rows already
-   in Chart of Accounts order, so groups are taken in the order they arrive. */
+   Passed vouchers only, grouped Category → Scheme / Subhead → lines (lib/reports/day-book.ts):
+   Loans, Savings, Deposits by scheme; Borrowings, Investments by subhead; Sundry Debtors /
+   Creditors by ledger, each line naming its account (lines without one under "Others / Unmapped"); then Other Transactions by posted GL / Parent Head. Each scheme /
+   subhead has its total, each category its total; the footer is the grand total of every line. */
 function DayBookTable({ rows, summary }: { rows: any[]; summary: any }) {
-  const groups: { key: string; code: any; name: string; rows: any[]; dr: number; cr: number }[] = []
-  for (const r of rows) {
-    const key = String(r.parent_head_code ?? "—")
-    let g = groups[groups.length - 1]
-    if (!g || g.key !== key) {
-      g = { key, code: r.parent_head_code, name: r.parent_head_name || "Unmapped Accounts", rows: [], dr: 0, cr: 0 }
-      groups.push(g)
-    }
-    g.rows.push(r)
-    g.dr += Number(r.debit_amount || 0)
-    g.cr += Number(r.credit_amount || 0)
-  }
+  const sum = (list: any[], k: "debit_amount" | "credit_amount") => list.reduce((s, r) => s + Number(r[k] || 0), 0)
+  const sections = groupDayBookLines(rows)
 
   return (
     <div className="overflow-x-auto">
@@ -349,6 +342,8 @@ function DayBookTable({ rows, summary }: { rows: any[]; summary: any }) {
             <TableHead className="text-xs">Batch</TableHead>
             <TableHead className="text-xs font-mono">Account Code</TableHead>
             <TableHead className="text-xs">Account Name</TableHead>
+            <TableHead className="text-xs whitespace-nowrap">Mem. No</TableHead>
+            <TableHead className="text-xs">Member Name</TableHead>
             <TableHead className="text-xs">Narration</TableHead>
             <TableHead className="text-xs">Status</TableHead>
             <TableHead className="text-xs text-right">Debit (₹)</TableHead>
@@ -356,43 +351,78 @@ function DayBookTable({ rows, summary }: { rows: any[]; summary: any }) {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {groups.map((g) => (
-            <Fragment key={g.key}>
-              <TableRow className="bg-muted/30 hover:bg-muted/30">
-                <TableCell colSpan={10} className="text-xs font-semibold">
-                  {g.code != null && <span className="mr-2 font-mono text-muted-foreground">{g.code}</span>}
-                  {g.name}
-                </TableCell>
-              </TableRow>
-              {g.rows.map((r, i) => (
-                <TableRow key={i} className="hover:bg-muted/30">
-                  <TableCell className="text-xs whitespace-nowrap">{fmtDate(r.business_date)}</TableCell>
-                  <TableCell className="text-xs font-mono">{r.voucher_no}</TableCell>
-                  <TableCell className="text-xs"><Badge variant="outline" className="text-[10px]">{r.voucher_type}</Badge></TableCell>
-                  <TableCell className="text-xs font-mono">{r.batch_id}</TableCell>
-                  <TableCell className="text-xs font-mono">{r.accountcode}</TableCell>
-                  <TableCell className="text-xs">{r.accountname || "—"}</TableCell>
-                  <TableCell className="text-xs max-w-48 truncate">{r.narration || "—"}</TableCell>
-                  <TableCell className="text-xs">
-                    <Badge variant="outline" className="text-[10px] text-teal-700 border-teal-300">Passed</Badge>
+          {sections.map((sec, si) => {
+            const secRows = sec.groups.flatMap((g) => g.rows)
+            return (
+              <Fragment key={sec.key}>
+                <TableRow className="bg-muted/60 hover:bg-muted/60">
+                  <TableCell colSpan={12} className="text-sm font-bold uppercase tracking-wide">
+                    {si + 1}. {sec.title}
                   </TableCell>
-                  <TableCell className="text-xs text-right font-mono">{fmt(r.debit_amount)}</TableCell>
-                  <TableCell className="text-xs text-right font-mono">{fmt(r.credit_amount)}</TableCell>
                 </TableRow>
-              ))}
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={8} className="text-xs text-right font-medium text-muted-foreground">
-                  {g.name} total
-                </TableCell>
-                <TableCell className="text-xs text-right font-semibold font-mono">{fmtAmt(g.dr)}</TableCell>
-                <TableCell className="text-xs text-right font-semibold font-mono">{fmtAmt(g.cr)}</TableCell>
-              </TableRow>
-            </Fragment>
-          ))}
+                {sec.groups.map((g) => (
+                  <Fragment key={`${sec.key}-${g.code}`}>
+                    <TableRow className="bg-muted/30 hover:bg-muted/30">
+                      <TableCell colSpan={12} className="pl-6 text-xs font-semibold">
+                        {sec.key === "OTHER" && g.code !== "" && (
+                          <span className="mr-2 font-mono text-muted-foreground">{g.code}</span>
+                        )}
+                        {g.name}
+                      </TableCell>
+                    </TableRow>
+                    {g.rows.map((r: any, i: number) => (
+                      <TableRow key={i} className="hover:bg-muted/30">
+                        <TableCell className="text-xs whitespace-nowrap">{fmtDate(r.business_date)}</TableCell>
+                        <TableCell className="text-xs font-mono">{r.voucher_no}</TableCell>
+                        <TableCell className="text-xs"><Badge variant="outline" className="text-[10px]">{r.voucher_type}</Badge></TableCell>
+                        <TableCell className="text-xs font-mono">{r.batch_id}</TableCell>
+                        <TableCell className="text-xs font-mono">{r.accountcode}</TableCell>
+                        <TableCell className="text-xs">
+                          {r.accountname || "—"}
+                          {r.membership_no != null && Number(r.ref_account_id) ? (
+                            <div className="text-[10px] text-muted-foreground">A/c {r.ref_account_id}</div>
+                          ) : null}
+                          {r.membership_no == null && r.ref_description && (
+                            <div className="text-[10px] text-muted-foreground">
+                              {r.ref_description}
+                              {Number(r.ref_account_id) ? ` · A/c ${r.ref_account_id}` : ""}
+                            </div>
+                          )}
+                        </TableCell>
+                        {/* Member behind the account (deposits, loans, savings, shares) */}
+                        <TableCell className="text-xs font-mono whitespace-nowrap">{r.membership_no ?? "—"}</TableCell>
+                        <TableCell className="text-xs">{r.membership_no != null ? r.member_name || "—" : "—"}</TableCell>
+                        <TableCell className="text-xs max-w-48 truncate">{r.narration || "—"}</TableCell>
+                        <TableCell className="text-xs">
+                          <Badge variant="outline" className="text-[10px] text-teal-700 border-teal-300">Passed</Badge>
+                        </TableCell>
+                        <TableCell className="text-xs text-right font-mono">{fmt(r.debit_amount)}</TableCell>
+                        <TableCell className="text-xs text-right font-mono">{fmt(r.credit_amount)}</TableCell>
+                      </TableRow>
+                    ))}
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={10} className="text-xs text-right font-medium text-muted-foreground">
+                        {g.name} total
+                      </TableCell>
+                      <TableCell className="text-xs text-right font-semibold font-mono">{fmtAmt(sum(g.rows, "debit_amount"))}</TableCell>
+                      <TableCell className="text-xs text-right font-semibold font-mono">{fmtAmt(sum(g.rows, "credit_amount"))}</TableCell>
+                    </TableRow>
+                  </Fragment>
+                ))}
+                <TableRow className="border-b-2 border-foreground/40 hover:bg-transparent">
+                  <TableCell colSpan={10} className="text-xs text-right font-bold">
+                    Total {sec.title}
+                  </TableCell>
+                  <TableCell className="text-xs text-right font-bold font-mono">{fmtAmt(sum(secRows, "debit_amount"))}</TableCell>
+                  <TableCell className="text-xs text-right font-bold font-mono">{fmtAmt(sum(secRows, "credit_amount"))}</TableCell>
+                </TableRow>
+              </Fragment>
+            )
+          })}
         </TableBody>
         <TableFooter>
           <TableRow>
-            <TableCell colSpan={8} className="text-xs font-bold">Total ({summary?.entries || rows.length} entries)</TableCell>
+            <TableCell colSpan={10} className="text-xs font-bold">Grand Total ({summary?.entries || rows.length} entries)</TableCell>
             <TableCell className="text-xs text-right font-bold font-mono">{fmtAmt(summary?.totalDebit)}</TableCell>
             <TableCell className="text-xs text-right font-bold font-mono">{fmtAmt(summary?.totalCredit)}</TableCell>
           </TableRow>

@@ -12,8 +12,19 @@
 // interest instalments isn't charged.
 //
 // INTEREST (loan interest rate from the sanction, % p.a., days / 365)
+//   On the loan account's outstanding (loan_applications.loan_outstanding, when recorded):
+//     every period not yet charged — from the period start, or the date interest was
+//     last worked out up to (a collection) — is accrued day-wise on that outstanding, for
+//     instalments fallen due and the running one alike, and isn't capped at the schedule's
+//     interest. A collection of principal fixes the interest up to its date, so a change
+//     in the outstanding only applies from then on. The rules below apply when the
+//     outstanding isn't recorded (the schedule's balances are used):
 //   Instalment fallen due (due date ≤ collection date)
-//     → its scheduled interest, less interest already collected on it. If a collection
+//     → its scheduled interest, less interest already collected on it. If principal of
+//       it or later instalments was prepaid before its period began (Reducing Balance),
+//       the schedule's figure was built on a larger balance than was outstanding, so the
+//       interest is worked out day-wise for the period on the principal actually
+//       outstanding instead (never more than the scheduled interest). If a collection
 //       was made during its period, interest was accrued day-wise up to that date and
 //       the rest of the period is accrued day-wise on the principal then outstanding.
 //   Instalment whose period is running (period start < collection date < due date)
@@ -75,6 +86,13 @@ export type DuesConfig = {
   interestMethod?: string | null
   /** Scheme interest rounding (NEAREST, ROUND, FLOOR, CEIL) */
   rounding?: string | null
+  /**
+   * Principal outstanding on the loan account (loan_applications.loan_outstanding).
+   * When given, interest is worked out day-wise on this amount for every period not
+   * yet charged — not on the sanctioned amount or the schedule's figures. When null
+   * (not recorded), the schedule's balances are used.
+   */
+  outstandingPrincipal?: Num
 }
 
 /** PAID: settled · DUE: due date reached · RUNNING: period in progress · UPCOMING: period not started */
@@ -123,6 +141,10 @@ export type InstallmentDues = {
 
 export type LoanDues = {
   as_of: string
+  /** ACCOUNT: interest on the loan account's outstanding · SCHEDULE: on the schedule's balances */
+  interest_on: "ACCOUNT" | "SCHEDULE"
+  /** loan_applications.loan_outstanding, when recorded */
+  account_outstanding: number | null
   interest_rate: number
   penal_rate: number
   penalty_grace_days: number
@@ -211,6 +233,11 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
   const graceDays = Math.max(0, Math.floor(Number(cfg.penaltyGraceDays) || 0))
   const penalRate = Number(cfg.penalRate) || 0
   const flat = String(cfg.interestMethod || "").toUpperCase() === "FLAT"
+  const accountOutstanding =
+    cfg.outstandingPrincipal === null || cfg.outstandingPrincipal === undefined || cfg.outstandingPrincipal === ""
+      ? null
+      : pos(toPaise(cfg.outstandingPrincipal))
+  const onAccount = accountOutstanding !== null
 
   const sorted = rows
     .map((r) => ({ r, no: Number(r.installment_no), due: toYmd(r.due_date) }))
@@ -222,12 +249,17 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
   const unpaidP = sorted.map((x, i) => (isPaid(x.r) ? ZERO_PAISE : pos(sub(scheduledP[i], toPaise(x.r.principal_paid)))))
   const totalScheduledP = add(...scheduledP)
 
-  // unpaid principal of instalment i and every later one (Reducing Balance base)
+  // unpaid principal of instalment i and every later one (Reducing Balance base), and
+  // the schedule's own opening balance for instalment i (what its interest was built on)
   const unpaidFrom: Paise[] = new Array(sorted.length)
+  const scheduledFrom: Paise[] = new Array(sorted.length)
   let run = ZERO_PAISE
+  let runScheduled = ZERO_PAISE
   for (let i = sorted.length - 1; i >= 0; i--) {
     run = add(run, unpaidP[i])
+    runScheduled = add(runScheduled, scheduledP[i])
     unpaidFrom[i] = run
+    scheduledFrom[i] = runScheduled
   }
 
   let prevBoundary = cfg.disbursementDate || null
@@ -245,7 +277,12 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
     const interestPaid = pos(toPaise(r.interest_paid))
     const storedCharged = pos(toPaise(r.interest_charged))
     const storedUpto = toYmd(r.interest_calculated_upto)
-    const base = flat ? totalScheduledP : unpaidFrom[i]
+    // the principal interest runs on: the loan account's outstanding, or else the
+    // schedule's (Reducing Balance: unpaid principal of this and later instalments;
+    // Flat: the loan principal). On the account's outstanding, interest isn't capped
+    // at the schedule's figure.
+    const base = onAccount ? accountOutstanding : flat ? totalScheduledP : unpaidFrom[i]
+    const cap = (p: Paise) => (onAccount ? p : minP(interestScheduled, p))
 
     let basis: InstallmentDues["interest_basis"] = "NONE"
     let iFrom: string | null = null
@@ -254,8 +291,20 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
     let iBase = ZERO_PAISE
     let charged = ZERO_PAISE
 
+    // Principal of this or later instalments repaid before this period started (a
+    // prepayment): the period ran on a smaller outstanding than the schedule assumed
+    const prepaidBefore = !flat && unpaidFrom[i] < scheduledFrom[i]
+
     if (stage === "DUE") {
-      if (!storedUpto) {
+      if (!storedUpto && (onAccount || prepaidBefore)) {
+        // interest for the whole period on the principal actually outstanding
+        basis = "ACCRUED"
+        iFrom = start
+        iTo = due
+        iDays = Math.max(0, daysBetween(start, due))
+        iBase = base
+        charged = cap(accrueInterest(base, cfg.annualRate, iDays, cfg.rounding))
+      } else if (!storedUpto) {
         // untouched during its period → the scheduled interest
         basis = "SCHEDULED"
         iFrom = start
@@ -268,7 +317,7 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
         iTo = due
         iDays = Math.max(0, daysBetween(iFrom, due))
         iBase = base
-        charged = minP(interestScheduled, add(storedCharged, accrueInterest(base, cfg.annualRate, iDays, cfg.rounding)))
+        charged = cap(add(storedCharged, accrueInterest(base, cfg.annualRate, iDays, cfg.rounding)))
       }
     } else if (stage === "RUNNING") {
       basis = "ACCRUED"
@@ -276,7 +325,7 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
       iTo = asOf
       iDays = Math.max(0, daysBetween(iFrom, asOf))
       iBase = base
-      charged = minP(interestScheduled, add(storedCharged, accrueInterest(base, cfg.annualRate, iDays, cfg.rounding)))
+      charged = cap(add(storedCharged, accrueInterest(base, cfg.annualRate, iDays, cfg.rounding)))
     } else if (stage === "UPCOMING") {
       charged = storedCharged
     }
@@ -346,6 +395,8 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
 
   return {
     as_of: asOf,
+    interest_on: onAccount ? "ACCOUNT" : "SCHEDULE",
+    account_outstanding: accountOutstanding === null ? null : toRupees(accountOutstanding),
     interest_rate: Number(cfg.annualRate) || 0,
     penal_rate: penalRate,
     penalty_grace_days: graceDays,
@@ -393,19 +444,53 @@ export function scopeLimits(dues: LoanDues, installmentNos?: number[] | null): C
 }
 
 /**
- * Amount suggested when a loan is opened or instalments are selected:
+ * Which rule sets the suggested collection, comparing the unpaid schedule rows with the
+ * collection (business) date:
+ *  OVERDUE    — unpaid rows due before the date: overdue principal + interest + penal
+ *  DUE_TODAY  — none overdue, an unpaid row due on the date: interest only (its
+ *               principal isn't added)
+ *  INTEREST   — neither: interest only, on the outstanding principal
+ */
+export type CollectionBasis = "OVERDUE" | "DUE_TODAY" | "INTEREST"
+
+export function collectionBasis(dues: LoanDues): {
+  basis: CollectionBasis
+  /** unpaid principal of rows due before the collection date */
+  overdue_principal: number
+  /** unpaid rows due before the collection date */
+  overdue_installments: number[]
+  /** unpaid rows due on the collection date */
+  due_today_installments: number[]
+} {
+  const open = dues.installments.filter((x) => x.stage !== "PAID")
+  const overdue = open.filter((x) => x.due_date < dues.as_of)
+  const dueToday = open.filter((x) => x.due_date === dues.as_of)
+  return {
+    basis: overdue.length > 0 ? "OVERDUE" : dueToday.length > 0 ? "DUE_TODAY" : "INTEREST",
+    overdue_principal: toRupees(add(...overdue.map((x) => toPaise(x.principal_unpaid)))),
+    overdue_installments: overdue.map((x) => x.installment_no),
+    due_today_installments: dueToday.map((x) => x.installment_no),
+  }
+}
+
+/**
+ * Amount suggested when a loan is opened, the date changes or instalments are selected:
  *  - selected instalments: everything due on them;
- *  - otherwise, instalments that have fallen due: their principal, interest and all penal;
- *  - nothing due yet: the next instalment's principal plus interest accrued so far.
+ *  - OVERDUE: principal of the rows due before the collection date + all interest
+ *    worked out up to the date (on the outstanding) + penal interest;
+ *  - DUE_TODAY / INTEREST: the interest worked out up to the date only (no principal;
+ *    penal is nil when nothing is overdue).
+ * Schedule amounts aren't copied: interest is what computeLoanDues worked out.
  */
 export function defaultCollection(dues: LoanDues, installmentNos?: number[] | null): CollectionSplit {
   if (installmentNos && installmentNos.length > 0) return scopeLimits(dues, installmentNos)
   const t = dues.totals
-  if (t.principal_overdue > 0 || t.interest_overdue > 0) {
-    return { principal: t.principal_overdue, interest: t.interest_overdue, penal: t.penal_due }
+  const b = collectionBasis(dues)
+  return {
+    principal: b.basis === "OVERDUE" ? b.overdue_principal : 0,
+    interest: t.interest_due,
+    penal: t.penal_due,
   }
-  const next = dues.installments.find((x) => x.stage !== "PAID" && x.principal_unpaid > 0)
-  return { principal: next ? next.principal_unpaid : 0, interest: t.interest_due, penal: t.penal_due }
 }
 
 /**
@@ -441,6 +526,62 @@ export function splitCollection(
     interest: toRupees(add(interestOverdue, interestAccrued)),
     penal: toRupees(penal),
     excess: toRupees(left),
+  }
+}
+
+export type CollectionSummary = {
+  /** unpaid principal of the loan (all instalments) */
+  outstanding_principal: number
+  interest_rate: number
+  interest_method: string
+  /** earliest date interest is being worked out from (after earlier collections) */
+  interest_from: string | null
+  collection_date: string
+  applicable_interest: number
+  /** penal interest */
+  other_charges: number
+  total_outstanding: number
+  collection_amount: number
+  /** outstanding left after this collection, per component */
+  remaining: CollectionSplit & { total: number }
+  /** amount collected beyond the total outstanding (refused) */
+  excess: number
+}
+
+/**
+ * Figures for the Record Collection panel: outstanding principal + applicable interest +
+ * other charges (penal) = total outstanding, and what remains after the given collection
+ * split (as allocated by splitCollection / allocateCollection).
+ */
+export function collectionSummary(dues: LoanDues, collected: CollectionSplit): CollectionSummary {
+  const t = dues.totals
+  const open = dues.installments.filter((x) => x.stage !== "PAID" && x.interest_due > 0 && x.interest_from)
+  const interestFrom = open.length ? open.map((x) => x.interest_from as string).sort()[0] : null
+  const amountP = add(toPaise(collected.principal), toPaise(collected.interest), toPaise(collected.penal))
+  // principal outstanding on the loan account (the schedule's when not recorded)
+  const principal = dues.account_outstanding ?? t.principal_outstanding
+  const totalP = add(toPaise(principal), toPaise(t.interest_due), toPaise(t.penal_due))
+  const left = (due: number, paid: number) => toRupees(pos(sub(toPaise(due), toPaise(paid))))
+  const remaining = {
+    principal: left(principal, collected.principal),
+    interest: left(t.interest_due, collected.interest),
+    penal: left(t.penal_due, collected.penal),
+  }
+  return {
+    outstanding_principal: principal,
+    interest_rate: dues.interest_rate,
+    interest_method: dues.interest_method,
+    interest_from: interestFrom,
+    collection_date: dues.as_of,
+    applicable_interest: t.interest_due,
+    other_charges: t.penal_due,
+    total_outstanding: toRupees(totalP),
+    collection_amount: toRupees(amountP),
+    remaining: {
+      ...remaining,
+      total: toRupees(add(toPaise(remaining.principal), toPaise(remaining.interest), toPaise(remaining.penal))),
+    },
+    excess: toRupees(pos(sub(amountP, totalP))),
   }
 }
 
@@ -521,6 +662,9 @@ export function applyCollection(dues: LoanDues, allocations: InstallmentAllocati
   // or a later one changes the base its interest is worked out on
   const principalTouched = allocations.filter((a) => a.principal > 0).map((a) => a.installment_no)
   const maxPrincipalNo = principalTouched.length ? Math.max(...principalTouched) : -Infinity
+  // on the account's outstanding, principal collected on any instalment changes the base
+  const baseChanged = (no: number) =>
+    dues.interest_on === "ACCOUNT" ? principalTouched.length > 0 : maxPrincipalNo >= no
 
   return open.map((x) => {
     const a = byNo.get(x.installment_no) ?? { installment_no: x.installment_no, ...zero }
@@ -535,7 +679,7 @@ export function applyCollection(dues: LoanDues, allocations: InstallmentAllocati
     if (x.stage === "DUE") {
       interestCharged = toPaise(x.interest_charged)
       interestUpto = x.due_date
-    } else if (x.stage === "RUNNING" && (a.interest > 0 || maxPrincipalNo >= x.installment_no)) {
+    } else if (x.stage === "RUNNING" && (a.interest > 0 || baseChanged(x.installment_no))) {
       interestCharged = toPaise(x.interest_charged)
       interestUpto = dues.as_of
     }

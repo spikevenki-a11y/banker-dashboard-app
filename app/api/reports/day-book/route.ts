@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { getSession } from "@/lib/auth/session"
+import { DAY_BOOK_CASH_GL, DAY_BOOK_PASSED, LEDGER_CATEGORIES, SUBHEAD_CATEGORIES, dayBookLinesQuery, groupDayBookLines } from "@/lib/reports/day-book"
+import type { DayBookLine, DayBookSection } from "@/lib/print/day-book"
 
 /**
  * GET /api/reports/day-book?date=YYYY-MM-DD
@@ -13,14 +15,19 @@ import { getSession } from "@/lib/auth/session"
  *  - The cash account's own lines are not listed; they become the
  *    Opening / Closing balance instead.
  *  - Credit to an account = Receipt, Debit = Payment.
- *  - Lines linked to a member account (savings, deposit, loan, share) are grouped
- *    under the posted GL (e.g. "Jewel Loan", "Interest On Jewel Loan") and show
- *    "Mem. No + Name". Other lines are grouped under their Parent Head
- *    (e.g. "Other Incomes") and show the GL account name.
+ *  - Lines are grouped Category → Scheme (see lib/reports/day-book.ts):
+ *    Loans, Savings, Deposits — one group per scheme (names from the scheme masters);
+ *    Borrowings, Investments — one group per subhead (the account's head, named from the
+ *       Chart of Accounts);
+ *    Sundry Debtors, Sundry Creditors — one group per ledger posted to (named from the
+ *       Chart of Accounts), each line naming its sundry account; lines without a scheme / subhead / account under "Others / Unmapped";
+ *    Other Transactions — member lines (e.g. shares) under the posted GL, other
+ *       lines under their Parent Head (e.g. "Other Incomes"), as before.
+ *  - Member lines show "Mem. No + Name"; other lines show the GL account name.
  */
 
-const CASH_GL = 23100000
-const PASSED = ["COMPLETED", "APPROVED", "PASSED", "POSTED"]
+const CASH_GL = DAY_BOOK_CASH_GL
+const PASSED = DAY_BOOK_PASSED
 
 export async function GET(req: NextRequest) {
   const session = await getSession()
@@ -34,96 +41,9 @@ export async function GET(req: NextRequest) {
   try {
     const branchId = session.branch
 
+    const lineQuery = dayBookLinesQuery(branchId, date, { excludeGl: CASH_GL })
     const [{ rows: lines }, { rows: [open] }, { rows: [branch] }] = await Promise.all([
-      pool.query(
-        `
-        WITH RECURSIVE coa_tree AS (
-          SELECT accountcode, ARRAY[accountcode] AS sort_path
-          FROM chart_of_accounts
-          WHERE branch_id = $1 AND COALESCE(parentaccountcode, 0) = 0
-          UNION ALL
-          SELECT c.accountcode, t.sort_path || c.accountcode
-          FROM chart_of_accounts c
-          JOIN coa_tree t ON c.parentaccountcode = t.accountcode
-          WHERE c.branch_id = $1 AND NOT c.accountcode = ANY(t.sort_path)
-        ),
-        gl_kind AS (
-          SELECT savings_gl_account::text         AS gl, 'SAVINGS' AS kind FROM savings_schemes WHERE branch_id = $1
-          UNION SELECT interest_paid_gl_account::text,    'SAVINGS' FROM savings_schemes WHERE branch_id = $1
-          UNION SELECT deposit_gl_account::text,          'DEPOSIT' FROM deposit_schemes WHERE branch_id = $1
-          UNION SELECT interest_payable_gl_account::text, 'DEPOSIT' FROM deposit_schemes WHERE branch_id = $1
-          UNION SELECT interest_expense_gl_account::text, 'DEPOSIT' FROM deposit_schemes WHERE branch_id = $1
-          UNION SELECT loan_gl_account::text,                'LOAN' FROM loan_schemes WHERE branch_id = $1
-          UNION SELECT interest_income_gl_account::text,     'LOAN' FROM loan_schemes WHERE branch_id = $1
-          UNION SELECT interest_receivable_gl_account::text, 'LOAN' FROM loan_schemes WHERE branch_id = $1
-        )
-        SELECT
-          gb.batch_id,
-          gb.voucher_id                       AS voucher_no,
-          UPPER(TRIM(gb.voucher_type))        AS voucher_type,
-          gbl.accountcode,
-          coa.accountname,
-          gbl.ref_account_id,
-          gbl.narration,
-          gbl.debit_amount,
-          gbl.credit_amount,
-          acc.membership_no,
-          cu.full_name                        AS member_name,
-          ph.accountcode                      AS parent_head_code,
-          ph.accountname                      AS parent_head_name,
-          CASE WHEN acc.membership_no IS NOT NULL THEN gbl.accountcode ELSE ph.accountcode END AS group_code,
-          CASE WHEN acc.membership_no IS NOT NULL THEN coa.accountname ELSE ph.accountname END AS group_name
-        FROM gl_batch_lines gbl
-        JOIN gl_batches gb
-          ON gb.branch_id = gbl.branch_id AND gb.batch_id = gbl.batch_id
-        LEFT JOIN chart_of_accounts coa
-          ON coa.branch_id = gbl.branch_id AND coa.accountcode = gbl.accountcode
-        LEFT JOIN chart_of_accounts ph
-          ON ph.branch_id = gbl.branch_id
-         AND ph.accountcode = COALESCE(NULLIF(coa.parentaccountcode, 0), gbl.accountcode)
-        LEFT JOIN coa_tree atr ON atr.accountcode = gbl.accountcode
-        LEFT JOIN coa_tree pt ON pt.accountcode = ph.accountcode
-        -- Member behind the line's account number (ref_account_id), by account type
-        LEFT JOIN LATERAL (
-          SELECT x.membership_no FROM (
-            SELECT sa.membership_no::text AS membership_no, 1 AS pri
-              FROM savings_accounts sa
-             WHERE sa.branch_id = $1 AND sa.account_number = gbl.ref_account_id::text
-               AND EXISTS (SELECT 1 FROM gl_kind k WHERE k.gl = gbl.accountcode::text AND k.kind = 'SAVINGS')
-            UNION ALL
-            SELECT da.membership_no::text, 2
-              FROM deposit_account da
-             WHERE da.branch_id = $1 AND da.accountnumber = gbl.ref_account_id
-               AND EXISTS (SELECT 1 FROM gl_kind k WHERE k.gl = gbl.accountcode::text AND k.kind = 'DEPOSIT')
-            UNION ALL
-            SELECT la.membership_no::text, 3
-              FROM loan_applications la
-             WHERE la.branch_id = $1 AND la.loan_application_id = gbl.ref_account_id
-               AND EXISTS (SELECT 1 FROM gl_kind k WHERE k.gl = gbl.accountcode::text AND k.kind = 'LOAN')
-            UNION ALL
-            -- Shares and other member-level postings store the membership number itself
-            SELECT m.membership_no::text, 4
-              FROM memberships m
-             WHERE m.branch_id = $1 AND m.membership_no::text = gbl.ref_account_id::text
-               AND NOT EXISTS (SELECT 1 FROM gl_kind k WHERE k.gl = gbl.accountcode::text)
-          ) x
-          ORDER BY x.pri
-          LIMIT 1
-        ) acc ON gbl.ref_account_id <> 0
-        LEFT JOIN memberships mm
-          ON mm.branch_id = $1 AND mm.membership_no::text = acc.membership_no
-        LEFT JOIN customers cu ON cu.customer_code = mm.customer_code
-        WHERE gbl.branch_id = $1
-          AND gb.business_date::date = $2::date
-          AND UPPER(TRIM(gb.status)) = ANY($3::text[])
-          AND gbl.accountcode <> $4
-        ORDER BY
-          (CASE WHEN acc.membership_no IS NOT NULL THEN atr.sort_path ELSE pt.sort_path END) NULLS LAST,
-          group_code NULLS LAST,
-          gb.voucher_id, gb.batch_id, gbl.accountcode
-        `,
-        [branchId, date, PASSED, CASH_GL]
-      ),
+      pool.query(lineQuery.text, lineQuery.values),
       pool.query(
         `SELECT COALESCE(SUM(gbl.debit_amount - gbl.credit_amount), 0)::float8 AS opening
            FROM gl_batch_lines gbl
@@ -141,46 +61,48 @@ export async function GET(req: NextRequest) {
       ),
     ])
 
-    // ── Group lines and split into Receipt/Payment × Cash/Transfer ──
-    type Line = {
-      voucherNo: number | string
-      accountNo: string
-      particulars: string
-      receiptCash: number
-      receiptTransfer: number
-      paymentCash: number
-      paymentTransfer: number
-    }
-    type Group = { code: string; name: string; lines: Line[] }
-
-    const groups: Group[] = []
-    for (const r of lines) {
-      const code = String(r.group_code ?? r.accountcode)
-      let g = groups[groups.length - 1]
-      if (!g || g.code !== code) {
-        g = { code, name: r.group_name || r.accountname || "Unmapped Accounts", lines: [] }
-        groups.push(g)
-      }
+    // ── Category → Scheme groups; each line split into Receipt/Payment × Cash/Transfer ──
+    const toLine = (r: any): DayBookLine => {
       const isCash = r.voucher_type === "CASH"
       const cr = Number(r.credit_amount || 0)
       const dr = Number(r.debit_amount || 0)
       const hasMember = r.membership_no != null
-      g.lines.push({
+      const isScheme = r.category !== "OTHER"
+      const isSubhead = (SUBHEAD_CATEGORIES as string[]).includes(r.category)
+      const isLedger = (LEDGER_CATEGORIES as string[]).includes(r.category)
+      const postedElsewhere = String(r.accountcode) !== String(r.scheme_id ?? "")
+      return {
         voucherNo: r.voucher_no,
         accountNo: Number(r.ref_account_id) ? String(r.ref_account_id) : "",
         particulars: hasMember
           ? [r.membership_no, r.member_name].filter(Boolean).join(" ")
-          : r.accountname || r.narration || "",
+          : isLedger
+            // the ledger is the group heading; the line names the individual sundry account
+            ? r.sundry_name || r.narration || r.accountname || ""
+          : isSubhead
+            ? r.ref_description || r.narration || r.accountname || ""
+            : r.accountname || r.narration || "",
+        // Under a scheme / subhead, principal and interest lines sit together: name the posted GL
+        // (a subhead line posted to the subhead itself needs no second name)
+        head:
+          (isScheme && hasMember) || (isSubhead && postedElsewhere) ? r.accountname || undefined : undefined,
         receiptCash: isCash ? cr : 0,
         receiptTransfer: isCash ? 0 : cr,
         paymentCash: isCash ? dr : 0,
         paymentTransfer: isCash ? 0 : dr,
-      })
+      }
     }
 
+    const sections: DayBookSection[] = groupDayBookLines(lines).map((s) => ({
+      key: s.key,
+      title: s.title,
+      groups: s.groups.map((g) => ({ code: g.code, name: g.name, lines: g.rows.map(toLine) })),
+    }))
+    const allLines = sections.flatMap((s) => s.groups.flatMap((g) => g.lines))
+
     const openingBalance = Number(open?.opening || 0)
-    const receiptCash = groups.reduce((s, g) => s + g.lines.reduce((a, l) => a + l.receiptCash, 0), 0)
-    const paymentCash = groups.reduce((s, g) => s + g.lines.reduce((a, l) => a + l.paymentCash, 0), 0)
+    const receiptCash = allLines.reduce((a, l) => a + l.receiptCash, 0)
+    const paymentCash = allLines.reduce((a, l) => a + l.paymentCash, 0)
 
     // "Generated By" on the printed footer: the logged-in user's name (never their id)
     let generatedBy = String(session.fullName ?? "").trim()
@@ -195,7 +117,7 @@ export async function GET(req: NextRequest) {
       branchName: branch?.branch_name ?? "",
       regionOffice: branch?.region_office ?? "",
       generatedBy,
-      groups,
+      sections,
       openingBalance,
       closingBalance: openingBalance + receiptCash - paymentCash,
     })
