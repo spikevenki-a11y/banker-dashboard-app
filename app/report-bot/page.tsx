@@ -20,6 +20,8 @@ const SUGGESTIONS = [
   "Member no 1 details",
   "Scheme wise loan outstanding",
   "Gold loan outstanding with jewel weight",
+  "Gold loan outstanding with Aadhaar, PAN and address",
+  "Members with overdue gold loans and contact details",
   "FD maturing next month",
   "Village wise member count",
   "Pending loan dues this month",
@@ -39,8 +41,9 @@ function storeKey(user: { userId?: string; branch?: string } | null) {
 }
 
 function saveChat(key: string, messages: ChatMessage[]) {
+  // unmasked personal data is never stored in the browser: those answers are kept without rows
   const slim = messages.slice(-KEEP_MESSAGES).map((m) =>
-    m.result && m.result.rows.length > KEEP_ROWS ? { ...m, result: undefined, stale: true } : m,
+    m.result && (m.result.rows.length > KEEP_ROWS || m.kyc?.revealed) ? { ...m, result: undefined, stale: true } : m,
   )
   try {
     sessionStorage.setItem(key, JSON.stringify(slim))
@@ -76,6 +79,8 @@ const welcomeMessage = (): ChatMessage => ({
     "schemes & rates, gold rate, appraisers and member change history.\n\n" +
     "After an answer you can change it in a few words — \"now for Bhavani\", \"only npa\", \"village wise\", \"as on 31-03-2026\" — " +
     "or click ✕ on any chip to remove it. Search, sort, choose columns, then download as Excel / PDF or print — or just type \"export to excel\".\n\n" +
+    "Borrowers: \"gold loan outstanding with aadhaar, pan and address\" gives each loan with principal, interest, penal and total outstanding " +
+    "as on the Loan Collection screen. Aadhaar / PAN / address follow your KYC access (masked by default).\n\n" +
     "Members: \"active members with savings and loan details\", \"members who have loans but no savings\", " +
     "\"members with savings balance above 50000\", \"complete member financial summary\", or one member's full profile: \"member no 101 details\" / \"profile of Ravi Kumar\".\n\n" +
     "You can also open any report screen by name — \"day book\", \"balance sheet\", \"loan demand notice\" — or type \"all reports\" to see them all.",
@@ -143,7 +148,13 @@ export default function ReportBotPage() {
   // the last report answered — follow-up questions ("now for Bhavani", "only npa") change it
   const lastSpec = (): ReportSpec | undefined => [...messages].reverse().find((m) => m.role === "bot" && m.spec)?.spec
 
+  // purpose stated for unmasked data: sent again only with follow-ups of that unmasked report
+  const purposeRef = useRef<string | null>(null)
+
   const ask = async (payload: Record<string, unknown>) => {
+    const carriesReveal = !!((payload.spec as ReportSpec | undefined)?.reveal || (payload.previous as ReportSpec | undefined)?.reveal)
+    if (carriesReveal && purposeRef.current && !payload.purpose) payload = { ...payload, purpose: purposeRef.current }
+    if (!carriesReveal && !payload.purpose) purposeRef.current = null
     setLoading(true)
     const controller = new AbortController()
     abortRef.current = controller
@@ -162,6 +173,8 @@ export default function ReportBotPage() {
         addMessage({ role: "bot", text: data.error ?? "Something went wrong while running the report.", error: true })
       } else if (data.profile) {
         addMessage({ role: "bot", text: data.reply ?? "Member profile", profile: data.profile })
+      } else if (data.ask && data.needPurpose) {
+        addMessage({ role: "bot", text: data.ask, understood: data.understood, needPurpose: payload })
       } else if (data.ask) {
         addMessage({ role: "bot", text: data.ask, links: data.links, corrections: data.corrections?.length ? data.corrections : undefined })
       } else {
@@ -174,7 +187,9 @@ export default function ReportBotPage() {
           chips: data.chips,
           corrections: data.corrections?.length ? data.corrections : undefined,
           links: data.links?.length ? data.links : undefined,
+          kyc: data.kyc,
         })
+        if (payload.purpose && data.kyc?.revealed) purposeRef.current = String(payload.purpose)
       }
     } catch (e) {
       if ((e as Error).name === "AbortError") return
@@ -205,6 +220,14 @@ export default function ReportBotPage() {
     await ask({ spec: removeChip(m.spec, chip) })
   }
 
+  /** purpose entered for unmasked Aadhaar / PAN / address: send the same request with it */
+  const onPurpose = async (m: ChatMessage, purpose: string) => {
+    if (loading || !m.needPurpose) return
+    setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, needPurpose: undefined } : x)))
+    addMessage({ role: "user", text: `Purpose: ${purpose}` })
+    await ask({ ...m.needPurpose, purpose })
+  }
+
   const onRerun = async (m: ChatMessage) => {
     if (loading || !m.spec) return
     addMessage({ role: "user", text: "Run again" })
@@ -216,6 +239,7 @@ export default function ReportBotPage() {
     abortRef.current = null
     setLoading(false)
     setMessages([welcomeMessage()])
+    purposeRef.current = null
     if (key) sessionStorage.removeItem(key)
     inputRef.current?.focus()
   }
@@ -260,7 +284,7 @@ export default function ReportBotPage() {
         {/* Messages */}
         <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6" aria-live="polite">
           {messages.map((m) => (
-            <ChatMessageBubble key={m.id} message={m} branchInfo={branchInfo} onRemoveChip={onRemoveChip} onRerun={onRerun} busy={loading} onView={onView} />
+            <ChatMessageBubble key={m.id} message={m} branchInfo={branchInfo} onRemoveChip={onRemoveChip} onRerun={onRerun} busy={loading} onView={onView} onPurpose={onPurpose} />
           ))}
           {loading && <TypingIndicator />}
 

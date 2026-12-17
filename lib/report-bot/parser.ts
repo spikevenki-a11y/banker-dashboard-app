@@ -8,6 +8,7 @@ import { normalizeDates, parseDates, iso, DATE } from "./dates"
 import { applyVocabulary } from "./vocabulary"
 import { ANY_AMOUNT, applyMemberRules, extractPeople, isMemberCentric, resolveMemberAmounts } from "./member-parse"
 import type { Filter, ReportSpec } from "./spec"
+import { ID_FIELDS, applyPersonBundles, asksForPeople, listGroups, revealWanted } from "./person-parse"
 
 /** Distinct values loaded from the DB for the user's branch, e.g. { scheme: ["JEWEL LOAN", ...], village: [...] } */
 export type KnownValues = Record<string, string[]>
@@ -188,14 +189,20 @@ export function parseQuestion(
   const membersDs = CATALOG.find(d => d.key === "members")!
   const memberish = ["members", "savings", "deposits", "loans", "lockers", "savings_txns", "loan_txns", "share_txns", "deposit_txns"]
   const memberFollow = previous?.dataset === "members" && (FOLLOW_CUE.test(q) || /^ *(show|give|list) (their|them)\b/.test(q))
-  if ((isMemberCentric(qDs) || memberFollow || (people.filters.length && !scored.length)) && (!scored.length || memberish.includes(scored[0].ds.key))) {
+  // "members with gold loans including sanctioned and disbursed amount" names loan-level columns → a loan list
+  const loanLevel = scored[0]?.ds.key === "loans" && /\b(sanction(?:ed)?|disburs\w*|scheme|interest|penal|maturity|opening date|opened on|sanction date)\b/.test(qDs)
+  if ((isMemberCentric(qDs) || memberFollow || (people.filters.length && !scored.length)) && (!scored.length || memberish.includes(scored[0].ds.key)) && !loanLevel) {
     const hits = ["members", "member", "member list", "member wise", "member-wise"].filter(w => has(qDs, w))
     scored.splice(0, scored.length, { ds: membersDs, score: 999, hits })
   }
 
   // ---- follow-up: no report named (or a cue word and the same report) → change the previous report
   const prevOk = previous && CATALOG.some(d => d.key === previous.dataset)
-  const followUp = !!prevOk && (!scored.length || (FOLLOW_CUE.test(q) && scored[0].ds.key === previous!.dataset))
+  // "show full aadhaar" / "mask it again" after a report with personal data changes that report
+  const revealFollow = !!prevOk && revealWanted(qDs).reveal !== undefined &&
+    CATALOG.find(d => d.key === previous!.dataset)!.fields.some(f => f.key === "aadhaar") &&
+    (!scored.length || scored[0].ds.key === "kyc" || scored[0].ds.key === previous!.dataset)
+  const followUp = !!prevOk && (!scored.length || revealFollow || (FOLLOW_CUE.test(q) && scored[0].ds.key === previous!.dataset))
   if (followUp) {
     const fds = CATALOG.find(d => d.key === previous!.dataset)!
     if (!scored.length || scored[0].ds !== fds) scored.unshift({ ds: fds, score: 0, hits: [] })
@@ -226,14 +233,23 @@ export function parseQuestion(
 
   const spec: ReportSpec = { dataset: ds.key, groupBy: [], columns: [], filters: [] }
   const dims = ds.fields.filter(f => !f.aggregate && f.key !== "none")
+  // personal data is shown, never grouped on
+  const groupDims = dims.filter(f => !f.sensitive)
 
   // ---- 3. group by: "<x> wise", "by <x>", "<x>-wise", "month wise", "daily"
-  for (const f of dims) {
+  for (const f of groupDims) {
     for (const s of fSyn(ds, f)) {
       const base = s.replace(/[ -]?wise$/, "")
       const pat = [`${base} wise`, `${base}-wise`, `by ${base}`, `per ${base}`, `group by ${base}`].find(p => has(q, p))
       if (pat && !spec.groupBy.includes(f.key)) { spec.groupBy.push(f.key); use(pat) }
     }
+  }
+  // "grouped by branch and loan scheme", "branch and scheme wise" → every one of them
+  for (const piece of listGroups(q)) {
+    const f = [...groupDims].sort((a, b) => Math.max(...fSyn(ds, b).map(x => x.length)) - Math.max(...fSyn(ds, a).map(x => x.length)))
+      .find(f => fSyn(ds, f).some(syn => { const base = syn.replace(/[ -]?wise$/, ""); return base.length > 2 && (piece === base || has(piece, base)) }))
+    if (f && !spec.groupBy.includes(f.key)) spec.groupBy.push(f.key)
+    if (f) { use(piece); ["grouped", "group", "split", "broken", "down", "by", "and", "wise"].forEach(use) }
   }
   const monthKey = /matur/.test(q) && ds.fields.some(f => f.key === "maturity_month") ? "maturity_month" : "month"
   if ((has(q, "monthly") || has(q, "month wise") || has(q, "per month")) && ds.fields.some(f => f.key === monthKey)) {
@@ -266,8 +282,11 @@ export function parseQuestion(
     if (word) { f.op = f.op === "ILIKE" ? ("NOT ILIKE" as any) : "!="; use("not"); use("non"); use("except"); use("excluding"); use("without"); use("other than") }
   }
   // real values from the DB (scheme names, villages …), longest first
+  // a branch name counts only with the word "branch" ("Bhavani" alone is the village)
+  const saysBranch = /\b(branch|branches|kilai)\b|கிளை/.test(q)
   for (const [field, values] of Object.entries(known)) {
     if (!ds.fields.some(f => f.key === field) || spec.groupBy.includes(field)) continue
+    if (field === "branch" && !saysBranch) continue
     const v = [...values].sort((a, b) => b.length - a.length).find(v => v && v.length > 2 && has(q, v))
     if (v) {
       // an alias already covers it ("jewel loan" scheme vs gold_loan flag) → keep the alias only
@@ -276,6 +295,9 @@ export function parseQuestion(
       use(v)
     }
   }
+  // "Gobichettipalayam branch": the town is the branch here, not also a village / taluk filter
+  const branchName = spec.filters.find(x => x.field === "branch" && x.op === "=")?.value
+  if (branchName) spec.filters = spec.filters.filter(x => x.field === "branch" || String(x.value).toUpperCase() !== String(branchName).toUpperCase())
   // "member no 101", "account no 5001", "loan no 77"
   for (const mt of q.matchAll(/\b(member|membership|account|loan|locker|voucher) no ?:? ?([a-z]*\d+)\b/g)) {
     const key = { member: "membership_no", membership: "membership_no", account: ds.fields.some(f => f.key === "account_no") ? "account_no" : "account_number", loan: "loan_no", locker: "locker_no", voucher: "voucher_no" }[mt[1]]!
@@ -404,14 +426,20 @@ export function parseQuestion(
   const top = q.match(/\btop (\d+)\b/) ?? q.match(/\b(\d+) (?:highest|largest|biggest)\b/)
   const bottom = q.match(/\b(?:bottom|lowest|least) (\d+)\b/)
   const sortField = spec.columns[0] ?? ds.defaultMeasure
-  if (top || /\b(highest|largest|maximum|biggest|most)\b/.test(q)) { spec.sort = { field: sortField, dir: "DESC" }; spec.limit = top ? Number(top[1]) : 10; use(top?.[0] ?? "highest"); ["largest", "maximum", "biggest", "most"].forEach(use) }
+  // "sort by highest outstanding" orders the whole list; "highest 10" / "top 5" keep only some
+  const sortWords = /\b(sort|sorted|order|ordered|arrange|arranged) by\b/.test(q)
+  if (sortWords && !top && !bottom) { /* handled below */ }
+  else if (top || /\b(highest|largest|maximum|biggest|most)\b/.test(q)) { spec.sort = { field: sortField, dir: "DESC" }; spec.limit = top ? Number(top[1]) : 10; use(top?.[0] ?? "highest"); ["largest", "maximum", "biggest", "most"].forEach(use) }
   else if (bottom || /\b(lowest|smallest|minimum|ascending|asc)\b/.test(q)) { spec.sort = { field: sortField, dir: "ASC" }; spec.limit = Number(bottom?.[1] ?? 10); use(bottom?.[0] ?? "lowest"); ["smallest", "minimum", "ascending", "asc"].forEach(use) }
-  if (/\b(sort|sorted|order|ordered|arrange|arranged) by\b/.test(q)) {
+  if (sortWords) {
+    // "sort by highest outstanding" = "sort by outstanding, highest first"
     const after = q.slice(q.search(/\b(sort|sorted|order|ordered|arrange|arranged) by\b/))
-    const f = [...ds.fields].sort((a, b) => Math.max(...fSyn(ds, b).map(s => s.length)) - Math.max(...fSyn(ds, a).map(s => s.length)))
+      .replace(/\bby (?:the )?(highest|largest|biggest|maximum|most|lowest|smallest|least|minimum) /, "by ")
+    const f = [...ds.fields].filter(f => !f.sensitive).sort((a, b) => Math.max(...fSyn(ds, b).map(s => s.length)) - Math.max(...fSyn(ds, a).map(s => s.length)))
       .find(f => fSyn(ds, f).some(s => has(after, `by ${s}`)))
     if (f) {
-      spec.sort = { field: f.key, dir: /\b(desc|descending|high to low|highest first|largest first)\b/.test(q) ? "DESC" : "ASC" }
+      spec.sort = { field: f.key, dir: /\b(desc|descending|high to low|highest|largest|biggest|maximum|most|highest first|largest first)\b/.test(q) ? "DESC" : "ASC" }
+      ;["highest", "largest", "biggest", "maximum", "most", "lowest", "smallest", "least", "minimum", "first"].forEach(use)
       if (!top && !bottom) delete spec.limit
       ;["sort", "sorted", "order", "ordered", "arrange", "arranged", "desc", "descending", "asc", "ascending", "high to low", "low to high"].forEach(use); fSyn(ds, f).forEach(s => use(`by ${s}`))
     }
@@ -433,10 +461,18 @@ export function parseQuestion(
 
   // ---- 9. summary vs listing, extra columns
   const summaryWords = /\b(total|grand total|sum|how many|how much|number of|count|summary|abstract|consolidated|overall)\b|எத்தனை|ethanai|mothham|மொத்தம்/
-  if (!spec.groupBy.length && summaryWords.test(q) && !top && !bottom) { spec.summary = true; ["total", "grand total", "sum", "how many", "how much", "number of", "count", "summary", "abstract", "consolidated", "overall", "எத்தனை", "ethanai", "mothham", "மொத்தம்"].forEach(use) }
+  const columnTotal = spec.columns.includes("total_outstanding") && (asksForPeople(q, ds) || sortWords ||
+    /\b(interest|penal|breakup|break up|list|each|every|loan wise|account wise)\b/.test(q) || (followUp && !!previous?.columns.includes("total_outstanding")))
+  const qSummary = columnTotal ? q.replace(/\btotal (outstanding|dues?)\b/g, " ") : q
+  if (!columnTotal && spec.columns.includes("total_outstanding")) {
+    // "total gold loan outstanding" is a grand total of the outstanding, as before
+    spec.columns = Array.from(new Set(spec.columns.map(c => (c === "total_outstanding" ? "outstanding" : c))))
+  }
+  if (!spec.groupBy.length && summaryWords.test(qSummary) && !top && !bottom) { spec.summary = true; ["total", "grand total", "sum", "how many", "how much", "number of", "count", "summary", "abstract", "consolidated", "overall", "எத்தனை", "ethanai", "mothham", "மொத்தம்"].forEach(use) }
   // "… with mobile and village", "include father name" → add those columns to a listing
   if (!spec.groupBy.length && !spec.summary) {
-    const tail = q.match(/\b(?:with|include|including|along with|show|and)\b(.*)$/)?.[1] ?? ""
+    const tail = q.match(/\b(?:with|include|including|along with|show|and|add|plus|also show)\b(.*)$/)?.[1] ?? ""
+    if (tail && /^ *(add|plus|also show)\b/.test(q)) ["add", "plus", "also"].forEach(use)
     for (const f of dims) {
       const s = fSyn(ds, f).find(s => s.length > 2 && has(tail, s))
       if (s && !spec.columns.includes(f.key)) { spec.columns.push(f.key); use(s) }
@@ -451,7 +487,28 @@ export function parseQuestion(
 
   // ---- members: module columns, has / has-not, one row per member, searched name / mobile
   applyMemberRules(q, spec, ds).forEach(use)
-  for (const f of people.filters) if (ds.fields.some(x => x.key === f.field)) { spec.filters = spec.filters.filter(x => x.field !== f.field); spec.filters.push(f) }
+  // "show full aadhaar" / "unmasked" — a request only; the server checks permission and purpose
+  const rv = revealWanted(q)
+  if (rv.reveal !== undefined) {
+    spec.reveal = rv.reveal
+    rv.used.forEach(use)
+    // asking for full numbers names the column too
+    if (rv.reveal && !spec.groupBy.length && !spec.summary) for (const k of ["aadhaar", "pan", "address"]) if (new RegExp(`\\b${k === "aadhaar" ? "aadhaa?r" : k}\\b`).test(q) && ds.fields.some(f => f.key === k) && !spec.columns.includes(k)) { spec.columns.push(k); use(k) }
+  }
+  // ---- people's details on any member report: member / KYC / contact details, borrower statement
+  applyPersonBundles(q, spec, ds).forEach(use)
+  if (loanLevel && ds.key === "loans") ["member", "members"].forEach(use)
+  // "who has gold loan outstanding?" — the people are the borrowers
+  if (ds.key === "loans" && /\bwho (?:has|have|is|are)\b/.test(q)) ["who", "has", "have", "is", "are"].forEach(use)
+  // a column that only repeats a filter's single value ("Gold Loan: YES" on every row) says nothing
+  spec.columns = spec.columns.filter(c => !spec.filters.some(f => f.field === c && f.op === "=" && ds.fields.find(x => x.key === c)?.type === "text"))
+  for (const f of people.filters) {
+    if (ds.fields.some(x => x.key === f.field)) { spec.filters = spec.filters.filter(x => x.field !== f.field); spec.filters.push(f); continue }
+    // an Aadhaar / PAN search the report can't apply must not quietly list everyone
+    if (ID_FIELDS.has(f.field)) {
+      return { ask: `${ds.label} has no member to search by ${f.field === "pan" ? "PAN" : "Aadhaar"}. Ask for a member report, e.g. "loans of ${f.field === "pan" ? "PAN ABCDE1234F" : "aadhaar 1234 5678 9012"}" or "member profile of ${f.field === "pan" ? "PAN ABCDE1234F" : "aadhaar 1234 5678 9012"}".`, corrections }
+    }
+  }
   if (ds.key === "members") {
     const r = resolveMemberAmounts(q, spec, ds, followUp ? previous!.columns : [])
     if (r.ask) return { ask: r.ask, corrections }
@@ -484,6 +541,8 @@ export function parseQuestion(
       }
     }
     if (spec.sort) { out.sort = spec.sort; out.limit = spec.limit }
+    if (spec.reveal === true) out.reveal = true
+    else if (spec.reveal === false) delete out.reveal
     if (ds.key === "loans" && out.to && out.to < iso(today) && !out.from) {
       out.columns = Array.from(new Set(out.columns.map(c => (c === "outstanding" ? "outstanding_as_on" : c))))
       if (!out.filters.some(f => f.field === "outstanding_as_on")) out.filters.push({ field: "outstanding_as_on", op: ">", value: 0 })
@@ -491,6 +550,11 @@ export function parseQuestion(
     if ((out.groupBy.length || out.summary) && !out.columns.length) out.columns = [ds.defaultMeasure]
     // sort on a column that is actually shown ("top 5" after an "as on" report sorts the as-on balance)
     if (out.sort && out.sort.field === "outstanding" && out.columns.includes("outstanding_as_on")) out.sort = { ...out.sort, field: "outstanding_as_on" }
+  }
+
+  // a grouped / totals report shows the principal outstanding; interest / penal are worked out loan by loan
+  if ((out.groupBy.length || out.summary) && out.columns.includes("total_outstanding")) {
+    out.columns = Array.from(new Set(out.columns.map(c => (c === "total_outstanding" ? "outstanding" : c))))
   }
 
   // ---- 10. what was not understood
@@ -502,7 +566,7 @@ export function parseQuestion(
   ))
 
   // a "follow-up" that changed nothing ("xyz qwerty") is not understood, not a re-run of the last report
-  const changedNothing = !spec.groupBy.length && !spec.filters.length && !spec.columns.length && !spec.from && !spec.to && !spec.sort && !spec.summary
+  const changedNothing = !spec.groupBy.length && !spec.filters.length && !spec.columns.length && !spec.from && !spec.to && !spec.sort && !spec.summary && spec.reveal === undefined
   if (followUp && changedNothing && (ignored.length || !scored[0].hits.length)) {
     return {
       ask: `I didn't understand "${text.trim()}". Ask for a report (e.g. "scheme wise loan outstanding") or change the last one ("now for Bhavani", "village wise", "only npa").`,
@@ -510,5 +574,6 @@ export function parseQuestion(
     }
   }
 
+  if (out.reveal === false) delete out.reveal
   return { spec: out, dataset: ds.label, ignored, corrections, alternatives: followUp ? [] : alternatives, followUp }
 }

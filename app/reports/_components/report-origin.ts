@@ -17,6 +17,7 @@ export const REPORT_ORIGINS = {
   "bank-level": "/bank-level/reports",
   fas: "/fas/reports",
   bot: "/report-bot",
+  "claude-bot": "/claude-bot",
 } as const
 
 export type ReportOrigin = keyof typeof REPORT_ORIGINS

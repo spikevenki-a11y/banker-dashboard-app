@@ -26,7 +26,8 @@ const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"])
 
 // Prefixes that are never locked: login/2FA, the day-end process itself, and
 // user administration (not a transaction, and may be needed to unblock users).
-const DAYEND_EXEMPT_PREFIXES = ["/api/auth/", "/api/fas/dayend/", "/api/admin/users"]
+// Claude Bot is exempt too: its writes are chat history, never banking transactions.
+const DAYEND_EXEMPT_PREFIXES = ["/api/auth/", "/api/fas/dayend/", "/api/admin/users", "/api/claude-bot/"]
 
 // POST endpoints that only read data (searches, lookups, calculators).
 const DAYEND_EXEMPT_READONLY_POSTS = new Set([

@@ -3,16 +3,31 @@
 // The queries follow Members → View Member (app/api/members/profile, /accounts, /nominees) so the
 // bot shows the same figures as that screen. Every query is parameterized and limited to the
 // signed-in user's branch; the caller runs them inside one READ ONLY transaction.
-// Aadhaar / PAN / ration numbers are masked (last 4 digits), as in the KYC report.
+// Personal data follows the user's KYC access (access.ts): without it Aadhaar / PAN / ID numbers and
+// the street address are "Restricted"; with it they are masked (last 4 digits, locality only).
+// The profile never unmasks — full numbers come from a report with a stated purpose.
+// Loans show the Loan Collection screen's interest / penal / total outstanding on the business date.
 import type { PoolClient } from "pg"
+import type { KycLevel } from "./catalog-types"
+import { PERSON_JOIN, GOLD_SCHEME, HAS_GOLD_SECURITY, kycJoinSql } from "./person"
+import { extractIds } from "./person-parse"
+import { loadLoanOutstanding } from "@/lib/loan-dues-context"
 
-export type ProfileRequest = { membershipNo?: string; name?: string; mobile?: string }
+export type ProfileRequest = { membershipNo?: string; name?: string; mobile?: string; aadhaar?: string; pan?: string }
 
 export type ProfileHeader = { key: string; label: string; type: string; unit?: string }
 export type ProfileSection =
   | { title: string; kind: "fields"; items: { label: string; value: string | number | null; type?: "date" | "money" }[] }
   | { title: string; kind: "table"; headers: ProfileHeader[]; rows: Record<string, unknown>[]; totals: Record<string, number>; empty: string }
-export type MemberProfile = { membershipNo: string; name: string; sections: ProfileSection[] }
+export type MemberProfile = {
+  membershipNo: string
+  name: string
+  sections: ProfileSection[]
+  /** personal-data items shown (masked) — for the audit log; empty when withheld */
+  kycShown?: string[]
+  /** personal data withheld from this user */
+  kycRestricted?: boolean
+}
 export type MemberMatch = { membership_no: string; member_name: string; mobile: string | null; village: string | null; status: string | null }
 
 // words that make "member 101 …" a module report (loans of member 101) instead of a profile
@@ -25,10 +40,18 @@ const clean = (t: string) => " " + t.toLowerCase().replace(/[“”"'`?!]/g, " "
 
 /** Is this a question about ONE member? Returns how to find them, or null. */
 export function profileRequest(message: string): ProfileRequest | null {
-  const q = clean(message)
+  // "member profile of aadhaar 1234 5678 9012", "details of PAN ABCDE1234F", or just the number
+  const ids = extractIds(message)
+  const q = clean(ids.text)
   const cue = PROFILE_CUE.test(q)
   const moduleAsked = MODULE_WORDS.test(q) && !ALL_MODULES.test(q)
   if (moduleAsked) return null
+  // nothing but the number ("aadhaar 1234 5678 9012", "find member with pan ABCDE1234F") is a lookup too
+  const rest = q.replace(/\b(aadhaa?r|pan|card|no|number|show|find|get|open|search|the|member|customer|with|of|for|by)\b/g, " ").trim()
+  if (ids.filters.length && (cue || !rest)) {
+    const f = ids.filters[0]
+    return f.field === "pan" ? { pan: String(f.value) } : { aadhaar: String(f.value) }
+  }
 
   const no = q.match(/\b(?:member|membership|mem|m)\s*(?:no|number|id|#)?\.?\s*[:#-]?\s*(\d{1,12})\b/)
   if (no && (cue || /^ (?:show |find |get |open )?(?:the )?(?:member|membership|mem)\s*(?:no|number|id)?\.?\s*[:#-]?\s*\d{1,12} $/.test(q))) return { membershipNo: no[1] }
@@ -49,20 +72,27 @@ export function profileRequest(message: string): ProfileRequest | null {
   return null
 }
 
-/** Members matching a name or mobile number in the branch (at most 50). */
+/**
+ * Members matching a name, mobile, or an exact Aadhaar / PAN in the branch (at most 50).
+ * The caller checks KYC access before an Aadhaar / PAN search.
+ */
 export async function findMembers(client: PoolClient, branchId: string | number, req: ProfileRequest): Promise<MemberMatch[]> {
+  const byId = !!(req.aadhaar || req.pan)
   const { rows } = await client.query(
     `SELECT m.membership_no::text AS membership_no, c.full_name AS member_name, c.mobile_no AS mobile,
             ca.village, UPPER(m.status) AS status
-       FROM memberships m
-       JOIN customers c ON c.customer_code = m.customer_code
-       LEFT JOIN LATERAL (SELECT village FROM customer_address x WHERE x.customer_code = m.customer_code LIMIT 1) ca ON true
-      WHERE m.branch_id = $1
+       FROM memberships m${PERSON_JOIN}
+       ${byId ? kycJoinSql("ky") : ""}
+      WHERE m.branch_id = $1 AND c.customer_code IS NOT NULL
         AND ($2::text IS NULL OR c.full_name ILIKE '%' || $2 || '%')
         AND ($3::text IS NULL OR regexp_replace(COALESCE(c.mobile_no,''), '\\D', '', 'g') LIKE '%' || $3 || '%')
+        ${byId ? `AND ($4::text IS NULL OR regexp_replace(COALESCE(ky.aadhaar_no,''), '\\D', '', 'g') = $4)
+        AND ($5::text IS NULL OR UPPER(TRIM(COALESCE(ky.pan_no,''))) = $5)` : ""}
       ORDER BY c.full_name, m.membership_no
       LIMIT 50`,
-    [branchId, req.name ?? null, req.mobile ?? null],
+    byId
+      ? [branchId, null, null, req.aadhaar?.replace(/\D/g, "") || null, req.pan?.replace(/\s+/g, "").toUpperCase() || null]
+      : [branchId, req.name ?? null, req.mobile ?? null],
   )
   return rows
 }
@@ -77,8 +107,16 @@ const dt = (key: string, label: string): ProfileHeader => ({ key, label, type: "
 const sum = (rows: Record<string, unknown>[], key: string) => rows.reduce((s, r) => s + Number(r[key] ?? 0), 0)
 
 /** The consolidated profile, or null when the member is not in this branch. */
-export async function loadMemberProfile(client: PoolClient, branchId: string | number, membershipNo: string): Promise<MemberProfile | null> {
+export type ProfileOptions = {
+  /** the user's KYC access; "full" is treated as "masked" here */
+  kyc: KycLevel
+  /** business date: the Loan Collection figures are worked out as on it */
+  asOf: string
+}
+
+export async function loadMemberProfile(client: PoolClient, branchId: string | number, membershipNo: string, opts: ProfileOptions = { kyc: "none", asOf: new Date().toISOString().slice(0, 10) }): Promise<MemberProfile | null> {
   const b = String(branchId)
+  const kycOk = opts.kyc !== "none"
   const { rows: [p] } = await client.query(
     `SELECT m.membership_no::text AS membership_no, m.membership_class, m.member_type, UPPER(m.status) AS status,
             TO_CHAR(m.join_date, 'YYYY-MM-DD') AS join_date, TO_CHAR(m.close_date, 'YYYY-MM-DD') AS close_date,
@@ -87,12 +125,10 @@ export async function loadMemberProfile(client: PoolClient, branchId: string | n
             c.marital_status, c.occupation, c.caste_category, c.mobile_no, c.email,
             ca.house_no, ca.street, ca.village, ca.thaluk, ca.district, ca.state, ca.pincode,
             ck.aadhaar_no, ck.pan_no, ck.ration_no, ck.driving_license_no, ck.passport_no
-       FROM memberships m
-       JOIN customers c ON c.customer_code = m.customer_code
-       LEFT JOIN LATERAL (SELECT * FROM customer_address x WHERE x.customer_code = m.customer_code LIMIT 1) ca ON true
+       FROM memberships m${PERSON_JOIN}
        LEFT JOIN LATERAL (SELECT * FROM customer_kycdetails k WHERE k.customer_code = m.customer_code ORDER BY k.is_active DESC NULLS LAST LIMIT 1) ck ON true
        LEFT JOIN branchparameters bp ON bp.branch_id = m.branch_id
-      WHERE m.membership_no::text = $1 AND m.branch_id = $2`,
+      WHERE m.membership_no::text = $1 AND m.branch_id = $2 AND c.customer_code IS NOT NULL`,
     [membershipNo, branchId],
   )
   if (!p) return null
@@ -150,9 +186,14 @@ export async function loadMemberProfile(client: PoolClient, branchId: string | n
             COALESCE(lsd.sanctioned_amount,0)::float AS sanctioned,
             COALESCE(sched.overdue,0)::float AS overdue,
             CASE WHEN la.npa_flag THEN 'NPA' ELSE 'STANDARD' END AS asset_class,
+            CASE WHEN ${GOLD_SCHEME("ls")} OR ${HAS_GOLD_SECURITY("la")} THEN 'Gold' ELSE 'Other' END AS loan_kind,
             COALESCE(la.loan_outstanding,0)::float AS outstanding
        FROM loan_applications la
-       LEFT JOIN loan_sanction_details lsd ON lsd.loan_application_id = la.loan_application_id AND lsd.branch_id = la.branch_id
+       -- latest sanction only, so a re-sanctioned loan is listed once
+       LEFT JOIN LATERAL (
+         SELECT * FROM loan_sanction_details x WHERE x.loan_application_id = la.loan_application_id AND x.branch_id = la.branch_id
+          ORDER BY x.sanction_date DESC NULLS LAST, x.created_at DESC NULLS LAST LIMIT 1
+       ) lsd ON true
        LEFT JOIN LATERAL (SELECT scheme_name FROM loan_schemes s WHERE s.scheme_id = la.scheme_id ORDER BY (s.branch_id = la.branch_id) DESC LIMIT 1) ls ON true
        LEFT JOIN LATERAL (
          SELECT SUM(total_installment) AS overdue FROM loan_repayment_schedule_details
@@ -196,12 +237,24 @@ export async function loadMemberProfile(client: PoolClient, branchId: string | n
     [membershipNo, branchId],
   )).rows
 
+  // interest / penal / total as on the Loan Collection screen, for loans still owing (one batch, not per loan)
+  const live = loans.filter(l => Number(l.outstanding) > 0).map(l => String(l.loan_no))
+  const dues = await loadLoanOutstanding(client, live, b, opts.asOf)
+  for (const l of loans) {
+    const d = dues.get(String(l.loan_no))
+    if (d) { l.outstanding = d.principal; l.interest = d.interest; l.penal = d.penal; l.total = d.total }
+    else { l.interest = null; l.penal = null; l.total = Number(l.outstanding) > 0 ? null : 0 }
+  }
+
   const isOpen = (s: unknown) => !/CLOSED|REJECTED|INACTIVE|PREMATURE/.test(String(s ?? "").toUpperCase())
   const sbTotal = sum(savings.filter(r => isOpen(r.status)), "balance")
   const depTotal = sum(deposits.filter(r => isOpen(r.status)), "balance")
   const shareTotal = sum(shares, "balance")
   const loanTotal = sum(loans, "outstanding")
-  const address = [p.house_no, p.street, p.village, p.thaluk, p.district, p.state, p.pincode].filter(Boolean).join(", ")
+  // masked address = locality (as in the reports); the house no / street need a report with unmask access
+  const address = [p.village, p.thaluk, p.district, p.state, p.pincode].filter(Boolean).join(", ")
+  const RESTRICTED = "Restricted (needs KYC access)"
+  const kycValue = (v: unknown) => (kycOk ? mask(v) : v ? RESTRICTED : null)
 
   const table = (title: string, headers: ProfileHeader[], rows: Record<string, unknown>[], totalKeys: string[], empty: string): ProfileSection => ({
     title, kind: "table", headers, rows, empty,
@@ -247,7 +300,7 @@ export async function loadMemberProfile(client: PoolClient, branchId: string | n
       title: "Address & contact", kind: "fields", items: [
         { label: "Mobile", value: p.mobile_no },
         { label: "Email", value: p.email },
-        { label: "Address", value: address || null },
+        { label: "Address", value: kycOk ? address || null : address ? RESTRICTED : null },
         { label: "Village", value: p.village },
         { label: "Taluk", value: p.thaluk },
         { label: "District", value: p.district },
@@ -255,11 +308,11 @@ export async function loadMemberProfile(client: PoolClient, branchId: string | n
     },
     {
       title: "KYC", kind: "fields", items: [
-        { label: "Aadhaar", value: mask(p.aadhaar_no) },
-        { label: "PAN", value: mask(p.pan_no) },
-        { label: "Ration card", value: mask(p.ration_no) },
-        { label: "Driving licence", value: mask(p.driving_license_no) },
-        { label: "Passport", value: mask(p.passport_no) },
+        { label: "Aadhaar", value: kycValue(p.aadhaar_no) },
+        { label: "PAN", value: kycValue(p.pan_no) },
+        { label: "Ration card", value: kycValue(p.ration_no) },
+        { label: "Driving licence", value: kycValue(p.driving_license_no) },
+        { label: "Passport", value: kycValue(p.passport_no) },
         { label: "KYC complete", value: p.aadhaar_no && p.pan_no ? "YES" : "NO" },
       ],
     },
@@ -272,9 +325,10 @@ export async function loadMemberProfile(client: PoolClient, branchId: string | n
     table("Fixed / recurring deposits", [txt("account_no", "Account No"), txt("scheme", "Scheme"), txt("status", "Status"), dt("opened", "Opened On"),
       dt("maturity_date", "Maturity"), { key: "rate", label: "ROI %", type: "number", unit: "pct" }, money("maturity_amount", "Maturity Amount"), money("balance", "Balance")],
       deposits, ["balance", "maturity_amount"], "No deposit accounts."),
-    table("Loans", [txt("loan_no", "Loan No"), txt("scheme", "Scheme"), txt("status", "Status"), dt("sanctioned_on", "Sanctioned On"),
-      { key: "rate", label: "ROI %", type: "number", unit: "pct" }, money("sanctioned", "Sanctioned"), money("overdue", "Overdue"), txt("asset_class", "Class"), money("outstanding", "Outstanding")],
-      loans, ["sanctioned", "overdue", "outstanding"], "No loans."),
+    table("Loans", [txt("loan_no", "Loan No"), txt("loan_kind", "Type"), txt("scheme", "Scheme"), txt("status", "Status"), dt("sanctioned_on", "Sanctioned On"),
+      { key: "rate", label: "ROI %", type: "number", unit: "pct" }, money("sanctioned", "Sanctioned"), money("overdue", "Overdue"), txt("asset_class", "Class"),
+      money("outstanding", "Principal Outstanding"), money("interest", "Interest"), money("penal", "Penal Interest"), money("total", "Total Outstanding")],
+      loans, ["sanctioned", "overdue", "outstanding", "interest", "penal", "total"], "No loans."),
     table("Share capital", [txt("status", "Status"), dt("opened", "Opened On"), money("balance", "Share Balance")], shares, ["balance"], "No share account."),
     table("Lockers", [txt("locker_no", "Locker No"), txt("locker_type", "Type"), txt("status", "Status"), dt("allotted_on", "Allotted On"),
       dt("expiry_date", "Expiry"), money("annual_rent", "Annual Rent"), money("deposit", "Deposit")],
@@ -287,5 +341,6 @@ export async function loadMemberProfile(client: PoolClient, branchId: string | n
       ],
     },
   ]
-  return { membershipNo: p.membership_no, name: p.full_name ?? "", sections }
+  const kycShown = kycOk ? [p.aadhaar_no && "aadhaar", p.pan_no && "pan", address && "address", (p.ration_no || p.driving_license_no || p.passport_no) && "other_id"].filter(Boolean) as string[] : []
+  return { membershipNo: p.membership_no, name: p.full_name ?? "", sections, kycShown, kycRestricted: !kycOk }
 }

@@ -26,6 +26,9 @@ export type ReportResult = {
 /** A report screen the bot offers to open (see lib/report-bot/directory.ts) */
 export type ReportLink = { name: string; description: string; group: string; href: string }
 
+/** Mirrors the route's `kyc` field */
+export type KycInfo = { level: "none" | "masked" | "full"; withheld: string[]; revealed: boolean }
+
 export type ChatMessage = {
   id: string
   role: "user" | "bot"
@@ -45,6 +48,10 @@ export type ChatMessage = {
   links?: ReportLink[]
   /** Restored from an earlier visit without its rows (too large to keep) — can be run again */
   stale?: boolean
+  /** Personal data in this answer: the user's access level and what was withheld */
+  kyc?: KycInfo
+  /** Unmasked data was asked for: the request to send again once a purpose is stated */
+  needPurpose?: Record<string, unknown>
   /** The bot could not answer (network / server error) */
   error?: boolean
   at: Date

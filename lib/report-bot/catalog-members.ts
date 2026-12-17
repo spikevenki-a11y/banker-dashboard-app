@@ -14,6 +14,7 @@
 //   customer_kycdetails.customer_code → customers
 // Borrowings and investments (bank level) belong to the society, not to members — no member link exists.
 import type { Field, LazyJoin } from "./catalog-types"
+import { GOLD_SCHEME, HAS_GOLD_SECURITY, KYC_JOIN } from "./person"
 
 const PER_MEMBER = (alias: string) => `${alias}.branch_id = m.branch_id AND ${alias}.mno = m.membership_no::text`
 
@@ -86,12 +87,27 @@ export const MEMBER_MODULE_JOINS: LazyJoin[] = [
   ) nm ON ${PER_MEMBER("nm")}`,
   },
   {
-    key: "ky",
-    sql: `LEFT JOIN LATERAL (
-    SELECT k.aadhaar_no, k.pan_no, k.ration_no FROM customer_kycdetails k
-     WHERE k.customer_code = c.customer_code ORDER BY k.is_active DESC NULLS LAST LIMIT 1
-  ) ky ON true`,
+    // live gold loans per member (same gold rule as Loans → Gold Loan), with what is overdue on them
+    key: "gl",
+    sql: `LEFT JOIN (
+    SELECT la.branch_id::bigint AS branch_id, la.membership_no::text AS mno, COUNT(*) AS n,
+           STRING_AGG(la.loan_application_id::text, ', ' ORDER BY la.loan_application_id) AS accts,
+           SUM(COALESCE(la.loan_outstanding,0)) AS bal,
+           COUNT(*) FILTER (WHERE COALESCE(od.amt,0) > 0) AS od_n,
+           SUM(COALESCE(od.amt,0)) AS od_amt
+      FROM loan_applications la
+      LEFT JOIN loan_schemes ls ON ls.scheme_id = la.scheme_id AND ls.branch_id = la.branch_id
+      LEFT JOIN LATERAL (
+        SELECT SUM(s.total_installment) AS amt FROM loan_repayment_schedule_details s
+         WHERE s.loan_account_no = la.loan_application_id::text AND s.payment_status = 'OVERDUE'
+      ) od ON true
+     WHERE la.branch_id = ANY($1::bigint[]) AND COALESCE(la.loan_outstanding,0) > 0
+       AND (${GOLD_SCHEME("ls")} OR ${HAS_GOLD_SECURITY("la")})
+     GROUP BY 1, 2
+  ) gl ON ${PER_MEMBER("gl")}`,
   },
+  // Aadhaar / PAN (shared with every other report, see person.ts)
+  KYC_JOIN,
 ]
 
 const money = (key: string, sql: string, label: string, joins: string[], synonyms: string[]): Field =>
@@ -123,6 +139,13 @@ export const MEMBER_MODULE_FIELDS: Field[] = [
   text("loan_accounts", "ln.accts", "Loan Nos", ["ln"], ["loan account no", "loan account number", "loan account numbers", "loan numbers"]),
   money("loan_outstanding", LOAN, "Loan Outstanding", ["ln"], ["outstanding", "loan outstanding", "outstanding loan", "outstanding loan amount", "outstanding loans", "loan balance", "loan amount", "total loans", "total outstanding"]),
   money("npa_outstanding", "COALESCE(ln.npa_bal,0)", "NPA Outstanding", ["ln"], ["npa outstanding", "npa amount"]),
+  // gold loans
+  text("has_gold_loan", yesNo("COALESCE(gl.n,0) > 0"), "Has Gold Loan", ["gl"], []),
+  num("gold_loan_count", "COALESCE(gl.n,0)", "Gold Loans", ["gl"], ["no of gold loans", "gold loan count", "number of gold loans", "no of jewel loans"]),
+  text("gold_loan_accounts", "gl.accts", "Gold Loan Nos", ["gl"], ["gold loan account no", "gold loan account number", "gold loan numbers", "jewel loan numbers"]),
+  money("gold_outstanding", "COALESCE(gl.bal,0)", "Gold Loan Outstanding", ["gl"], ["gold loan outstanding", "gold outstanding", "gold loan balance", "jewel loan outstanding", "jewel loan balance"]),
+  text("has_overdue_gold", yesNo("COALESCE(gl.od_n,0) > 0"), "Gold Loan Overdue", ["gl"], []),
+  money("gold_overdue", "COALESCE(gl.od_amt,0)", "Gold Loan Overdue Amount", ["gl"], ["gold loan overdue", "gold overdue", "jewel loan overdue"]),
   // lockers
   text("has_locker", yesNo("COALESCE(lk.n,0) > 0"), "Has Locker", ["lk"], []),
   text("locker_nos", "lk.accts", "Locker Nos", ["lk"], ["locker no", "locker number", "locker numbers"]),
@@ -144,10 +167,13 @@ export const MEMBER_MODULE_FIELDS: Field[] = [
 export const MEMBER_BUNDLES: { module: string; words: RegExp; columns: string[]; has: string }[] = [
   { module: "savings", words: /\b(savings?|sb)\b/, columns: ["sb_accounts", "sb_balance"], has: "has_savings" },
   { module: "deposit", words: /\b(?<!share )(fd|fds|fixed deposits?|term deposits?|deposits?|rd|recurring deposits?)\b/, columns: ["dep_accounts", "dep_balance"], has: "has_deposit" },
-  { module: "loan", words: /\b(loans?|borrowers?)\b/, columns: ["loan_accounts", "loan_outstanding"], has: "has_loan" },
+  // gold before loans: "members with gold loans" is about gold loans only
+  { module: "gold loan", words: /\b(?:gold|jewel|நகை)(?: ?loans?| ?borrowers?)?\b/, columns: ["gold_loan_accounts", "gold_outstanding"], has: "has_gold_loan" },
+  { module: "loan", words: /(?<!\b(?:gold|jewel|நகை) ?)\b(loans?|borrowers?)\b/, columns: ["loan_accounts", "loan_outstanding"], has: "has_loan" },
   { module: "locker", words: /\blockers?\b/, columns: ["locker_nos"], has: "has_locker" },
   { module: "nominee", words: /\bnominees?\b/, columns: ["nominee_names"], has: "" },
-  { module: "kyc", words: /\b(kyc|aadhaa?r|pan)\b/, columns: ["kyc_complete", "aadhaar_given", "pan_given"], has: "" },
+  // numbers are masked or withheld by the user's KYC access; KYC Complete is shown to everyone
+  { module: "kyc", words: /\b(kyc|aadhaa?r|pan)\b/, columns: ["aadhaar", "pan", "kyc_complete"], has: "" },
   { module: "share", words: /\b(shares?|share capital|share deposits?)\b/, columns: ["share_balance"], has: "" },
 ]
 

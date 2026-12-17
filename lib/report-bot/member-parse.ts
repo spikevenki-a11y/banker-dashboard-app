@@ -7,6 +7,7 @@
 import { MEMBER_BUNDLES, MEMBER_SUMMARY_COLUMNS } from "./catalog-members"
 import type { Dataset } from "./catalog-types"
 import type { Filter, ReportSpec } from "./spec"
+import { extractIds } from "./person-parse"
 
 /** Placeholder field for an amount condition that named no column (resolved by resolveMemberAmounts) */
 export const ANY_AMOUNT = "__amount__"
@@ -25,8 +26,10 @@ const NOT_A_NAME = /^(no|number|list|details?|profile|with|by|wise|count|registe
  * (names are not vocabulary — "Ravi" must not be "corrected").
  */
 export function extractPeople(text: string): { text: string; filters: Filter[]; found: string[] } {
-  let t = " " + text.toLowerCase().replace(/[“”"'`]/g, "").replace(/\s+/g, " ").trim() + " "
-  const filters: Filter[] = [], found: string[] = []
+  // Aadhaar / PAN first: they look like amounts and misspellings
+  const ids = extractIds(text)
+  let t = " " + ids.text.toLowerCase().replace(/[“”"'`]/g, "").replace(/\s+/g, " ").trim() + " "
+  const filters: Filter[] = [...ids.filters], found: string[] = [...ids.found]
   for (const re of NAME_PATTERNS) {
     const m = re.exec(t)
     if (!m) continue
@@ -67,6 +70,10 @@ export function applyMemberRules(q: string, spec: ReportSpec, ds: Dataset): stri
   const used: string[] = []
   if (ds.key !== "members") return used
   const add = (k: string) => { if (ds.fields.some(f => f.key === k) && !spec.columns.includes(k)) spec.columns.push(k) }
+  const setHasEarly = (field: string, value: "YES" | "NO") => {
+    spec.filters = spec.filters.filter(f => f.field !== field)
+    spec.filters.push({ field, op: "=", value })
+  }
 
   // the Members report is already one row per member — "member wise" is not a grouping by name
   if (spec.groupBy.some(g => g === "member_name" || g === "membership_no")) {
@@ -87,9 +94,31 @@ export function applyMemberRules(q: string, spec: ReportSpec, ds: Dataset): stri
     const m = q.match(b.words)
     if (!m) continue
     // a single amount column was asked for ("total savings balance") — don't add the account list too
-    const amountOnly = b.columns.slice(1).some(c => spec.columns.includes(c)) && !/\b(account|details?|no|number|numbers)\b/.test(q)
+    const amountOnly = b.module !== "kyc" && b.columns.slice(1).some(c => spec.columns.includes(c)) && !/\b(account|details?|no|number|numbers)\b/.test(q)
     for (const c of b.columns) if (!(amountOnly && c === b.columns[0])) add(c)
     used.push(m[0], "details", "detail", "account", "accounts", "number", "numbers")
+  }
+
+  // gold loans asked for, other loans not: the loan columns are the gold-loan ones
+  const goldAsked = MEMBER_BUNDLES.find(b => b.module === "gold loan")!.words.test(q) && /\b(gold|jewel)\b/.test(q)
+  const otherLoans = MEMBER_BUNDLES.find(b => b.module === "loan")!.words.test(q)
+  if (goldAsked && !otherLoans) {
+    spec.columns = spec.columns.filter(c => c !== "loan_accounts").map(c => (c === "loan_outstanding" ? "gold_outstanding" : c))
+    spec.columns = Array.from(new Set(spec.columns))
+    spec.filters.forEach(f => { if (f.field === "loan_outstanding") f.field = "gold_outstanding" })
+    used.push("gold", "jewel", "loan", "loans", "outstanding", "balance", "balances")
+  }
+  // "overdue gold loans" → members with an overdue gold loan, and how much is overdue
+  if (goldAsked && /\b(overdue|arrears?|defaulters?|defaulted)\b/.test(q)) {
+    setHasEarly("has_overdue_gold", "YES")
+    add("gold_overdue")
+    used.push("overdue", "arrear", "arrears", "defaulter", "defaulters", "defaulted")
+  }
+  // "active loan accounts" is about the loans (live = something outstanding), not the member's status
+  if (/\bactive (?:gold |jewel )?loans?\b/.test(q) && !/\bactive members?\b/.test(q)) {
+    spec.filters = spec.filters.filter(f => !(f.field === "status" && String(f.value).toUpperCase() === "ACTIVE"))
+    setHasEarly(goldAsked && !otherLoans ? "has_gold_loan" : "has_loan", "YES")
+    used.push("active")
   }
 
   // has / has-not: "who have loans but no savings", "having both savings and fd", "without locker"
