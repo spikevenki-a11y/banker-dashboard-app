@@ -10,12 +10,15 @@ import { computeLoanDues, type DuesScheduleRow, type LoanDues } from "@/lib/loan
 
 export type Queryable = { query: (text: string, params?: any[]) => Promise<{ rows: any[] }> }
 
-// Rates come from the loan's sanction (interest) and its scheme (penal), never hardcoded.
+// Rates are never hardcoded: interest from the loan application (loan_applications.
+// interest_rate; the sanction's, then the scheme's, when it isn't recorded), penal
+// interest from the scheme.
 export async function loadLoanContext(db: Queryable, loanAccountNo: string, branchId: string) {
   const { rows } = await db.query(
     `SELECT la.loan_application_id,
             la.application_status,
-            COALESCE(lsd.interest_rate, sch.interest_rate) AS interest_rate,
+            la.loan_outstanding,
+            COALESCE(NULLIF(la.interest_rate, 0), lsd.interest_rate, sch.interest_rate) AS interest_rate,
             lsd.repayment_method,
             lsd.repayment_type AS repayment_frequency,
             sch.penal_interest_rate,
@@ -71,5 +74,7 @@ export function duesFor(rows: DuesScheduleRow[], ctx: LoanContext, asOf: string)
     periodMonths: ctx.periodMonths,
     interestMethod: ctx.interest_calculation_method,
     rounding: ctx.interest_rounding,
+    // interest on the principal actually outstanding on the loan account
+    outstandingPrincipal: ctx.loan_outstanding,
   })
 }

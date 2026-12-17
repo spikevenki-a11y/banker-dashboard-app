@@ -77,6 +77,8 @@ export async function GET(request: NextRequest) {
       summary: summary[0] || {},
       business_date: session.businessDate,
       dues,
+      // principal outstanding on the loan account (loan_applications.loan_outstanding)
+      account_balance: dues?.account_outstanding ?? null,
       penal_gl_configured: !!ctx?.penal_interest_gl_account,
     })
   } catch (error: any) {
@@ -184,7 +186,7 @@ export async function POST(request: NextRequest) {
 
     // Lock the loan so concurrent collections on the same account are serialised
     const { rows: [loanRow] } = await client.query(
-      `SELECT application_status FROM loan_applications
+      `SELECT application_status, loan_outstanding FROM loan_applications
        WHERE loan_application_id = $1 AND branch_id = $2
        FOR UPDATE`,
       [loanApplicationId, branchId]
@@ -200,6 +202,9 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       )
     }
+
+    // Interest runs on the outstanding as it stands now, read under the lock
+    ctx.loan_outstanding = loanRow.loan_outstanding
 
     // Latest schedule (with amounts already collected), locked for this collection
     const { rows: scheduleRows } = await client.query(
@@ -272,6 +277,14 @@ export async function POST(request: NextRequest) {
       await client.query("ROLLBACK")
       return NextResponse.json(
         { error: `Principal (₹${toSql(finalPrincipalPaid)}) exceeds the outstanding balance (₹${toSql(currentBalance)})` },
+        { status: 400 }
+      )
+    }
+    // Principal can't exceed the loan account's outstanding either
+    if (dues.account_outstanding !== null && finalPrincipalPaid > toPaise(dues.account_outstanding)) {
+      await client.query("ROLLBACK")
+      return NextResponse.json(
+        { error: `Principal (₹${toSql(finalPrincipalPaid)}) exceeds the loan outstanding (₹${dues.account_outstanding.toFixed(2)})` },
         { status: 400 }
       )
     }
@@ -384,12 +397,14 @@ export async function POST(request: NextRequest) {
       narration || (paidInstallments.length ? `Repayment - EMI ${paidInstallments.join(',')}` : "Repayment"),
     ])
 
-    // Update loan outstanding balance (principal only — interest is income, not principal reduction)
+    // Update loan outstanding balance (principal only — interest is income, not principal reduction).
+    // A loan whose outstanding was never recorded starts from its ledger balance, so the
+    // next collection's interest runs on the right amount.
     await client.query(`
       UPDATE loan_applications
-      SET loan_outstanding = loan_outstanding - $1, updated_at = NOW()
+      SET loan_outstanding = COALESCE(loan_outstanding, $3::numeric) - $1, updated_at = NOW()
       WHERE loan_application_id = $2
-    `, [toSql(finalPrincipalPaid), loanApplicationId])
+    `, [toSql(finalPrincipalPaid), loanApplicationId, toSql(currentBalance)])
 
     // Check if loan is fully paid
     const { rows: pendingCheck } = await client.query(

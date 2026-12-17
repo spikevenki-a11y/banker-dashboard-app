@@ -21,6 +21,7 @@ export async function GET(request: NextRequest) {
         la.*,
         ls.sanctioned_amount,
         ls.interest_rate,
+        la.interest_rate AS application_interest_rate,
         ls.loan_tenure_months,
         ls.payment_amount as emi_amount,
         ls.sanction_date AS sanction_date,

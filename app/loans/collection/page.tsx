@@ -59,6 +59,8 @@ import { MemberSummaryCard, type MemberSummaryInfo } from "@/components/member-s
 import { formatCurrency } from "@/lib/number-format"
 import {
   allocateCollection,
+  collectionBasis,
+  collectionSummary,
   defaultCollection,
   isYmd,
   splitCollection,
@@ -179,6 +181,8 @@ function LoanCollectionContent() {
   const [businessDate, setBusinessDate] = useState("")
   const [collectionDate, setCollectionDate] = useState("")
   const [penalGlConfigured, setPenalGlConfigured] = useState(true)
+  // principal outstanding on the loan account (latest posted balance)
+  const [accountBalance, setAccountBalance] = useState<number | null>(null)
 
   // Submit state
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -201,7 +205,8 @@ function LoanCollectionContent() {
       loan_type: acc.loan_type,
       scheme_name: acc.scheme_name,
       sanctioned_amount: parseFloat(acc.sanctioned_amount) || 0,
-      interest_rate: parseFloat(acc.interest_rate) || 0,
+      // loan application's rate (the one collections are calculated on), else the sanction's
+      interest_rate: parseFloat(acc.application_interest_rate) || parseFloat(acc.interest_rate) || 0,
       emi_amount: parseFloat(acc.emi_amount) || 0,
       outstanding_balance: parseFloat(acc.outstanding_balance) || 0,
       paid_installments: parseInt(acc.paid_installments) || 0,
@@ -407,6 +412,7 @@ function LoanCollectionContent() {
         setLoanSummary(data.summary || {})
         setDues(data.dues || null)
         setPenalGlConfigured(data.penal_gl_configured !== false)
+        setAccountBalance(typeof data.account_balance === "number" ? data.account_balance : null)
         if (data.business_date) setBusinessDate(data.business_date)
         if (!asOf && data.dues?.as_of) setCollectionDate(data.dues.as_of)
       } else {
@@ -596,7 +602,19 @@ function LoanCollectionContent() {
   const aNum = parseFloat(amount) || 0
   const hasBreakup = principalAmount !== "" || interestAmount !== "" || penalAmount !== ""
   const isBusinessDate = !collectionDate || !businessDate || collectionDate === businessDate
+  // Outstanding principal + interest + penal = total outstanding, and what remains
+  // after this collection (same dues the server validates against)
+  const summary = dues ? collectionSummary(dues, { principal: pNum, interest: iNum, penal: penNum }) : null
+  // overdue rows (due before the collection date) / due today / neither
+  const basis = dues ? collectionBasis(dues) : null
+  const typedExcess = summary ? Math.max(0, aNum - summary.total_outstanding) : 0
+  // loan outstanding vs the principal still unpaid on the repayment schedule
+  const balanceMismatch =
+    dues !== null && accountBalance !== null && Math.abs(accountBalance - dues.totals.principal_outstanding) > 0.005
   const breakupError = (() => {
+    if (summary && typedExcess > 0.005) {
+      return `Collection Amount ${formatCurrency(aNum)} exceeds the total outstanding ${formatCurrency(summary.total_outstanding)}`
+    }
     if (!hasBreakup) return ""
     if (pNum < 0 || iNum < 0 || penNum < 0) return "Principal, Interest and Penal Interest cannot be negative"
     if (Math.abs(aNum - (pNum + iNum + penNum)) > 0.005) {
@@ -798,7 +816,7 @@ function LoanCollectionContent() {
                   <div className="border-t pt-4">
                     <div className="grid grid-cols-2 gap-3 text-sm">
                       <div>
-                        <span className="text-muted-foreground">Loan Amount</span>
+                        <span className="text-muted-foreground">Sanction Amount</span>
                         <p className="font-semibold">{formatCurrency(accountInfo.sanctioned_amount)}</p>
                       </div>
                       <div>
@@ -809,10 +827,10 @@ function LoanCollectionContent() {
                   </div>
 
                   <div className="grid grid-cols-2 gap-3 text-sm">
-                    <div>
+                    {/* <div>
                       <span className="text-muted-foreground">Due Amount</span>
                       <p className="text-lg font-bold text-blue-600">{formatCurrency(accountInfo.emi_amount)}</p>
-                    </div>
+                    </div> */}
                     <div>
                       <span className="text-muted-foreground">Outstanding</span>
                       <p className="text-lg font-bold text-orange-600">{formatCurrency(accountInfo.outstanding_balance)}</p>
@@ -960,6 +978,89 @@ function LoanCollectionContent() {
                       </p>
                     )}
 
+                    {/* Outstanding-based calculation: principal + interest + charges = total */}
+                    {summary && dues && (
+                      <div className="rounded-lg border p-3 space-y-3">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                          Collection Calculation
+                        </p>
+                        <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm sm:grid-cols-4">
+                          <div>
+                            <span className="text-xs text-muted-foreground">Outstanding Principal</span>
+                            <p className="font-medium">{formatCurrency(summary.outstanding_principal)}</p>
+                            {basis && basis.overdue_principal > 0 && (
+                              <span className="text-xs text-muted-foreground">
+                                {formatCurrency(basis.overdue_principal)} overdue
+                              </span>
+                            )}
+                          </div>
+                          <div>
+                            <span className="text-xs text-muted-foreground">Interest Rate</span>
+                            <p className="font-medium">{summary.interest_rate}% p.a.</p>
+                            <span className="text-xs text-muted-foreground">
+                              {String(summary.interest_method).toUpperCase() === "FLAT" ? "Flat" : "Reducing balance"} · days/{dues.days_in_year}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-xs text-muted-foreground">Interest From Date</span>
+                            <p className="font-medium">{summary.interest_from ? formatDate(summary.interest_from) : "---"}</p>
+                          </div>
+                          <div>
+                            <span className="text-xs text-muted-foreground">Collection Date</span>
+                            <p className="font-medium">{formatDate(summary.collection_date)}</p>
+                          </div>
+                          <div>
+                            <span className="text-xs text-muted-foreground">Applicable Interest</span>
+                            <p className="font-medium">{formatCurrency(summary.applicable_interest)}</p>
+                          </div>
+                          <div>
+                            <span className="text-xs text-muted-foreground">Other Charges (Penal)</span>
+                            <p className="font-medium text-red-600">{formatCurrency(summary.other_charges)}</p>
+                          </div>
+                          <div>
+                            <span className="text-xs text-muted-foreground">Total Outstanding</span>
+                            <p className="font-semibold">{formatCurrency(summary.total_outstanding)}</p>
+                          </div>
+                          <div>
+                            <span className="text-xs text-muted-foreground">Collection Amount</span>
+                            <p className="font-medium text-green-600">{formatCurrency(summary.total_outstanding)}</p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-baseline justify-between gap-2 border-t pt-2 text-sm">
+                          <span className="text-muted-foreground">Remaining Outstanding</span>
+                          <span className="font-semibold">
+                            {formatCurrency(summary.remaining.total)}
+                            <span className="ml-2 text-xs font-normal text-muted-foreground">
+                              Principal {formatCurrency(summary.remaining.principal)} · Interest {formatCurrency(summary.remaining.interest)} · Penal {formatCurrency(summary.remaining.penal)}
+                            </span>
+                          </span>
+                        </div>
+                        {basis && selectedInstallments.length === 0 && (
+                          <p className="text-xs text-muted-foreground">
+                            {basis.basis === "OVERDUE"
+                              ? `Overdue instalment${basis.overdue_installments.length > 1 ? "s" : ""} ${basis.overdue_installments.join(", ")}: collection = overdue principal + interest + penal interest.`
+                              : basis.basis === "DUE_TODAY"
+                              ? `Instalment ${basis.due_today_installments.join(", ")} is due today and nothing is overdue: collection = interest only (its principal isn't included).`
+                              : "Nothing is overdue or due today: collection = interest only."}
+                          </p>
+                        )}
+                        {dues.interest_on === "ACCOUNT" ? (
+                          <p className="text-xs text-muted-foreground">
+                            Interest is worked out on the loan outstanding of {formatCurrency(summary.outstanding_principal)}, from the interest-from date to the collection date.
+                          </p>
+                        ) : (
+                          <p className="text-xs text-amber-700 dark:text-amber-300">
+                            The loan outstanding isn&apos;t recorded for this loan, so interest is worked out on the repayment schedule&apos;s balance. It is recorded from the next collection.
+                          </p>
+                        )}
+                        {balanceMismatch && accountBalance !== null && (
+                          <p className="text-xs text-amber-700 dark:text-amber-300">
+                            Loan outstanding is {formatCurrency(accountBalance)} but the repayment schedule shows {formatCurrency(dues.totals.principal_outstanding)} unpaid principal. Principal collected is allocated to the schedule&apos;s instalments — regenerate the repayment schedule to bring them in line.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
                     {/* Principal / Interest / Penal Interest breakup */}
                     {hasBreakup && (
                       <div className="rounded-lg border bg-muted/40 p-3 space-y-3">
@@ -1088,24 +1189,6 @@ function LoanCollectionContent() {
                             </Table>
                           </div>
                         )}
-                        <div className="grid grid-cols-2 gap-2 border-t pt-2 text-sm sm:grid-cols-4">
-                          <div>
-                            <span className="text-xs text-muted-foreground">Overdue Principal</span>
-                            <p className="font-medium">{formatCurrency(dues.totals.principal_overdue)}</p>
-                          </div>
-                          <div>
-                            <span className="text-xs text-muted-foreground">Interest Due</span>
-                            <p className="font-medium">{formatCurrency(dues.totals.interest_due)}</p>
-                          </div>
-                          <div>
-                            <span className="text-xs text-muted-foreground">Penal Interest Due</span>
-                            <p className="font-medium text-red-600">{formatCurrency(dues.totals.penal_due)}</p>
-                          </div>
-                          <div>
-                            <span className="text-xs text-muted-foreground">Amount to Close Loan</span>
-                            <p className="font-medium">{formatCurrency(dues.totals.payoff_amount)}</p>
-                          </div>
-                        </div>
                         {dues.totals.penal_due > 0 && !penalGlConfigured && (
                           <p className="text-xs text-destructive">
                             Penal interest GL account is not configured for this loan scheme — penal interest cannot be collected.
