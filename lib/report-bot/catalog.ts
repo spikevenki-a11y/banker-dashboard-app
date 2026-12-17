@@ -14,13 +14,11 @@ import type { Agg, Dataset, Field, FieldType } from "./catalog-types"
 import { MORE_DATASETS, LEDGER_MODULE_WORDS } from "./catalog-more"
 import { EXTRA_DATASETS } from "./catalog-extra"
 import { MEMBER_MODULE_FIELDS, MEMBER_MODULE_JOINS } from "./catalog-members"
+import { MEMBER_JOIN, PERSON_JOIN, withPersonFields } from "./person"
 export type { Agg, Dataset, Field, FieldType }
 
 // ---------- shared joins / fields ----------
-const MEMBER_JOIN = (alias: string) => `
-  LEFT JOIN memberships m ON m.membership_no::text = ${alias}.membership_no::text AND m.branch_id = ${alias}.branch_id
-  LEFT JOIN customers c ON c.customer_code = m.customer_code
-  LEFT JOIN LATERAL (SELECT * FROM customer_address x WHERE x.customer_code = m.customer_code LIMIT 1) ca ON true`
+// member → one customer row + current address (person.ts: never more than one row per member)
 
 // member share capital up to the report date ({{AS_ON}})
 const SHARE_JOIN = `
@@ -96,6 +94,30 @@ const BASE_DATASETS: Dataset[] = [
       AND COALESCE(sec.is_deleted, false) = false
   ) gold ON true
   ${SHARE_JOIN}`,
+    // read only when a column needs them
+    joins: [
+      {
+        // disbursed amount and date (= loan account opening), from the loan ledger — the same
+        // DISBURSEMENT rows the Loan Collection calculation takes the disbursement date from
+        key: "ldisb",
+        sql: `LEFT JOIN LATERAL (
+    SELECT SUM(COALESCE(t.debit_amount,0)) AS amount, MIN(t.transaction_date) AS first_date
+      FROM loan_transaction_details t
+     WHERE t.loan_account_no = la.loan_application_id::text AND t.branch_id = la.branch_id AND t.transaction_type = 'DISBURSEMENT'
+  ) ldisb ON true`,
+      },
+      {
+        // last instalment of the repayment schedule (maturity when the tenure is not recorded)
+        key: "lmat",
+        sql: `LEFT JOIN LATERAL (
+    SELECT MAX(s.due_date) AS last_due FROM loan_repayment_schedule_details s WHERE s.loan_account_no = la.loan_application_id::text
+  ) lmat ON true`,
+      },
+    ],
+    computeKey: "la.loan_application_id::text",
+    // borrower statement: member, then the loan as on the Loan Account / Loan Collection screens
+    listOrder: ["branch", "loan_no", "scheme", "opened_on", "sanction_date", "sanctioned", "disbursed", "outstanding",
+      "interest_outstanding", "penal_outstanding", "total_outstanding", "overdue_amount", "status", "maturity_date"],
     branchColumn: "la.branch_id",
     dateField: "sanction_date",
     defaultColumns: ["loan_no", "membership_no", "member_name", "scheme", "sanction_date", "sanctioned", "outstanding", "overdue_amount", "status"],
@@ -118,12 +140,20 @@ const BASE_DATASETS: Dataset[] = [
                    WHEN la.overdue_days <= 365 THEN '181-365 days'
                    ELSE 'Above 1 year' END`,
       },
-      { key: "sanction_date", sql: "lsd.sanction_date", label: "Sanction Date", type: "date", synonyms: ["sanction date", "sanctioned on", "disbursed on"] },
+      { key: "sanction_date", sql: "lsd.sanction_date", label: "Sanction Date", type: "date", synonyms: ["sanction date", "sanctioned on", "sanctioned date", "loan sanction date"] },
+      { key: "opened_on", sql: "ldisb.first_date", label: "Opened On", type: "date", joins: ["ldisb"], synonyms: ["opened on", "opening date", "loan opening date", "account opening date", "disbursed on", "disbursement date", "date of disbursement"] },
+      {
+        // the Loan Repayment Schedule screen's maturity: disbursement date + sanctioned tenure (months)
+        key: "maturity_date", label: "Maturity / Due Date", type: "date", joins: ["ldisb", "lmat"],
+        sql: "COALESCE((ldisb.first_date + make_interval(months => lsd.loan_tenure_months))::date, lmat.last_due)",
+        synonyms: ["maturity", "maturity date", "loan maturity", "final due date", "last due date", "loan due date", "closing date", "expiry date"],
+      },
       { key: "application_date", sql: "la.application_date", label: "Application Date", type: "date", synonyms: ["application date", "applied on"] },
       { key: "oldest_due_date", sql: "od.oldest_due_date", label: "Oldest Due", type: "date", synonyms: ["due date"] },
       month("lsd.sanction_date"),
       { key: "applied", sql: "la.applied_loan_amount", label: "Applied", type: "number", aggregate: "SUM", synonyms: ["applied", "application amount"] },
-      { key: "sanctioned", sql: "lsd.sanctioned_amount", label: "Sanctioned", type: "number", aggregate: "SUM", synonyms: ["sanctioned", "sanction amount", "disbursed", "disbursement"] },
+      { key: "sanctioned", sql: "lsd.sanctioned_amount", label: "Sanctioned", type: "number", aggregate: "SUM", synonyms: ["sanctioned", "sanction amount", "sanctioned amount", "loan amount"] },
+      { key: "disbursed", sql: "COALESCE(ldisb.amount,0)", label: "Disbursed", type: "number", aggregate: "SUM", joins: ["ldisb"], synonyms: ["disbursed", "disbursement", "disbursed amount", "disbursement amount", "amount disbursed"] },
       { key: "outstanding", sql: "COALESCE(la.loan_outstanding,0)", label: "Outstanding", type: "number", aggregate: "SUM", synonyms: ["outstanding", "balance", "o/s", "nilluvai", "நிலுவை"] },
       SHARE_FIELD,
       {
@@ -138,6 +168,14 @@ const BASE_DATASETS: Dataset[] = [
       { key: "net_weight", sql: "COALESCE(gold.net_wt,0)", label: "Net Wt (g)", type: "number", aggregate: "SUM", synonyms: ["weight", "jewel weight", "gold weight", "net weight", "edai", "எடை"] },
       { key: "gold_value", sql: "COALESCE(gold.market_value,0)", label: "Gold Value", type: "number", aggregate: "SUM", synonyms: ["gold value", "jewel value", "market value"] },
       { key: "eligible_amount", sql: "COALESCE(gold.eligible,0)", label: "Eligible Amount", type: "number", aggregate: "SUM", synonyms: ["eligible", "eligible amount", "max sanction"] },
+      // ---- Loan Collection figures, worked out loan by loan in the app (lib/loan-dues-context.ts):
+      //      the same interest / penal interest / total the Loan Collection screen shows on the business date
+      { key: "interest_outstanding", sql: "NULL::numeric", label: "Interest Outstanding", type: "number", aggregate: "SUM", compute: "loan_dues", unit: "money",
+        synonyms: ["interest outstanding", "interest due", "interest dues", "interest receivable", "accrued interest", "interest", "vatti", "வட்டி"] },
+      { key: "penal_outstanding", sql: "NULL::numeric", label: "Penal Interest", type: "number", aggregate: "SUM", compute: "loan_dues", unit: "money",
+        synonyms: ["penal", "penal interest", "penal outstanding", "penal interest outstanding", "penalty", "penal due", "other charges", "charges"] },
+      { key: "total_outstanding", sql: "NULL::numeric", label: "Total Outstanding", type: "number", aggregate: "SUM", compute: "loan_dues", unit: "money",
+        synonyms: ["total outstanding", "total due", "total dues", "payoff", "payoff amount", "closure amount", "full outstanding", "outstanding breakup", "outstanding break up"] },
       { key: "outstanding_as_on", sql: "hb.balance", label: "Outstanding (as on)", type: "number", aggregate: "SUM", synonyms: ["ledger balance"] },
       { key: "overdue_amount", sql: "COALESCE(od.overdue_amount,0)", label: "Overdue Amount", type: "number", aggregate: "SUM", synonyms: ["overdue", "arrear", "arrears", "due amount", "thavanai", "தவணை"] },
       { key: "overdue_days", sql: "COALESCE(la.overdue_days,0)", label: "Overdue Days", type: "number", aggregate: "MAX", synonyms: ["overdue days", "days overdue"] },
@@ -182,9 +220,7 @@ const BASE_DATASETS: Dataset[] = [
     label: "Members",
     synonyms: ["members", "membership", "member list", "member register", "member details", "member profile", "member summary", "member financial summary",
       "uruppinar", "உறுப்பினர்", "share", "share capital", "share balance", "shareholders", "share holders"],
-    from: `memberships m
-  LEFT JOIN customers c ON c.customer_code = m.customer_code
-  LEFT JOIN LATERAL (SELECT * FROM customer_address x WHERE x.customer_code = m.customer_code LIMIT 1) ca ON true
+    from: `memberships m${PERSON_JOIN}
   ${BRANCH_JOIN("m.branch_id")}
   ${SHARE_JOIN}`,
     joins: MEMBER_MODULE_JOINS,
@@ -392,7 +428,8 @@ export const VALUE_ALIASES: Record<string, ValueAlias[]> = {
   disbursement: [{ dataset: ["loan_txns"], field: "txn_type", op: "=", value: "DISBURSEMENT" }],
 }
 
-export const CATALOG: Dataset[] = [...BASE_DATASETS, ...MORE_DATASETS, ...EXTRA_DATASETS]
+// every report about members also offers Aadhaar / PAN / address (permission-controlled, see person.ts)
+export const CATALOG: Dataset[] = [...BASE_DATASETS, ...MORE_DATASETS, ...EXTRA_DATASETS].map(withPersonFields)
 
 // module words → filter on the unified ledgers ("sundry creditors balance", "borrowing transactions")
 for (const [word, module] of Object.entries(LEDGER_MODULE_WORDS)) {
@@ -411,6 +448,10 @@ const EXTRA_ALIASES: Record<string, ValueAlias[]> = {
   "kyc pending": [{ dataset: ["kyc"], field: "kyc_complete", op: "=", value: "NO" }],
   "kyc incomplete": [{ dataset: ["kyc"], field: "kyc_complete", op: "=", value: "NO" }],
   "kyc complete": [{ dataset: ["kyc"], field: "kyc_complete", op: "=", value: "YES" }],
+  "missing kyc": [{ dataset: ["kyc", "members"], field: "kyc_complete", op: "=", value: "NO" }],
+  "kyc missing": [{ dataset: ["kyc", "members"], field: "kyc_complete", op: "=", value: "NO" }],
+  "incomplete kyc": [{ dataset: ["kyc", "members"], field: "kyc_complete", op: "=", value: "NO" }],
+  "without kyc": [{ dataset: ["kyc", "members"], field: "kyc_complete", op: "=", value: "NO" }],
   "not posted": [{ dataset: ["accruals"], field: "posted", op: "=", value: "NOT POSTED" }],
   unposted: [{ dataset: ["accruals"], field: "posted", op: "=", value: "NOT POSTED" }],
   "break open": [{ dataset: ["locker_events"], field: "event", op: "=", value: "BREAK OPEN" }],

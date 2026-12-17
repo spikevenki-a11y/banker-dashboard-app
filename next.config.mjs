@@ -17,6 +17,11 @@ const nextConfig = {
   },
   // next.config.js
   allowedDevOrigins: ['192.168.1.33:3000'],
+  // Claude Bot uploads (up to 25 MB per message) pass through the proxy, which buffers
+  // request bodies up to this size (default 10 MB)
+  experimental: {
+    proxyClientMaxBodySize: "26mb",
+  },
  
 }
 

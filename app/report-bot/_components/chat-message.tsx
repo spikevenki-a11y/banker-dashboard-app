@@ -2,8 +2,9 @@
 
 import { useCallback, useRef, useState } from "react"
 import Link from "next/link"
-import { Bot, ChevronRight, FileSpreadsheet, FileText, Loader2, Printer, RotateCw, SpellCheck, User, X } from "lucide-react"
+import { Bot, ChevronRight, Eye, FileSpreadsheet, FileText, Loader2, Lock, Printer, RotateCw, ShieldCheck, SpellCheck, User, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import type { BranchInfo } from "@/app/reports/_components/use-branch-info"
 import { ReportResultTable } from "./report-result-table"
@@ -68,6 +69,56 @@ const CHIP_STYLE: Record<Chip["kind"], string> = {
   date: "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
   sort: "border-violet-300 bg-violet-50 text-violet-900 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-200",
   column: "border-border bg-background text-muted-foreground",
+  reveal: "border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-200",
+}
+
+/** What this answer shows of Aadhaar / PAN / address, decided on the server for the user's access */
+function KycNotice({ message }: { message: ChatMessage }) {
+  const k = message.kyc
+  if (!k) return null
+  const hasPersonal = message.result?.headers.some((h) => ["aadhaar", "pan", "address", "permanent_address"].includes(h.key))
+  if (k.withheld.length) {
+    return (
+      <p className="mt-2 flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-300">
+        <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        Restricted for your role: {k.withheld.join(", ")}. The rest of the report is shown.
+      </p>
+    )
+  }
+  if (!hasPersonal) return null
+  return k.revealed ? (
+    <p className="mt-2 flex items-start gap-1.5 text-xs text-red-700 dark:text-red-300">
+      <Eye className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      Unmasked for the stated purpose — recorded in the audit log. These rows are not kept when you leave the page.
+    </p>
+  ) : (
+    <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground">
+      <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      Aadhaar / PAN masked, address shows the locality. Viewing is recorded in the audit log.
+    </p>
+  )
+}
+
+/** "Why do you need the full numbers?" — sent with the same request again */
+function PurposeForm({ onSubmit, disabled }: { onSubmit: (purpose: string) => void; disabled?: boolean }) {
+  const [purpose, setPurpose] = useState("")
+  const ok = purpose.trim().length >= 10
+  return (
+    <form
+      className="mt-2 flex flex-wrap items-center gap-2"
+      onSubmit={(e) => { e.preventDefault(); if (ok) onSubmit(purpose.trim()) }}
+    >
+      <Input
+        value={purpose}
+        onChange={(e) => setPurpose(e.target.value)}
+        maxLength={300}
+        placeholder="Purpose, e.g. KYC re-verification for gold loan renewal"
+        className="h-8 min-w-[240px] flex-1 bg-background text-xs"
+        aria-label="Purpose for viewing unmasked data"
+      />
+      <Button type="submit" size="sm" className="h-8" disabled={!ok || disabled}>Continue</Button>
+    </form>
+  )
 }
 
 /** What the bot understood, as chips. ✕ re-runs the report without that part. */
@@ -131,6 +182,18 @@ export async function exportMessage(message: ChatMessage, kind: ExportKind, bran
   if (kind === "xls") downloadExcel(result, title, subtitle)
   else if (kind === "pdf") await downloadReportPdf(result, title, subtitle, branchInfo)
   else printReport(result, title, subtitle, branchInfo)
+  recordExport(message, kind, result)
+}
+
+/** Audit trail of the export (the file holds only what the server already returned, masked as on screen) */
+function recordExport(message: ChatMessage, kind: ExportKind, result: ReportResult) {
+  if (!message.spec) return
+  fetch("/api/report-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ exportLog: { format: kind, spec: message.spec, columns: result.headers.map((h) => h.key), rows: result.rows.length } }),
+    keepalive: true,
+  }).catch(() => { /* the export itself already happened */ })
 }
 
 function ExportButtons({ message, branchInfo, view }: { message: ChatMessage; branchInfo: BranchInfo | null; view: () => ReportResult | undefined }) {
@@ -172,9 +235,11 @@ type BubbleProps = {
   busy?: boolean
   /** receives what the report table has on view, for Excel / PDF / Print and the "export to excel" command */
   onView?: (message: ChatMessage, view: ReportResult) => void
+  /** a purpose was entered for unmasked data */
+  onPurpose?: (message: ChatMessage, purpose: string) => void
 }
 
-export function ChatMessageBubble({ message, branchInfo = null, onRemoveChip, onRerun, busy, onView }: BubbleProps) {
+export function ChatMessageBubble({ message, branchInfo = null, onRemoveChip, onRerun, busy, onView, onPurpose }: BubbleProps) {
   const isUser = message.role === "user"
   const hasTable = !!message.result && message.result.rows.length > 0
   const hasProfile = !!message.profile
@@ -207,6 +272,8 @@ export function ChatMessageBubble({ message, branchInfo = null, onRemoveChip, on
             </p>
           )}
           {hasChips && <UnderstoodChips chips={message.chips!} disabled={busy} onRemove={onRemoveChip && message.spec ? (c) => onRemoveChip(message, c) : undefined} />}
+          {message.needPurpose && onPurpose && <PurposeForm disabled={busy} onSubmit={(p) => onPurpose(message, p)} />}
+          <KycNotice message={message} />
           {message.stale && message.spec && (
             <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
               Figures from your earlier visit were not kept.

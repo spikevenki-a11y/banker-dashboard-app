@@ -108,3 +108,17 @@ Amount filters apply to each record by default ("loans above 1 lakh"). With "tot
 | `app/api/report-chat/route.ts` | POST endpoint: session branch, READ ONLY transaction, 15 s timeout, totals, audit log |
 | `scripts/087_report_bot.sql` | `report_bot_log` table + indexes (+ optional read-only role) |
 | `scripts/check_live_schema.sql` | Run on Supabase before deploying |
+| `lib/report-bot/person.ts` | One customer / address / KYC row per member; Aadhaar / PAN / address columns for every member report |
+| `lib/report-bot/access.ts` · `access-server.ts` | KYC levels (none / masked / full), withholding, redaction · live permission lookup, audit log |
+| `scripts/101_report_bot_kyc_access.sql` | `REPORT_KYC_VIEW` / `REPORT_KYC_UNMASK` permissions, report_bot_log KYC columns, indexes |
+
+## 8. Members' personal data (101)
+
+| Table | Join | Rule |
+|---|---|---|
+| `customers` | `customer_code = m.customer_code` | LATERAL: member's branch first, then latest `updated_at` — one row |
+| `customer_address` | `customer_code` | LATERAL: `is_active` first, member's branch, latest — present address = `house_no … pincode`, permanent = `permanent_*` |
+| `customer_kycdetails` | `customer_code` | LATERAL: active first — `aadhaar_no`, `pan_no` |
+
+Interest / penal / total outstanding come from the Loan Collection calculation (`lib/loan-dues-context.ts`),
+never from `sanctioned − collected`. See `lib/report-bot/README.md`.

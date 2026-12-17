@@ -2,6 +2,7 @@
 // Every chip except the report itself can be removed: removeChip() returns the spec without it.
 import { getDataset } from "./catalog"
 import type { ReportSpec } from "./spec"
+import { maskAadhaar, maskPan } from "./access"
 
 const fmtDate = (d?: string) => (d ? d.split("-").reverse().join("-") : "")
 const fmtNum = (key: string, v: unknown) => {
@@ -14,7 +15,7 @@ const fmtNum = (key: string, v: unknown) => {
 }
 const OP_TEXT: Record<string, string> = { "=": "is", "!=": "is not", ">": ">", "<": "<", ">=": "≥", "<=": "≤", ILIKE: "contains", "NOT ILIKE": "does not contain", BETWEEN: "between" }
 
-export type ChipKind = "dataset" | "group" | "summary" | "column" | "filter" | "date" | "sort"
+export type ChipKind = "dataset" | "group" | "summary" | "column" | "filter" | "date" | "sort" | "reveal"
 export type Chip = {
   kind: ChipKind
   label: string
@@ -33,7 +34,10 @@ export function describe(spec: ReportSpec): { text: string; chips: Chip[] } {
   if (spec.summary) chips.push({ kind: "summary", label: "Totals only", removable: true })
   spec.filters.forEach((f, i) => {
     const fd = ds.fields.find(x => x.key === f.field)
-    const val = (v: unknown) => (fd?.type === "number" ? fmtNum(f.field, v) : fd?.type === "date" ? fmtDate(String(v)) : String(v).replace(/%/g, ""))
+    // a searched Aadhaar / PAN is shown masked in the chips (and so in the chat history)
+    const kind = fd?.sensitive?.kind
+    const val = (v: unknown) => (kind === "aadhaar" ? maskAadhaar(String(v)) : kind === "pan" ? maskPan(String(v))
+      : fd?.type === "number" ? fmtNum(f.field, v) : fd?.type === "date" ? fmtDate(String(v)) : String(v).replace(/%/g, ""))
     const starts = /ILIKE/.test(f.op) && /^[^%].*%$/.test(String(f.value))
     const text = starts ? `${label(f.field)} ${f.op === "ILIKE" ? "starts with" : "does not start with"} ${val(f.value)}` : f.op === "BETWEEN"
       ? `${label(f.field)} ${val(f.value)} – ${val(f.value2)}`
@@ -46,6 +50,7 @@ export function describe(spec: ReportSpec): { text: string; chips: Chip[] } {
   else if (spec.from) chips.push({ kind: "date", label: `${dateLabel ? dateLabel + " from" : "From"} ${fmtDate(spec.from)}`, removable: true })
   spec.columns.forEach(c => chips.push({ kind: "column", label: label(c), key: c, removable: spec.columns.length > 1 || !(spec.groupBy.length || spec.summary) }))
   if (spec.sort) chips.push({ kind: "sort", label: `${spec.sort.dir === "DESC" ? "Highest" : "Lowest"} ${label(spec.sort.field)}${spec.limit ? ` (top ${spec.limit})` : ""}`, removable: true })
+  if (spec.reveal) chips.push({ kind: "reveal", label: "Unmasked Aadhaar / PAN / address", removable: true })
   const text = chips.filter(c => c.kind !== "column").map(c => c.label).join(" · ")
   return { text, chips }
 }
@@ -64,6 +69,7 @@ export function removeChip(spec: ReportSpec, chip: Pick<Chip, "kind" | "key" | "
       break
     case "column": s.columns = s.columns.filter(c => c !== chip.key); s.filters = s.filters.filter(f => f.field !== chip.key); break
     case "sort": delete s.sort; delete s.limit; break
+    case "reveal": delete s.reveal; break
   }
   return s
 }

@@ -2,10 +2,8 @@
 // Same rules as catalog.ts — only what is listed here can reach SQL.
 import type { Dataset, Field } from "./catalog-types"
 
-export const MEMBER_JOIN = (alias: string) => `
-  LEFT JOIN memberships m ON m.membership_no::text = ${alias}.membership_no::text AND m.branch_id = ${alias}.branch_id
-  LEFT JOIN customers c ON c.customer_code = m.customer_code
-  LEFT JOIN LATERAL (SELECT * FROM customer_address x WHERE x.customer_code = m.customer_code LIMIT 1) ca ON true`
+import { MEMBER_JOIN, PERSON_JOIN } from "./person"
+export { MEMBER_JOIN }
 export const BRANCH_JOIN = (col: string) => `
   LEFT JOIN branchparameters bp ON bp.branch_id = ${col}`
 
@@ -343,9 +341,7 @@ export const MORE_DATASETS: Dataset[] = [
   LEFT JOIN LATERAL (
     SELECT * FROM locker_assignments a WHERE a.locker_id = l.id AND UPPER(a.status) = 'ACTIVE' ORDER BY a.assigned_date DESC LIMIT 1
   ) asg ON true
-  LEFT JOIN memberships m ON m.membership_no::text = asg.membership_no::text AND m.branch_id = l.branch_id
-  LEFT JOIN customers c ON c.customer_code = m.customer_code
-  LEFT JOIN LATERAL (SELECT * FROM customer_address x WHERE x.customer_code = m.customer_code LIMIT 1) ca ON true
+  LEFT JOIN memberships m ON m.membership_no::text = asg.membership_no::text AND m.branch_id = l.branch_id${PERSON_JOIN}
   ${BRANCH_JOIN("l.branch_id")}`,
     branchColumn: "l.branch_id",
     dateField: "expiry_date",

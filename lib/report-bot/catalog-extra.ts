@@ -11,6 +11,7 @@
 //   statecodes / districtcodes / branchcode / branchtypes / hierarchy_level / accounttypes      — code lists
 import type { Dataset, Field } from "./catalog-types"
 import { MEMBER_JOIN, BRANCH_JOIN, MEMBER_FIELDS, BRANCH_FIELD, month, count, money, text, date } from "./catalog-more"
+import { PERSON_JOIN, editValueField, kycJoinSql, personFields } from "./person"
 
 const yesNo = (cond: string) => `CASE WHEN ${cond} THEN 'YES' ELSE 'NO' END`
 const num = (key: string, sql: string, label: string, synonyms: string[], unit: Field["unit"] = "num"): Field =>
@@ -66,10 +67,8 @@ export const EXTRA_DATASETS: Dataset[] = [
     label: "Member KYC",
     synonyms: ["kyc", "aadhaar", "aadhar", "pan", "pan card", "ration card", "voter id", "driving licence", "driving license", "kyc pending", "kyc documents",
       "without pan", "without aadhaar", "without aadhar", "pan missing", "aadhaar missing", "pan not given", "aadhaar not given"],
-    from: `memberships m
-  LEFT JOIN customers c ON c.customer_code = m.customer_code
-  LEFT JOIN LATERAL (SELECT * FROM customer_address x WHERE x.customer_code = m.customer_code LIMIT 1) ca ON true
-  LEFT JOIN LATERAL (SELECT * FROM customer_kycdetails k WHERE k.customer_code = c.customer_code ORDER BY k.is_active DESC NULLS LAST LIMIT 1) ck ON true
+    from: `memberships m${PERSON_JOIN}
+  ${kycJoinSql("ck")}
   LEFT JOIN LATERAL (SELECT COUNT(*) AS docs FROM customer_documents d WHERE d.customer_code = c.customer_code AND COALESCE(d.is_active, true)) kd ON true
   ${BRANCH_JOIN("m.branch_id")}`,
     branchColumn: "m.branch_id",
@@ -80,8 +79,8 @@ export const EXTRA_DATASETS: Dataset[] = [
       ...MEMBER_FIELDS, BRANCH_FIELD,
       text("member_status", "UPPER(m.status)", "Member Status", ["member status", "status"]),
       date("join_date", "m.join_date", "Joined On", ["joined", "join date"]),
-      text("aadhaar", `CASE WHEN NULLIF(TRIM(ck.aadhaar_no),'') IS NULL THEN NULL ELSE 'XXXX-XXXX-' || RIGHT(TRIM(ck.aadhaar_no), 4) END`, "Aadhaar", ["aadhaar no", "aadhar no"]),
-      text("pan", `CASE WHEN NULLIF(TRIM(ck.pan_no),'') IS NULL THEN NULL ELSE 'XXXXXX' || RIGHT(TRIM(ck.pan_no), 4) END`, "PAN", ["pan no"]),
+      // Aadhaar / PAN / address: masked or withheld by the user's KYC access (person.ts)
+      ...personFields("ck", "ca"),
       text("ration_card", `CASE WHEN NULLIF(TRIM(ck.ration_no),'') IS NULL THEN NULL ELSE '…' || RIGHT(TRIM(ck.ration_no), 4) END`, "Ration Card", ["ration no", "ration card no"]),
       text("has_aadhaar", yesNo("NULLIF(TRIM(ck.aadhaar_no),'') IS NOT NULL"), "Aadhaar Given", ["has aadhaar", "aadhaar given", "with aadhaar", "without aadhaar"]),
       text("has_pan", yesNo("NULLIF(TRIM(ck.pan_no),'') IS NOT NULL"), "PAN Given", ["has pan", "pan given", "with pan", "without pan"]),
@@ -353,9 +352,7 @@ export const EXTRA_DATASETS: Dataset[] = [
     label: "Member Change History",
     synonyms: ["member edit", "member edits", "member change", "member changes", "edit history", "change history", "modified", "modification", "audit trail"],
     from: `member_edit_history h
-  JOIN memberships m ON m.membership_no::text = h.membership_no AND m.branch_id::text = h.branch_id
-  LEFT JOIN customers c ON c.customer_code = m.customer_code
-  LEFT JOIN LATERAL (SELECT * FROM customer_address x WHERE x.customer_code = m.customer_code LIMIT 1) ca ON true
+  JOIN memberships m ON m.membership_no::text = h.membership_no AND m.branch_id::text = h.branch_id${PERSON_JOIN}
   ${BRANCH_JOIN("m.branch_id")}`,
     branchColumn: "m.branch_id",
     dateField: "changed_on",
@@ -367,8 +364,9 @@ export const EXTRA_DATASETS: Dataset[] = [
       ...MEMBER_FIELDS, BRANCH_FIELD,
       text("section", "UPPER(h.section)", "Section", ["section", "section wise"]),
       text("field_name", "h.field_name", "Field", ["field name", "field wise"]),
-      text("old_value", "h.old_value", "Old Value", ["old value", "before"]),
-      text("new_value", "h.new_value", "New Value", ["new value", "after"]),
+      // KYC / address edits carry personal data: masked or withheld by the user's KYC access
+      editValueField("old_value", "h.old_value", "Old Value", ["old value", "before"]),
+      editValueField("new_value", "h.new_value", "New Value", ["new value", "after"]),
       text("changed_by", "h.changed_by_name", "Changed By", ["changed by", "user", "user wise", "staff", "staff wise"]),
       count("h.id", "No. of Changes"),
     ],

@@ -24,7 +24,9 @@ import {
   PanelLeftOpen,
   ShieldCheck,
   ClipboardCheck,
+  Sparkles,
 } from "lucide-react"
+import useSWR from "swr"
 import { useAuth } from "@/lib/auth-context"
 import { canAccessPage, isAuditorRole } from "@/lib/auth/role-access"
 import { REPORT_LOGO_ALT, REPORT_LOGO_NATURAL, REPORT_LOGO_PATH } from "@/lib/print/report-logo"
@@ -223,6 +225,13 @@ export function DashboardSidebar() {
   const settingsHref = isAuditor ? "/settings/security" : "/settings"
   const settingsLabel = isAuditor ? "Security" : "Settings"
   const showReportBot = canAccessPage(role, "/report-bot")
+  // Claude Bot (separate module): shown only when the server grants CLAUDE_BOT_VIEW
+  const { data: claudeBot } = useSWR<{ access?: { view?: boolean } }>(
+    user && canAccessPage(role, "/claude-bot") ? "/api/claude-bot/access" : null,
+    (url: string) => fetch(url, { credentials: "include" }).then((r) => (r.ok ? r.json() : null)),
+    { revalidateOnFocus: false, dedupingInterval: 60_000 },
+  )
+  const showClaudeBot = claudeBot?.access?.view === true
 
   return (
     <div
@@ -303,6 +312,17 @@ export function DashboardSidebar() {
         >
           <Bot {...ICON_PROPS} />
           {!collapsed && "ASK AI"}
+        </Link>
+        )}
+        {showClaudeBot && (
+        <Link
+          href="/claude-bot"
+          title={collapsed ? "Claude Bot" : undefined}
+          aria-label={collapsed ? "Claude Bot" : undefined}
+          className={itemClass(pathname === "/claude-bot" || pathname.startsWith("/claude-bot/"), collapsed)}
+        >
+          <Sparkles {...ICON_PROPS} />
+          {!collapsed && "Claude Bot"}
         </Link>
         )}
         <Link
