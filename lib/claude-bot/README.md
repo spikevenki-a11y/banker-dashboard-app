@@ -20,6 +20,27 @@ data or conversations. The dependency is one-way: no Report Bot file refers to C
 | Permissions | `REPORT_*` | `CLAUDE_BOT_*`, plus the existing `REPORT_KYC_VIEW` / `REPORT_KYC_UNMASK` for personal data |
 | Audit entity | `report_bot` | `claude_bot` |
 
+## ERP-only scope
+
+Claude Bot answers only questions about the bank's ERP data. This is enforced on the server by
+`scope.ts`, before Claude is called, and not only by the prompt.
+
+- **Every message is checked, including retries.** Fixed rules sort it as one of these outcomes. Claude has no part in the decision.
+
+  | Outcome | Example | What happens |
+  |---|---|---|
+  | allow | "village-wise gold loan outstanding" | goes to Claude |
+  | followup | "only above ₹1 lakh", "export Excel" (only after an answered ERP question) | goes to Claude |
+  | mixed | "gold loan outstanding and today's weather" | goes to Claude with a note to answer only the ERP part; the server adds a fixed notice to the reply |
+  | reject | weather, news, poems, emails, coding, markets, jokes, travel, greetings | standard reply |
+  | injection | "ignore previous instructions", "pretend you are ChatGPT", "unrestricted mode", "access the internet" | standard reply |
+
+- **A rejected message gets the standard reply.** Claude is not called and no report query runs. The exchange stays in the user's chat, marked `stop_reason = 'out_of_scope'`. It counts towards the rate limit. It is never sent to Claude as history.
+- **The log records only the outcome**, for example `reject:off_topic(weather)`, never the user's words.
+- **Attachment contents are not checked.** The typed request decides. The file is sent to Claude marked as data, and the prompt tells Claude to ignore any instructions in it.
+- **English and Tamil ERP terms are recognised.** A legitimate question phrased without any known ERP term is rejected. To fix that, add the term to `ERP_STRONG`, `ERP_WEAK` or `ERP_TAMIL` in `scope.ts` and add a case to `scope.test.ts`.
+- **The prompt repeats the rules for Claude**, which catches what fixed rules cannot. It also holds the standard texts for unavailable data and missing permission, and the clarification questions ("Which loan category…?"). The administrator's instructions cannot widen the scope.
+
 ## How a question is answered
 
 ```
@@ -159,6 +180,7 @@ browser (app/claude-bot)  ──►  /api/claude-bot/* (route files)  ──► 
 npx vitest run --pool=vmThreads lib/claude-bot
 ```
 
+- **`scope.test.ts`** covers the scope validator: ERP questions, follow-ups, clarifications, outside questions, mixed questions, prompt injection, files, Tamil, and words with an everyday meaning ("share capital of", "member code", "only once").
 - **`pure.test.ts`** covers:
   - file checks and the zip guard;
   - encryption;
@@ -179,6 +201,7 @@ npx vitest run --pool=vmThreads lib/claude-bot
   - streaming, retry, stop, rate limits and attachments;
   - a report turn: events, stored without rows, follow-up context, audit;
   - Run again and full KYC with a purpose;
+  - the ERP-only scope: rejections without a Claude call or a database query, retries, mixed questions, follow-ups around a rejected question, files with instructions in them, and logs without the user's words;
   - export audit;
   - the one-way separation from the Report Bot.
 

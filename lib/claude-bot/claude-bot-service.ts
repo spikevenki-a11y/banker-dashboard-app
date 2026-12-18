@@ -1,5 +1,15 @@
 import "server-only"
-import { buildHistory, buildSystemPrompt, titleFrom } from "./prompt"
+import { buildHistory, buildSystemPrompt, titleFrom, withoutRejected, type HistoryRow } from "./prompt"
+import {
+  checkScope,
+  isAllowed,
+  MIXED_SCOPE_NOTE,
+  MIXED_SCOPE_NOTICE,
+  SCOPE_REJECTED_STOP_REASON,
+  SCOPE_REJECTION_MESSAGE,
+  scopeLogLabel,
+  type ScopeDecision,
+} from "./scope"
 import { createReply, describeError } from "./anthropic-client-service"
 import { touchConversation } from "./conversation-service"
 import {
@@ -66,6 +76,32 @@ export function storedReport(r: StoredReport & { rows?: unknown }): StoredReport
 
 const sse = (e: StreamEvent) => `data: ${JSON.stringify(e)}\n\n`
 
+/** Whether the conversation already holds an answered ERP exchange (so follow-ups make sense). */
+function hasErpContext(rows: HistoryRow[]): boolean {
+  return withoutRejected(rows).some((r) => r.role === "assistant" && r.status === "complete")
+}
+
+/**
+ * The scope check of this turn: the new message, or for a retry the last user message
+ * (so a retry or a direct API call cannot get round it). Attachment contents are not
+ * considered: they are data, never instructions.
+ */
+function scopeOf(req: TurnRequest, prior: HistoryRow[]): ScopeDecision {
+  if (req.message) {
+    return checkScope({ text: req.message.text, hasAttachments: req.message.attachments.length > 0, hasErpContext: hasErpContext(prior) })
+  }
+  const lastUser = prior.map((r, i) => [r, i] as const).filter(([r]) => r.role === "user").pop()
+  if (!lastUser) return { outcome: "reject", reason: "empty", offTopic: [] }
+  const [row, i] = lastUser
+  return checkScope({ text: row.content, hasAttachments: row.attachments.length > 0, hasErpContext: hasErpContext(prior.slice(0, i)) })
+}
+
+const SSE_HEADERS = {
+  "Content-Type": "text/event-stream; charset=utf-8",
+  "Cache-Control": "no-cache, no-transform",
+  "X-Accel-Buffering": "no",
+}
+
 export async function runTurn(req: TurnRequest): Promise<Response> {
   const { userId, conversation, settings } = req
 
@@ -76,7 +112,16 @@ export async function runTurn(req: TurnRequest): Promise<Response> {
   let title = conversation.title
   let assistantId: string
   let history: ReturnType<typeof buildHistory>
+  let scope: ScopeDecision
   try {
+    // 1. ERP scope check, on the server, before Claude or any report tool is involved
+    const prior = await loadHistoryRows(conversation.id, settings.historyMessages)
+    scope = scopeOf(req, prior)
+    if (!isAllowed(scope)) {
+      console.info(`[claude-bot] scope check: ${scopeLogLabel(scope)} (user ${userId}, ${req.message ? "message" : "retry"})`)
+      return await rejectTurn(req)
+    }
+
     if (req.message) {
       userMessage = await addUserMessage(conversation.id, userId, req.message.text, req.message.attachments)
       if (title === "New chat") title = titleFrom(req.message.text, req.message.attachments.map((a) => a.fileName))
@@ -84,6 +129,11 @@ export async function runTurn(req: TurnRequest): Promise<Response> {
       throw new ChatRefusal(400, "There is no message to answer again.")
     }
     history = buildHistory(await loadHistoryRows(conversation.id, settings.historyMessages), settings.historyMessages)
+    if (scope.outcome === "mixed") {
+      console.info(`[claude-bot] scope check: ${scopeLogLabel(scope)} (user ${userId})`)
+      const last = history[history.length - 1]
+      if (last?.role === "user" && Array.isArray(last.content)) last.content.push({ type: "text", text: MIXED_SCOPE_NOTE })
+    }
     await recordRequest(userId, conversation.id)
     assistantId = await startAssistantMessage(conversation.id, userId, settings.model)
     await touchConversation(conversation.id, { title, model: settings.model })
@@ -91,6 +141,7 @@ export async function runTurn(req: TurnRequest): Promise<Response> {
     active.delete(userId)
     throw e
   }
+  const mixedNotice = scope.outcome === "mixed" ? `\n\n${MIXED_SCOPE_NOTICE}` : ""
   const system = buildSystemPrompt(settings.systemPrompt, {
     branchName: req.reportUser.branchName,
     businessDate: req.reportUser.asOf,
@@ -144,8 +195,9 @@ export async function runTurn(req: TurnRequest): Promise<Response> {
             return { content: out.content, isError: out.isError }
           },
         })
+        if (mixedNotice) send({ type: "delta", text: mixedNotice })
         await finishAssistantMessage(assistantId, {
-          content: reply.text,
+          content: reply.text + mixedNotice,
           status: "complete",
           model: reply.model,
           stopReason: reply.stopReason,
@@ -180,11 +232,35 @@ export async function runTurn(req: TurnRequest): Promise<Response> {
     },
   })
 
-  return new Response(body, {
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      "X-Accel-Buffering": "no",
-    },
-  })
+  return new Response(body, { headers: SSE_HEADERS })
+}
+
+/**
+ * The reply to a message the scope check rejected: the standard message, streamed like any
+ * other reply and kept in the conversation (marked out_of_scope, so it is never sent to
+ * Claude as history). Claude is not called and no report query runs. It still counts
+ * towards the rate limit. Called with the user marked active; releases it.
+ */
+async function rejectTurn(req: TurnRequest): Promise<Response> {
+  const { userId, conversation } = req
+  try {
+    let userMessage: ChatMessageDTO | null = null
+    let title = conversation.title
+    if (req.message) {
+      userMessage = await addUserMessage(conversation.id, userId, req.message.text, req.message.attachments)
+      if (title === "New chat") title = titleFrom(req.message.text, req.message.attachments.map((a) => a.fileName))
+    } else if (!(await dropReplyAfterLastUserMessage(conversation.id))) {
+      throw new ChatRefusal(400, "There is no message to answer again.")
+    }
+    await recordRequest(userId, conversation.id)
+    const assistantId = await startAssistantMessage(conversation.id, userId, null)
+    await finishAssistantMessage(assistantId, { content: SCOPE_REJECTION_MESSAGE, status: "complete", stopReason: SCOPE_REJECTED_STOP_REASON })
+    await touchConversation(conversation.id, { title })
+    const saved = await getMessage(conversation.id, assistantId)
+    const events: StreamEvent[] = [{ type: "start", userMessage, assistantId, title }, { type: "delta", text: SCOPE_REJECTION_MESSAGE }]
+    if (saved) events.push({ type: "done", message: saved })
+    return new Response(events.map(sse).join(""), { headers: SSE_HEADERS })
+  } finally {
+    active.delete(userId)
+  }
 }

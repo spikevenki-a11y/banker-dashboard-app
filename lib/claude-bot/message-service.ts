@@ -4,6 +4,7 @@ import type { AttachmentInfo, ChatMessageDTO, MessageStatus, ReplyArtifacts } fr
 import type { HistoryRow } from "./prompt"
 import type { ProcessedAttachment } from "./attachment-service"
 import { isUuid } from "./conversation-service"
+import { SCOPE_REJECTED_STOP_REASON } from "./scope"
 
 // Messages and their attachments. Callers check that the conversation belongs to the
 // user first (conversation-service); every function here also filters by conversation.
@@ -17,6 +18,7 @@ interface MsgRow {
   input_tokens: number | null
   output_tokens: number | null
   reports: ReplyArtifacts | null
+  stop_reason: string | null
   created_at: Date
 }
 
@@ -41,7 +43,7 @@ const toDTO = (r: MsgRow, atts: AttachmentInfo[]): ChatMessageDTO => ({
   artifacts: r.reports ?? null,
 })
 
-const MSG_COLS = "id, role, content, status, model, input_tokens, output_tokens, reports, created_at"
+const MSG_COLS = "id, role, content, status, model, input_tokens, output_tokens, reports, stop_reason, created_at"
 
 /** Attachment names and sizes of many messages in one query (no file contents). */
 async function attachmentInfo(messageIds: string[]): Promise<Map<string, AttachmentInfo[]>> {
@@ -215,7 +217,14 @@ export async function loadHistoryRows(conversationId: string, limit: number): Pr
       att.set(a.message_id, list)
     }
   }
-  return msgs.map((m) => ({ role: m.role, content: m.content, status: m.status, attachments: att.get(m.id) ?? [], artifacts: m.reports ?? null }))
+  return msgs.map((m) => ({
+    role: m.role,
+    content: m.content,
+    status: m.status,
+    attachments: att.get(m.id) ?? [],
+    artifacts: m.reports ?? null,
+    scopeRejected: m.role === "assistant" && m.stop_reason === SCOPE_REJECTED_STOP_REASON,
+  }))
 }
 
 /** API calls (retries included) in the last minute and the last 24 hours: the rate limit. */
