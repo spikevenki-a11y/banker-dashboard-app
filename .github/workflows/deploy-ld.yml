@@ -1,4 +1,4 @@
-name: Deploy ld to Ubuntu
+name: Deploy LD to Ubuntu
 
 on:
   push:
@@ -45,18 +45,18 @@ jobs:
           fi
 
           printf '%s\n' "$DEPLOY_SSH_KEY" \
-            > "$HOME/.ssh/id_eld5519"
+            > "$HOME/.ssh/id_ed25519"
 
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" \
             > "$HOME/.ssh/known_hosts"
 
-          chmod 600 "$HOME/.ssh/id_eld5519"
+          chmod 600 "$HOME/.ssh/id_ed25519"
           chmod 600 "$HOME/.ssh/known_hosts"
 
           echo "Validating SSH private key..."
 
           if ! ssh-keygen -y \
-              -f "$HOME/.ssh/id_eld5519" \
+              -f "$HOME/.ssh/id_ed25519" \
               > /dev/null 2>&1; then
             echo "ERROR: DEPLOY_SSH_KEY is not a readable private key."
             echo "Check that you copied the complete private key."
@@ -97,7 +97,7 @@ jobs:
           echo "Testing SSH connectivity..."
 
           ssh \
-            -i "$HOME/.ssh/id_eld5519" \
+            -i "$HOME/.ssh/id_ed25519" \
             -o IdentitiesOnly=yes \
             -p "$DEPLOY_PORT" \
             -o BatchMode=yes \
@@ -120,7 +120,7 @@ jobs:
           echo "Starting production deployment..."
 
           ssh \
-            -i "$HOME/.ssh/id_eld5519" \
+            -i "$HOME/.ssh/id_ed25519" \
             -o IdentitiesOnly=yes \
             -p "$DEPLOY_PORT" \
             -o BatchMode=yes \
