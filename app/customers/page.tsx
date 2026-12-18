@@ -25,6 +25,11 @@ import {
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 import { normalizePan, validateAadhaar, validateAdditionalKycDocs, validatePan } from "@/lib/member-profile-validation"
 import { CUSTOMER_IMAGE_ACCEPT, checkCustomerImage, uploadCustomerDocument } from "@/components/customer-photo-signature"
+import {
+  createCustomerStepErrors, createFormToMemberFields, isOtherDocumentNoRequired, isPanRequired,
+  isRationCardTypeRequired, isSpouseRequired, type CustomerStep, type FieldErrors,
+} from "@/lib/customer-required-fields"
+import { usePanIncomeLimit } from "@/hooks/usePanIncomeLimit"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -183,19 +188,27 @@ function FormRow({ children, cols = 4 }: { children: React.ReactNode; cols?: num
   )
 }
 
+// Red border on the field's input / select trigger when it has an error
+const INVALID_CHILD =
+  "[&_input]:border-destructive [&_input]:focus-visible:ring-destructive [&_[role=combobox]]:border-destructive"
+
 function Field({
-  id, label, required, hint, children,
+  id, label, required, hint, error, children,
 }: {
-  id?: string; label: string; required?: boolean; hint?: string; children: React.ReactNode
+  id?: string; label: string; required?: boolean; hint?: string; error?: string; children: React.ReactNode
 }) {
   return (
     <div className="space-y-1.5">
       <Label htmlFor={id} className="text-sm font-medium">
         {label}
-        {required && <span className="ml-0.5 text-destructive">*</span>}
+        {required && <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>}
       </Label>
-      {children}
-      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+      <div className={error ? INVALID_CHILD : undefined} aria-invalid={error ? true : undefined}>
+        {children}
+      </div>
+      {error
+        ? <p role="alert" className="text-xs text-destructive">{error}</p>
+        : hint && <p className="text-xs text-muted-foreground">{hint}</p>}
     </div>
   )
 }
@@ -238,7 +251,7 @@ function UploadZone({
 }
 
 function AddressSection({
-  prefix, title, values, onChange, sideAction, disabled,
+  prefix, title, values, onChange, sideAction, disabled, required, errors = {},
 }: {
   prefix: string
   title: string
@@ -246,7 +259,12 @@ function AddressSection({
   onChange: (k: string, v: string) => void
   sideAction?: React.ReactNode
   disabled?: boolean
+  /** Show the mandatory star on every field */
+  required?: boolean
+  /** Errors keyed by this section's field keys (house_no, …, pin_code, phone) */
+  errors?: Record<string, string | undefined>
 }) {
+  const fp = (key: string) => ({ required, error: errors[key] })
   const f = (key: string) => ({
     value: values[key] ?? "",
     disabled,
@@ -264,31 +282,31 @@ function AddressSection({
         {sideAction}
       </div>
       <FormRow cols={2}>
-        <Field id={`${prefix}house_no`} label="House / Door No.">
+        <Field id={`${prefix}house_no`} label="House / Door No." {...fp("house_no")}>
           <Input id={`${prefix}house_no`} placeholder="e.g. 12A" {...f("house_no")} />
         </Field>
-        <Field id={`${prefix}street`} label="Street / Area">
+        <Field id={`${prefix}street`} label="Street / Area" {...fp("street")}>
           <Input id={`${prefix}street`} placeholder="e.g. Gandhi Nagar" {...f("street")} />
         </Field>
-        <Field id={`${prefix}village`} label="Revenue Village">
+        <Field id={`${prefix}village`} label="Revenue Village" {...fp("village")}>
           <Input id={`${prefix}village`} placeholder="e.g. Coimbatore" {...f("village")} />
         </Field>
-        <Field id={`${prefix}taluk`} label="Taluk">
+        <Field id={`${prefix}taluk`} label="Taluk" {...fp("taluk")}>
           <Input id={`${prefix}taluk`} placeholder="e.g. Coimbatore North" {...f("taluk")} />
         </Field>
-        <Field id={`${prefix}district`} label="District">
+        <Field id={`${prefix}district`} label="District" {...fp("district")}>
           <Input id={`${prefix}district`} placeholder="e.g. Coimbatore" {...f("district")} />
         </Field>
-        <Field id={`${prefix}state`} label="State">
+        <Field id={`${prefix}state`} label="State" {...fp("state")}>
           <Input id={`${prefix}state`} placeholder="e.g. Tamil Nadu" {...f("state")} />
         </Field>
-        <Field id={`${prefix}pin_code`} label="PIN Code">
+        <Field id={`${prefix}pin_code`} label="PIN Code" {...fp("pin_code")}>
           <Input id={`${prefix}pin_code`} placeholder="6-digit PIN" maxLength={6}
             disabled={disabled}
             value={values["pin_code"] ?? ""}
             onChange={(e) => onChange("pin_code", e.target.value.replace(/\D/g, ""))} />
         </Field>
-        <Field id={`${prefix}phone`} label="Phone">
+        <Field id={`${prefix}phone`} label="Phone" {...fp("phone")}>
           <Input id={`${prefix}phone`} placeholder="10-digit mobile" maxLength={10}
             disabled={disabled}
             value={values["phone"] ?? ""}
@@ -322,6 +340,10 @@ export default function CustomerPage() {
   const [activeTab, setActiveTab] = useState<TabKey>("personal")
   const [isSuccessOpen, setIsSuccessOpen] = useState(false)
   const [createdCustomer, setCreatedCustomer] = useState<CreatedCustomer | null>(null)
+  // Mandatory-field checks: steps the user tried to leave / submit show their errors
+  const panIncomeLimit = usePanIncomeLimit()
+  const [checkedSteps, setCheckedSteps] = useState<CustomerStep[]>([])
+  const [serverErrors, setServerErrors] = useState<FieldErrors>({})
 
   const [isEnrollOpen, setIsEnrollOpen] = useState(false)
   const [enrollForm, setEnrollForm] = useState({
@@ -348,7 +370,10 @@ export default function CustomerPage() {
     return () => URL.revokeObjectURL(url)
   }, [signature])
 
-  const up = (patch: Partial<Customer>) => setC((prev) => ({ ...prev, ...patch }))
+  const up = (patch: Partial<Customer>) => {
+    setC((prev) => ({ ...prev, ...patch }))
+    setServerErrors((prev) => (Object.keys(prev).length ? {} : prev))
+  }
 
   const computedAge = c.dob
   ? (() => {
@@ -374,7 +399,42 @@ export default function CustomerPage() {
   const formatAadhar = (v: string) => v.replace(/(\d{4})(?=\d)/g, "$1 ").slice(0, 14)
 
   const TAB_ORDER: TabKey[] = ["personal", "address", "kycdetails"]
+  const STEP_OF: Record<TabKey, CustomerStep> = { personal: "personal", address: "address", kycdetails: "kyc" }
+  const TAB_OF: Record<CustomerStep, TabKey> = { personal: "personal", address: "address", kyc: "kycdetails" }
   const tabIndex = TAB_ORDER.indexOf(activeTab)
+
+  // Mandatory fields — same rules as POST /api/customers/create (lib/customer-required-fields)
+  const memberFields = useMemo(() => createFormToMemberFields(c as unknown as Record<string, unknown>), [c])
+  const stepErrors = (step: CustomerStep) =>
+    createCustomerStepErrors(step, memberFields, { sameAsCurrent: sameAsPermanent, panIncomeLimit })
+  const errors: FieldErrors = useMemo(() => {
+    const e: FieldErrors = { ...serverErrors }
+    for (const step of checkedSteps) Object.assign(e, stepErrors(step))
+    return e
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverErrors, checkedSteps, memberFields, sameAsPermanent, panIncomeLimit])
+  const panRequired = isPanRequired(c.anual_income, panIncomeLimit)
+
+  /** Marks the step as checked; true when it has no missing / invalid mandatory field. */
+  const checkStep = (step: CustomerStep): boolean => {
+    setCheckedSteps((prev) => (prev.includes(step) ? prev : [...prev, step]))
+    const first = Object.values(stepErrors(step))[0]
+    if (first) popup.warning(first)
+    return !first
+  }
+
+  // Address errors re-keyed to AddressSection's field keys
+  const ADDRESS_KEYS: [string, string][] = [
+    ["house_no", "house_no"], ["street", "street"], ["village", "village"], ["taluk", "thaluk"],
+    ["district", "district"], ["state", "state"], ["pin_code", "pincode"], ["phone", "phone_no"],
+  ]
+  const addressErrors = (prefix: "" | "permanent_") =>
+    Object.fromEntries(ADDRESS_KEYS.map(([local, key]) => [local, errors[prefix + key]]))
+
+  const goNext = () => {
+    if (!checkStep(STEP_OF[activeTab])) return
+    setActiveTab(TAB_ORDER[tabIndex + 1])
+  }
 
   // Completion score (informational only)
   const completionPct = useMemo(() => {
@@ -396,6 +456,13 @@ export default function CustomerPage() {
   const canSubmit = !isSubmitting && !altPhoneError && c.full_name.trim().length > 0
 
   const handleCreateCustomer = async () => {
+    // Every step's mandatory fields; open the first step that has a problem
+    for (const tab of TAB_ORDER) {
+      if (!checkStep(STEP_OF[tab])) {
+        setActiveTab(tab)
+        return
+      }
+    }
     const aadhaarError = validateAadhaar(c.aadhar_id)
     if (aadhaarError) {
       setActiveTab("kycdetails")
@@ -425,9 +492,16 @@ export default function CustomerPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(c),
+        body: JSON.stringify({ ...c, same_as_current: sameAsPermanent }),
       })
       const data = await res.json()
+      if (res.status === 400 && data.field_errors) {
+        // Server-side mandatory-field check failed: highlight the fields
+        setServerErrors(data.field_errors)
+        if (data.step && TAB_OF[data.step as CustomerStep]) setActiveTab(TAB_OF[data.step as CustomerStep])
+        popup.warning(data.error)
+        return
+      }
       if (!res.ok) throw new Error(data.error)
 
       const uploadWarnings: string[] = []
@@ -449,6 +523,9 @@ export default function CustomerPage() {
       setIsSuccessOpen(true)
       setSameAsPermanent(false)
       setC(initialCustomer)
+      setCheckedSteps([])
+      setServerErrors({})
+      setActiveTab("personal")
       setPhoto(null)
       setSignature(null)
       setPhotoPreview("")
@@ -588,7 +665,7 @@ export default function CustomerPage() {
                   </Select>
                 </Field>
 
-                <Field id="full_name" label="Full Name" required>
+                <Field id="full_name" label="Full Name" required error={errors.full_name}>
                   <Input
                     id="full_name"
                     placeholder="e.g. Ravi Kumar"
@@ -651,7 +728,7 @@ export default function CustomerPage() {
 
                 <FieldGroup title="Basic Information">
                   <FormRow cols={5}>
-                    <Field id="dob" label="Date of Birth">
+                    <Field id="dob" label="Date of Birth" required error={errors.date_of_birth}>
                       <Input
                         id="dob" type="date"
                         value={c.dob}
@@ -666,7 +743,7 @@ export default function CustomerPage() {
                         className="bg-muted/50 cursor-default text-muted-foreground"
                       />
                     </Field>
-                    <Field id="gender" label="Gender">
+                    <Field id="gender" label="Gender" required error={errors.gender}>
                       <Select value={c.gender} onValueChange={(v) => up({ gender: v })}>
                         <SelectTrigger id="gender"><SelectValue placeholder="Select" /></SelectTrigger>
                         <SelectContent>
@@ -676,7 +753,7 @@ export default function CustomerPage() {
                         </SelectContent>
                       </Select>
                     </Field>
-                    <Field id="marital_status" label="Marital Status">
+                    <Field id="marital_status" label="Marital Status" required error={errors.marital_status}>
                       <Select value={c.marital_status} onValueChange={(v) => up({ marital_status: v })}>
                         <SelectTrigger id="marital_status"><SelectValue placeholder="Select" /></SelectTrigger>
                         <SelectContent>
@@ -702,7 +779,7 @@ export default function CustomerPage() {
 
                 <FieldGroup title="Socio-Economic Details">
                   <FormRow cols={5}>
-                    <Field id="spouse_name" label="Spouse Name">
+                    <Field id="spouse_name" label="Spouse Name" required={isSpouseRequired(c.marital_status)} error={errors.spouse_name}>
                       <Input
                         id="spouse_name" placeholder="If applicable"
                         value={c.spouse_name}
@@ -747,7 +824,7 @@ export default function CustomerPage() {
                         </SelectContent>
                       </Select>
                     </Field> */}
-                    <Field id="occupation" label="Occupation">
+                    <Field id="occupation" label="Occupation" required error={errors.occupation}>
                       {/* <Input
                         id="occupation" placeholder="e.g. Farmer"
                         value={c.occupation}
@@ -796,7 +873,8 @@ export default function CustomerPage() {
                         onChange={(e) => up({ qualification_details: e.target.value })}
                       />
                     </Field>
-                    <Field id="anual_income" label="Annual Income (₹)">
+                    <Field id="anual_income" label="Annual Income (₹)"
+                      hint={panIncomeLimit !== null ? `PAN Card is mandatory from ₹${panIncomeLimit.toLocaleString("en-IN")}` : undefined}>
                       <Input
                         id="anual_income" type="amount" min="0" placeholder="e.g. 120000"
                         value={c.anual_income}
@@ -847,6 +925,8 @@ export default function CustomerPage() {
                           pin_code: c.pin_code, phone: c.phone,
                         }}
                         onChange={(k, v) => up({ [k]: v } as any)}
+                        required
+                        errors={addressErrors("")}
                       />
 
                       <div className="h-px bg-border" />
@@ -863,7 +943,7 @@ export default function CustomerPage() {
                             />
                           </div>
                         </Field> */}
-                        <Field id="alt_phone" label="Alternate Mobile" hint={altPhoneError ?? undefined}>
+                        <Field id="alt_phone" label="Alternate Mobile" hint={altPhoneError ?? undefined} error={errors.alt_mobile_no}>
                           <div className="relative">
                             <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                             <Input
@@ -875,7 +955,7 @@ export default function CustomerPage() {
                             />
                           </div>
                         </Field>
-                        <Field id="email" label="Email Address">
+                        <Field id="email" label="Email Address" error={errors.email}>
                           <div className="relative">
                             <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                             <Input
@@ -904,12 +984,17 @@ export default function CustomerPage() {
                           pin_code: c.permanant_pin_code, phone: c.permanant_phone,
                         }}
                         onChange={(k, v) => up({ [`permanant_${k}`]: v } as any)}
+                        required={!sameAsPermanent}
+                        errors={sameAsPermanent ? {} : addressErrors("permanent_")}
                         sideAction={
                           <div className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50/60 px-2.5 py-1.5">
                             <Checkbox
                               id="same_as_permanent"
                               checked={sameAsPermanent}
-                              onCheckedChange={(checked: boolean) => setSameAsPermanent(checked)}
+                              onCheckedChange={(checked: boolean) => {
+                                setSameAsPermanent(checked)
+                                setServerErrors({})
+                              }}
                             />
                             <Label htmlFor="same_as_permanent" className="cursor-pointer text-xs font-medium text-amber-800">
                               Same as Current Address
@@ -945,7 +1030,7 @@ export default function CustomerPage() {
                       onChange: (v: string) => up({ aadhar_id: v.replace(/\D/g, "").slice(0, 12) }),
                       maxLength: 14,
                       required: true,
-                      error: validateAadhaar(c.aadhar_id),
+                      error: errors.aadhaar_no ?? validateAadhaar(c.aadhar_id),
                     },
                     {
                       label: "PAN Card",
@@ -954,8 +1039,8 @@ export default function CustomerPage() {
                       placeholder: "ABCDE1234F",
                       onChange: (v: string) => up({ pan_card_number: normalizePan(v) }),
                       maxLength: 10,
-                      required: false,
-                      error: validatePan(c.pan_card_number, c.full_name),
+                      required: panRequired,
+                      error: errors.pan_no ?? validatePan(c.pan_card_number, c.full_name),
                     },
                     {
                       label: "Ration Card",
@@ -973,7 +1058,8 @@ export default function CustomerPage() {
                       placeholder: "Select One",
                       options: ["PHH", "NPHH", "NPHH-S", "NPHH-NC", "PHH AAY", "Others"],
                       onChange: (v: string) => up({ ration_card_type: v }),
-                      required: false,
+                      required: isRationCardTypeRequired(c.ration_no),
+                      error: errors.ration_card_type,
                     },
                     {
                       label: "Voter ID",
@@ -1017,7 +1103,8 @@ export default function CustomerPage() {
                       placeholder: "Document number",
                       onChange: (v: string) => up({ other_document_no: v }),
                       maxLength: 50,
-                      required: false,
+                      required: isOtherDocumentNoRequired(c.other_document_name),
+                      error: errors.other_document_no,
                     },
                   ].map(({ label, value, placeholder, display, onChange, maxLength, required, type, options, error }: any, i: number, arr: any[]) => {
                     const entered = (value ?? "").trim().length > 0
@@ -1030,9 +1117,13 @@ export default function CustomerPage() {
                           i < arr.length - 1 ? "border-b" : "",
                         ].join(" ")}
                       >
-                        <span className="text-sm font-medium">{label}</span>
+                        <span className="text-sm font-medium">
+                          {label}
+                          {required && <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>}
+                        </span>
                         {type === "other" ? (
-                          <div className="flex max-w-xs flex-col gap-2 sm:flex-row">
+                          <div className="max-w-xs space-y-1">
+                          <div className="flex flex-col gap-2 sm:flex-row">
                             <Input
                               placeholder="Document name"
                               aria-label="Other document name"
@@ -1046,13 +1137,20 @@ export default function CustomerPage() {
                               aria-label="Other document number"
                               value={value ?? ""}
                               maxLength={maxLength}
+                              aria-invalid={error ? true : undefined}
                               onChange={(e) => onChange(e.target.value.replace(/\s/g, ""))}
-                              className="h-8 text-sm"
+                              className={`h-8 text-sm ${error ? "border-destructive focus-visible:ring-destructive" : ""}`}
                             />
                           </div>
+                          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+                          </div>
                         ) : type === "select" ? (
+                          <div className="max-w-xs space-y-1">
                           <Select value={value ?? ""} onValueChange={(v) => onChange(v)}>
-                            <SelectTrigger className="h-8 text-sm max-w-xs">
+                            <SelectTrigger
+                              aria-invalid={error ? true : undefined}
+                              className={`h-8 text-sm ${error ? "border-destructive" : ""}`}
+                            >
                               <SelectValue placeholder={placeholder} />
                             </SelectTrigger>
                             <SelectContent>
@@ -1061,6 +1159,8 @@ export default function CustomerPage() {
                               ))}
                             </SelectContent>
                           </Select>
+                          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+                          </div>
                         ) : (
                           <div className="max-w-xs space-y-1">
                             <Input
@@ -1117,7 +1217,7 @@ export default function CustomerPage() {
                 {tabIndex < TAB_ORDER.length - 1 ? (
                   <Button
                     className="gap-1.5 bg-amber-600 hover:bg-amber-700 text-white"
-                    onClick={() => setActiveTab(TAB_ORDER[tabIndex + 1])}
+                    onClick={goNext}
                   >
                     Next <ChevronRight className="h-4 w-4" />
                   </Button>
