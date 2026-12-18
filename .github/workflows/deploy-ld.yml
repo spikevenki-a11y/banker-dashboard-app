@@ -73,6 +73,29 @@ jobs:
           fi
 
           echo "PASS: SSH files prepared."
+        # STEP 1.5: Verify SSH host key
+      - name: Verify known_hosts entry
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          set -euo pipefail
+
+          echo "Checking host entry..."
+
+          if ! ssh-keygen -F "$DEPLOY_HOST" \
+              -f "$HOME/.ssh/known_hosts" > /dev/null; then
+            echo "ERROR: DEPLOY_HOST not found in known_hosts."
+            exit 1
+          fi
+
+          echo "PASS: Host entry found."
+
+          echo "Checking host key fingerprint..."
+
+          ssh-keygen -lf "$HOME/.ssh/known_hosts"
+
+          echo "PASS: known_hosts verification completed."
 
       # STEP 2: Validate connection settings and test SSH
       - name: Test SSH connection
