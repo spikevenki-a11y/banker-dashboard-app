@@ -150,6 +150,6 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=15 \
             "deploy@$DEPLOY_HOST" \
-            'sudo -n /usr/local/bin/deploy-ld'
+            'sudo -n /bin/bash /usr/local/bin/deploy-ld'
 
           echo "SUCCESS: Production deployment command completed."
