@@ -30,6 +30,8 @@ import {
   isRationCardTypeRequired, isSpouseRequired, type CustomerStep, type FieldErrors,
 } from "@/lib/customer-required-fields"
 import { usePanIncomeLimit } from "@/hooks/usePanIncomeLimit"
+import { useCustomerAgeRules } from "@/hooks/useCustomerAgeRules"
+import { customerAge, dobError } from "@/lib/customer-age"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -342,6 +344,8 @@ export default function CustomerPage() {
   const [createdCustomer, setCreatedCustomer] = useState<CreatedCustomer | null>(null)
   // Mandatory-field checks: steps the user tried to leave / submit show their errors
   const panIncomeLimit = usePanIncomeLimit()
+  // Date of birth rules: business date and Customer Age Validation limits (Settings → Configurations)
+  const { ageLimits, businessDate } = useCustomerAgeRules()
   const [checkedSteps, setCheckedSteps] = useState<CustomerStep[]>([])
   const [serverErrors, setServerErrors] = useState<FieldErrors>({})
 
@@ -375,26 +379,10 @@ export default function CustomerPage() {
     setServerErrors((prev) => (Object.keys(prev).length ? {} : prev))
   }
 
-  const computedAge = c.dob
-  ? (() => {
-      const today = new Date();
-      const dob = new Date(c.dob);
-
-      let age = today.getFullYear() - dob.getFullYear();
-
-      const hasHadBirthdayThisYear =
-        today.getMonth() > dob.getMonth() ||
-        (today.getMonth() === dob.getMonth() &&
-          today.getDate() >= dob.getDate());
-
-      if (!hasHadBirthdayThisYear) {
-        age--;
-      }
-
-      return age;
-    })()
-  : null;
-
+  // Age on the business date; never negative (a future date shows no age)
+  const computedAge = customerAge(c.dob, businessDate)
+  // Date of birth checked as soon as it is entered (and again on Next / Create and by the server)
+  const dobEntryError = c.dob && ageLimits ? dobError(c.dob, { asOf: businessDate, limits: ageLimits }) : null
 
   const formatAadhar = (v: string) => v.replace(/(\d{4})(?=\d)/g, "$1 ").slice(0, 14)
 
@@ -406,13 +394,13 @@ export default function CustomerPage() {
   // Mandatory fields — same rules as POST /api/customers/create (lib/customer-required-fields)
   const memberFields = useMemo(() => createFormToMemberFields(c as unknown as Record<string, unknown>), [c])
   const stepErrors = (step: CustomerStep) =>
-    createCustomerStepErrors(step, memberFields, { sameAsCurrent: sameAsPermanent, panIncomeLimit })
+    createCustomerStepErrors(step, memberFields, { sameAsCurrent: sameAsPermanent, panIncomeLimit, ageLimits, asOf: businessDate })
   const errors: FieldErrors = useMemo(() => {
     const e: FieldErrors = { ...serverErrors }
     for (const step of checkedSteps) Object.assign(e, stepErrors(step))
     return e
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverErrors, checkedSteps, memberFields, sameAsPermanent, panIncomeLimit])
+  }, [serverErrors, checkedSteps, memberFields, sameAsPermanent, panIncomeLimit, ageLimits, businessDate])
   const panRequired = isPanRequired(c.anual_income, panIncomeLimit)
 
   /** Marks the step as checked; true when it has no missing / invalid mandatory field. */
@@ -728,10 +716,11 @@ export default function CustomerPage() {
 
                 <FieldGroup title="Basic Information">
                   <FormRow cols={5}>
-                    <Field id="dob" label="Date of Birth" required error={errors.date_of_birth}>
+                    <Field id="dob" label="Date of Birth" required error={errors.date_of_birth || dobEntryError || undefined}>
                       <Input
                         id="dob" type="date"
                         value={c.dob}
+                        max={businessDate || undefined}
                         onChange={(e) => up({ dob: e.target.value })}
                       />
                     </Field>

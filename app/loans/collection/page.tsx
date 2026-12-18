@@ -979,7 +979,7 @@ function LoanCollectionContent() {
                     )}
 
                     {/* Outstanding-based calculation: principal + interest + charges = total */}
-                    {summary && dues && (
+                    {/* {summary && dues && (
                       <div className="rounded-lg border p-3 space-y-3">
                         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                           Collection Calculation
@@ -1059,7 +1059,7 @@ function LoanCollectionContent() {
                           </p>
                         )}
                       </div>
-                    )}
+                    )} */}
 
                     {/* Principal / Interest / Penal Interest breakup */}
                     {hasBreakup && (
@@ -1185,6 +1185,14 @@ function LoanCollectionContent() {
                                     </TableCell>
                                   </TableRow>
                                 ))}
+                                <TableRow className="border-t font-semibold">
+                                  <TableCell colSpan={4} className="text-right">Total</TableCell>
+                                  <TableCell className="text-right">{formatCurrency(dues.totals.interest_due)}</TableCell>
+                                  <TableCell className="text-right">{dues.totals.interest_days || "---"}</TableCell>
+                                  <TableCell className="text-right">{dues.totals.overdue_days || "---"}</TableCell>
+                                  <TableCell className="text-right">{formatCurrency(dues.totals.principal_unpaid)}</TableCell>
+                                  <TableCell className="text-right">{formatCurrency(dues.totals.penal_due)}</TableCell>
+                                </TableRow>
                               </TableBody>
                             </Table>
                           </div>

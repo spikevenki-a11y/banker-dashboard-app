@@ -33,11 +33,19 @@ export async function GET(request: NextRequest) {
 
   try {
     const { rows: appRows } = await pool.query(
-      `SELECT la.loan_application_id, la.reference_no, la.membership_no,
-              TO_CHAR(la.application_date, 'YYYY-MM-DD') AS application_date,
-              la.applied_loan_amount, la.application_status, la.loan_purpose,
-              COALESCE(lpm.purpose_name, la.loan_purpose) AS loan_purpose_name,
-              lsch.scheme_name, lsch.loan_type, lsch.interest_rate AS scheme_interest_rate
+      `SELECT la.loan_application_id, 
+              la.reference_no, 
+              la.membership_no,
+              TO_CHAR(la.application_date, 
+              'YYYY-MM-DD') AS application_date,
+              la.applied_loan_amount, 
+              la.application_status, 
+              la.loan_purpose,
+              COALESCE(lpm.purpose_name, 
+              la.loan_purpose) AS loan_purpose_name,
+              lsch.scheme_name, 
+              lsch.loan_type, 
+              lsch.interest_rate AS scheme_interest_rate
        FROM loan_applications la
        LEFT JOIN loan_schemes lsch ON lsch.scheme_id = la.scheme_id AND lsch.branch_id = la.branch_id
        LEFT JOIN loan_purpose_master lpm ON CAST(lpm.purpose_id AS TEXT) = CAST(la.loan_purpose AS TEXT)

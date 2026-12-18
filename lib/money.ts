@@ -17,8 +17,12 @@
 /** A whole number of paise. Branded so plain rupee numbers can't be passed by mistake. */
 export type Paise = number & { readonly __unit: "paise" }
 
-/** How a calculated amount is rounded. All modes are applied to the exact value, once. */
-export type Rounding = "PAISA" | "RUPEE" | "RUPEE_DOWN" | "RUPEE_UP"
+/**
+ * How a calculated amount is rounded. All modes are applied to the exact value, once.
+ * RUPEE rounds a tie to the even rupee (124.50 → 124); RUPEE_HALF_UP rounds it away from
+ * zero (124.50 → 125, 125.50 → 126), the usual "nearest rupee" for loan interest.
+ */
+export type Rounding = "PAISA" | "RUPEE" | "RUPEE_DOWN" | "RUPEE_UP" | "RUPEE_HALF_UP"
 
 export class MoneyError extends Error {
   constructor(message: string) {
@@ -89,6 +93,20 @@ function divHalfEven(n: bigint, d: bigint): bigint {
   return negative ? -q : q
 }
 
+/** n / d rounded to an integer, ties away from zero. */
+function divHalfUp(n: bigint, d: bigint): bigint {
+  if (d === ZERO) throw new MoneyError("Division by zero")
+  if (d < ZERO) {
+    n = -n
+    d = -d
+  }
+  const negative = n < ZERO
+  const a = negative ? -n : n
+  let q = a / d
+  if ((a % d) * TWO >= d) q += ONE
+  return negative ? -q : q
+}
+
 /** n / d rounded down (towards −∞). */
 function divFloor(n: bigint, d: bigint): bigint {
   if (d < ZERO) {
@@ -115,6 +133,8 @@ function roundFraction(n: bigint, d: bigint, rounding: Rounding): Paise {
       return bigToPaise(divFloor(n, d * PAISE_PER_RUPEE) * PAISE_PER_RUPEE)
     case "RUPEE_UP":
       return bigToPaise(divCeil(n, d * PAISE_PER_RUPEE) * PAISE_PER_RUPEE)
+    case "RUPEE_HALF_UP":
+      return bigToPaise(divHalfUp(n, d * PAISE_PER_RUPEE) * PAISE_PER_RUPEE)
   }
 }
 
@@ -203,14 +223,17 @@ export function multiplyBy(p: Paise, n: number): Paise {
   return asPaise(p * n)
 }
 
-/** p / n rounded half to even — e.g. splitting a principal into n instalments. */
-export function divideBy(p: Paise, n: number): Paise {
+/**
+ * p / n rounded once — e.g. splitting a principal into n instalments. Default: to the
+ * paisa, half to even; "RUPEE_HALF_UP" etc. round the exact share to whole rupees.
+ */
+export function divideBy(p: Paise, n: number, rounding: Rounding = "PAISA"): Paise {
   if (!Number.isSafeInteger(n) || n === 0) throw new MoneyError(`Invalid divisor: ${n}`)
-  return bigToPaise(divHalfEven(BigInt(p), BigInt(n)))
+  return roundFraction(BigInt(p), BigInt(n), rounding)
 }
 
-/** Rounds an amount already in paise to whole rupees (half to even, down, or up). */
-export function roundToRupee(p: Paise, mode: "RUPEE" | "RUPEE_DOWN" | "RUPEE_UP" = "RUPEE"): Paise {
+/** Rounds an amount already in paise to whole rupees (half to even, half up, down, or up). */
+export function roundToRupee(p: Paise, mode: "RUPEE" | "RUPEE_DOWN" | "RUPEE_UP" | "RUPEE_HALF_UP" = "RUPEE"): Paise {
   return roundFraction(BigInt(p), ONE, mode)
 }
 
@@ -316,6 +339,8 @@ function roundFloat(paise: number, rounding: Rounding): number {
     whole = Math.floor(q)
   } else if (rounding === "RUPEE_UP") {
     whole = Math.ceil(q)
+  } else if (rounding === "RUPEE_HALF_UP") {
+    whole = q < 0 ? -Math.floor(-q + 0.5) : Math.floor(q + 0.5)
   } else {
     const f = Math.floor(q)
     const diff = q - f

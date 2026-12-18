@@ -110,8 +110,8 @@ export async function POST(request: NextRequest) {
               COALESCE(lscheme.appraiser_charge_allowed, false) AS scheme_appraiser_charge_allowed,
               m.membership_no as mem_no
        FROM loan_applications la
-       JOIN loan_sanction_details ls ON la.loan_application_id = ls.loan_application_id
-       JOIN loan_schemes lscheme ON la.scheme_id = lscheme.scheme_id
+       JOIN loan_sanction_details ls ON la.loan_application_id = ls.loan_application_id AND ls.branch_id = la.branch_id
+       JOIN loan_schemes lscheme ON la.scheme_id = lscheme.scheme_id AND lscheme.branch_id = la.branch_id
        JOIN memberships m ON la.membership_no = CAST(m.membership_no AS VARCHAR)
        WHERE la.loan_application_id = $1 AND la.branch_id = $2
        FOR UPDATE OF la`,
@@ -440,6 +440,7 @@ export async function POST(request: NextRequest) {
         method: app.repayment_method,
         frequency: app.sanction_repayment_frequency,
         startDate: businessDate,
+        wholeRupees: true, // member loans: instalments in whole rupees
       })
       if (schedule.length === 0) {
         throw new Error("Could not build the repayment schedule for this loan")

@@ -216,7 +216,7 @@ describe("interest due from the existing dues calculation", () => {
   it("takes the instalments falling due in the period", () => {
     expect(interestDuesInPeriod(dues.installments, "2025-05-01", "2025-06-30")).toEqual([
       { installmentNo: 1, dueDate: "2025-05-11", amount: 4050 },
-      { installmentNo: 2, dueDate: "2025-06-11", amount: 3712.5 },
+      { installmentNo: 2, dueDate: "2025-06-11", amount: 3713 }, // scheduled 3712.50, charged in whole rupees
     ])
     expect(interestDuesInPeriod(dues.installments, "2025-07-01", "2025-07-31")).toEqual([])
   })

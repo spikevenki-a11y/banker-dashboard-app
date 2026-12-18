@@ -6,6 +6,7 @@ import {
   addressFieldErrors,
   kycFieldErrors,
   personalFieldErrors,
+  type DobRuleOptions,
   type FieldErrors,
 } from "./customer-required-fields"
 
@@ -191,7 +192,7 @@ export function validateAdditionalKycDocs(d: {
   return null
 }
 
-export type MemberSectionRuleOptions = {
+export type MemberSectionRuleOptions = DobRuleOptions & {
   /** Address tab: "Same as Current Address" is ticked, so the permanent address is not checked separately */
   sameAsCurrent?: boolean
   /** KYC tab: the member's annual income and the branch's PAN limit (PAN mandatory at or above it) */
@@ -210,7 +211,10 @@ export function memberSectionRequiredErrors(
 ): FieldErrors {
   switch (section) {
     case "personal":
-      return { ...(d.full_name?.trim() ? {} : { full_name: "Full Name is required" }), ...personalFieldErrors(d) }
+      return {
+        ...(d.full_name?.trim() ? {} : { full_name: "Full Name is required" }),
+        ...personalFieldErrors(d, { asOf: opts.asOf, ageLimits: opts.ageLimits, savedDob: opts.savedDob }),
+      }
     case "address":
       return addressFieldErrors(d, { sameAsCurrent: opts.sameAsCurrent })
     case "kyc":
@@ -237,7 +241,8 @@ export function validateMemberSection(
     case "personal": {
       if (!d.full_name) return "Full name is required."
       if (d.full_name.length > 100) return "Full name must be 100 characters or fewer."
-      if (d.date_of_birth) {
+      // With the business date and age limits the date was checked above (customer-age.ts)
+      if (d.date_of_birth && !opts.ageLimits) {
         const r = isFutureOrInvalidDate(d.date_of_birth)
         if (r === "invalid") return "Date of birth is not a valid date."
         if (r === "future") return "Date of birth cannot be in the future."

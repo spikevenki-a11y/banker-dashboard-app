@@ -43,8 +43,14 @@
 //
 // Rounding follows the scheme's Interest Rounding (NEAREST/ROUND: nearest paisa,
 // FLOOR: down, CEIL: up), applied once per instalment and component.
+//
+// WHOLE RUPEES: the interest charged on an instalment (scheduled or day-wise, including
+// what was charged earlier) is rounded to the whole rupee — NEAREST/ROUND: nearest rupee,
+// a half rupee up (₹125.49 → ₹125, ₹125.50 → ₹126); FLOOR: down; CEIL: up. The rounded
+// figure is what is shown, collected and saved (interest_charged). Penal interest is not
+// rounded to the rupee.
 
-import { add, applyRate, sub, toPaise, toRupees, ZERO_PAISE, type Paise } from "./money"
+import { add, applyRate, roundToRupee, sub, toPaise, toRupees, ZERO_PAISE, type Paise } from "./money"
 import { addMonths } from "./loan-repayment-schedule"
 
 export const DAYS_IN_YEAR = 365
@@ -226,6 +232,15 @@ export function accrueInterest(base: Paise, ratePercent: Num, days: number, roun
   return applyRate(base, String(ratePercent), days, DAYS_IN_YEAR)
 }
 
+/**
+ * Interest charged on an instalment, in whole rupees: the nearest rupee (a half rupee
+ * up), or down / up for a scheme whose Interest Rounding is FLOOR / CEIL.
+ */
+export function roundInterestToRupee(p: Paise, rounding?: string | null): Paise {
+  const mode = String(rounding || "").toUpperCase()
+  return roundToRupee(p, mode === "FLOOR" ? "RUPEE_DOWN" : mode === "CEIL" ? "RUPEE_UP" : "RUPEE_HALF_UP")
+}
+
 // ── Dues ────────────────────────────────────────────────────────────────────
 
 export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanDues {
@@ -283,6 +298,8 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
     // at the schedule's figure.
     const base = onAccount ? accountOutstanding : flat ? totalScheduledP : unpaidFrom[i]
     const cap = (p: Paise) => (onAccount ? p : minP(interestScheduled, p))
+    // interest charged is always a whole number of rupees
+    const rupees = (p: Paise) => roundInterestToRupee(p, cfg.rounding)
 
     let basis: InstallmentDues["interest_basis"] = "NONE"
     let iFrom: string | null = null
@@ -303,21 +320,21 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
         iTo = due
         iDays = Math.max(0, daysBetween(start, due))
         iBase = base
-        charged = cap(accrueInterest(base, cfg.annualRate, iDays, cfg.rounding))
+        charged = rupees(cap(accrueInterest(base, cfg.annualRate, iDays, cfg.rounding)))
       } else if (!storedUpto) {
         // untouched during its period → the scheduled interest
         basis = "SCHEDULED"
         iFrom = start
         iTo = due
         iDays = Math.max(0, daysBetween(start, due))
-        charged = interestScheduled
+        charged = rupees(interestScheduled)
       } else {
         basis = "ACCRUED"
         iFrom = maxYmd(storedUpto, start)
         iTo = due
         iDays = Math.max(0, daysBetween(iFrom, due))
         iBase = base
-        charged = cap(add(storedCharged, accrueInterest(base, cfg.annualRate, iDays, cfg.rounding)))
+        charged = rupees(cap(add(storedCharged, accrueInterest(base, cfg.annualRate, iDays, cfg.rounding))))
       }
     } else if (stage === "RUNNING") {
       basis = "ACCRUED"
@@ -325,7 +342,7 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
       iTo = asOf
       iDays = Math.max(0, daysBetween(iFrom, asOf))
       iBase = base
-      charged = cap(add(storedCharged, accrueInterest(base, cfg.annualRate, iDays, cfg.rounding)))
+      charged = rupees(cap(add(storedCharged, accrueInterest(base, cfg.annualRate, iDays, cfg.rounding))))
     } else if (stage === "UPCOMING") {
       charged = storedCharged
     }

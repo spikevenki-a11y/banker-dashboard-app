@@ -6,7 +6,16 @@
 // Field keys are the Edit Member names (MEMBER_EDIT_SECTIONS); Create Customer
 // maps its own keys to these with createFormToMemberFields().
 
+import { dobError, type CustomerAgeLimits } from "@/lib/customer-age"
+
 export type FieldErrors = Record<string, string>
+
+/**
+ * Date of birth rule inputs (lib/customer-age.ts): the business date and the configured age
+ * limits. Without them only "required" is checked. savedDob: the stored date of an existing
+ * customer, accepted unchanged.
+ */
+export type DobRuleOptions = { asOf?: string | null; ageLimits?: CustomerAgeLimits | null; savedDob?: string | null }
 
 /** Default annual income (₹) at or above which PAN is mandatory, when the branch has not set one. */
 export const DEFAULT_PAN_INCOME_LIMIT = 250000
@@ -42,9 +51,13 @@ export const PERSONAL_REQUIRED: readonly [string, string][] = [
   ["occupation", "Occupation"],
 ]
 
-export function personalFieldErrors(d: Record<string, unknown>): FieldErrors {
+export function personalFieldErrors(d: Record<string, unknown>, dobRules: DobRuleOptions = {}): FieldErrors {
   const e: FieldErrors = {}
   for (const [k, label] of PERSONAL_REQUIRED) if (!s(d[k])) e[k] = `${label} is required`
+  if (!e.date_of_birth && dobRules.ageLimits) {
+    const err = dobError(s(d.date_of_birth), { asOf: dobRules.asOf, limits: dobRules.ageLimits, unchangedFrom: dobRules.savedDob })
+    if (err) e.date_of_birth = err
+  }
   if (isSpouseRequired(d.marital_status) && !s(d.spouse_name)) e.spouse_name = "Spouse Name is required"
   return e
 }
@@ -184,9 +197,9 @@ export type CustomerStep = "personal" | "address" | "kyc"
 export function createCustomerStepErrors(
   step: CustomerStep,
   m: Record<string, string>,
-  opts: { sameAsCurrent?: boolean; panIncomeLimit?: number | null }
+  opts: { sameAsCurrent?: boolean; panIncomeLimit?: number | null } & DobRuleOptions
 ): FieldErrors {
-  if (step === "personal") return personalFieldErrors(m)
+  if (step === "personal") return personalFieldErrors(m, { asOf: opts.asOf, ageLimits: opts.ageLimits })
   if (step === "address") return addressFieldErrors(m, { sameAsCurrent: opts.sameAsCurrent, checkContact: true })
   return kycFieldErrors(m, { requireAadhaar: true, annualIncome: m.annual_income, panIncomeLimit: opts.panIncomeLimit })
 }

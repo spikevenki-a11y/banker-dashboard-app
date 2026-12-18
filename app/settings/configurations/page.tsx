@@ -22,6 +22,7 @@ import {
 } from "lucide-react"
 import { DashboardWrapper } from "../../_components/dashboard-wrapper"
 import { iconMap } from "@/lib/iconMap"
+import { CUSTOMER_AGE_SECTION, CustomerAgeSettings } from "./_components/customer-age-settings"
 
 export default function ConfigurationsPage() {
   const router = useRouter()
@@ -108,6 +109,12 @@ useEffect(() => {
             })),
           }
         })
+      }
+
+      // Customer Age Validation is always offered: saving it creates its rows
+      // when scripts/105_customer_age_limits.sql has not been run yet.
+      if (!sections.some((sec) => sec.id === CUSTOMER_AGE_SECTION.id)) {
+        sections.push({ ...CUSTOMER_AGE_SECTION, icon: iconMap.UserCog, color: "text-amber-600", bgColor: "bg-amber-100", settings: [] })
       }
 
       setConfigSections(sections)
@@ -227,6 +234,10 @@ useEffect(() => {
               </div>
             </div>
 
+            {selectedConfig === CUSTOMER_AGE_SECTION.id ? (
+              <CustomerAgeSettings onDone={() => setSelectedConfig(null)} />
+            ) : (
+            <>
             {/* Configuration Table */}
             <Card>
               <CardHeader>
@@ -276,6 +287,8 @@ useEffect(() => {
               </Button>
               <Button onClick={() => setSelectedConfig(null)}>Save Changes</Button>
             </div>
+            </>
+            )}
           </>
         )}
       </div>

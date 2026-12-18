@@ -422,6 +422,7 @@ export function SanctionPanel({ app: selectedApp, onApproved, onRejected, onCanc
             method: repaymentMethod,
             frequency: repaymentFrequency,
             startDate: identity?.businessDate || new Date(),
+            wholeRupees: true, // same as the schedule the sanction and disbursement save
           })
 
     if (schedule.length === 0) {

@@ -76,6 +76,8 @@ import {
   type FieldErrors,
 } from "@/lib/customer-required-fields"
 import { usePanIncomeLimit } from "@/hooks/usePanIncomeLimit"
+import { useCustomerAgeRules } from "@/hooks/useCustomerAgeRules"
+import { customerAge, dobError } from "@/lib/customer-age"
 import { formatCurrency } from "@/lib/number-format"
 import { Checkbox } from "@/components/ui/checkbox"
 
@@ -264,12 +266,18 @@ export default function ViewMemberPage() {
   >({})
   // Mandatory fields: tabs whose Update was tried show their missing fields in red
   const panIncomeLimit = usePanIncomeLimit()
+  // Date of birth rules: business date and Customer Age Validation limits (Settings → Configurations)
+  const { ageLimits, businessDate } = useCustomerAgeRules()
   const [editSameAddress, setEditSameAddress] = useState(false)
   const [checkedEditSections, setCheckedEditSections] = useState<MemberEditSection[]>([])
   const editRuleOptions = {
     sameAsCurrent: editSameAddress,
     annualIncome: selectedMember?.annual_income,
     panIncomeLimit,
+    // An unchanged stored date of birth is accepted as it is (same as the server)
+    ageLimits,
+    asOf: businessDate,
+    savedDob: selectedMember?.date_of_birth ?? null,
   }
   // Read-only view: mandatory fields that are empty on this (older) record, by field key
   const missingBySection = useMemo(() => {
@@ -886,7 +894,7 @@ export default function ViewMemberPage() {
                       <DetailField icon={Users} label="Spouse Name" value={selectedMember.spouse_name}
                         required={isSpouseRequired(selectedMember.marital_status)} missing={isMissing("spouse_name")} />
                       <DetailField icon={Calendar} label="Date of Birth" value={selectedMember.date_of_birth} required missing={isMissing("date_of_birth")} />
-                      <DetailField icon={Calendar} label="Age" value={calcAge(selectedMember.date_of_birth)} />
+                      <DetailField icon={Calendar} label="Age" value={calcAge(selectedMember.date_of_birth, businessDate)} />
                       <DetailField icon={User} label="Gender" value={selectedMember.gender} capitalize required missing={isMissing("gender")} />
                       <DetailField icon={Users} label="Marital Status" value={selectedMember.marital_status} capitalize required missing={isMissing("marital_status")} />
                       <DetailField icon={Book} label="Caste Category" value={selectedMember.caste_category} />
@@ -1545,7 +1553,16 @@ export default function ViewMemberPage() {
                   <EditInput label="Father Name" k="father_name" form={editForm} onChange={ef} />
                   <EditInput label="Spouse Name" k="spouse_name" form={editForm} onChange={ef}
                     required={isSpouseRequired(editForm.marital_status)} error={editErrors.spouse_name} />
-                  <EditInput label="Date of Birth" k="date_of_birth" type="date" form={editForm} onChange={ef} required error={editErrors.date_of_birth} />
+                  <EditInput
+                    label="Date of Birth" k="date_of_birth" type="date" form={editForm} onChange={ef} required max={businessDate || undefined}
+                    error={
+                      editErrors.date_of_birth ||
+                      (editForm.date_of_birth && ageLimits
+                        ? dobError(editForm.date_of_birth, { asOf: businessDate, limits: ageLimits, unchangedFrom: selectedMember?.date_of_birth })
+                        : null) ||
+                      undefined
+                    }
+                  />
                   <EditSelect
                     label="Gender" k="gender" form={editForm} onChange={ef} required error={editErrors.gender}
                     options={[["male", "Male"], ["female", "Female"], ["others", "Others"]]}
@@ -1920,8 +1937,8 @@ function FieldError({ error }: { error?: string }) {
 }
 
 function EditInput({
-  label, k, form, onChange, type = "text", digits, required, error, disabled,
-}: EditFormProps & { label: string; type?: string; digits?: number; required?: boolean; error?: string; disabled?: boolean }) {
+  label, k, form, onChange, type = "text", digits, required, error, disabled, max,
+}: EditFormProps & { label: string; type?: string; digits?: number; required?: boolean; error?: string; disabled?: boolean; max?: string }) {
   return (
     <div className="space-y-1.5">
       <Label className="text-xs">{label}<RequiredStar show={required} /></Label>
@@ -1929,6 +1946,7 @@ function EditInput({
         type={type}
         inputMode={digits ? "numeric" : undefined}
         maxLength={digits}
+        max={max}
         disabled={disabled}
         aria-invalid={error ? true : undefined}
         className={error ? "border-destructive focus-visible:ring-destructive" : undefined}
@@ -1975,16 +1993,10 @@ function DetailSection({ title, children }: { title: string; children: React.Rea
   )
 }
 
-/* Age in whole years from a YYYY-MM-DD date of birth */
-function calcAge(dob?: string | null): string {
-  if (!dob) return ""
-  const d = new Date(dob)
-  if (isNaN(d.getTime())) return ""
-  const now = new Date()
-  let age = now.getFullYear() - d.getFullYear()
-  const m = now.getMonth() - d.getMonth()
-  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--
-  return age >= 0 ? String(age) : ""
+/* Age in whole years on the business date from a YYYY-MM-DD date of birth (never negative) */
+function calcAge(dob: string | null | undefined, businessDate: string): string {
+  const age = customerAge(dob, businessDate)
+  return age === null ? "" : String(age)
 }
 
 /* Reusable detail field component */
