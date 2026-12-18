@@ -1,7 +1,7 @@
 "use client"
 
 import { formatDate, formatDateTime } from "@/lib/date-format"
-import { useState, useEffect } from "react"
+import { useState, useEffect, useMemo } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
@@ -60,9 +60,24 @@ import {
   pickSectionFields,
   validatePan,
   validateMemberSection,
+  memberSectionRequiredErrors,
   type MemberEditSection,
 } from "@/lib/member-profile-validation"
+import {
+  addressFieldErrors,
+  kycFieldErrors,
+  personalFieldErrors,
+  isOtherDocumentNoRequired,
+  isPanRequired,
+  isRationCardTypeRequired,
+  isSpouseRequired,
+  permanentMatchesCurrent,
+  withPermanentFromCurrent,
+  type FieldErrors,
+} from "@/lib/customer-required-fields"
+import { usePanIncomeLimit } from "@/hooks/usePanIncomeLimit"
 import { formatCurrency } from "@/lib/number-format"
+import { Checkbox } from "@/components/ui/checkbox"
 
 type MemberData = {
   caste_category: string
@@ -247,6 +262,38 @@ export default function ViewMemberPage() {
   const [sectionMsg, setSectionMsg] = useState<
     Partial<Record<MemberEditSection, { type: "success" | "error"; text: string }>>
   >({})
+  // Mandatory fields: tabs whose Update was tried show their missing fields in red
+  const panIncomeLimit = usePanIncomeLimit()
+  const [editSameAddress, setEditSameAddress] = useState(false)
+  const [checkedEditSections, setCheckedEditSections] = useState<MemberEditSection[]>([])
+  const editRuleOptions = {
+    sameAsCurrent: editSameAddress,
+    annualIncome: selectedMember?.annual_income,
+    panIncomeLimit,
+  }
+  // Read-only view: mandatory fields that are empty on this (older) record, by field key
+  const missingBySection = useMemo(() => {
+    const out: Record<"personal" | "address" | "kyc", string[]> = { personal: [], address: [], kyc: [] }
+    if (!selectedMember) return out
+    const m = selectedMember as unknown as Record<string, unknown>
+    const empty = (k: string) => String(m[k] ?? "").trim() === ""
+    out.personal = Object.keys({
+      ...(empty("full_name") ? { full_name: "" } : {}),
+      ...personalFieldErrors(m),
+    })
+    out.address = Object.keys(addressFieldErrors(m)).filter(empty) // format errors are not "Not provided"
+    out.kyc = Object.keys(
+      kycFieldErrors(m, { requireAadhaar: true, annualIncome: selectedMember.annual_income, panIncomeLimit })
+    )
+    return out
+  }, [selectedMember, panIncomeLimit])
+  const isMissing = (k: string) =>
+    missingBySection.personal.includes(k) || missingBySection.address.includes(k) || missingBySection.kyc.includes(k)
+
+  const editErrors: FieldErrors = checkedEditSections.reduce<FieldErrors>(
+    (acc, sec) => ({ ...acc, ...memberSectionRequiredErrors(sec, pickSectionFields(sec, editForm), editRuleOptions) }),
+    {}
+  )
 
   // Edit history (read-only)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -337,6 +384,8 @@ export default function ViewMemberPage() {
     setEditSection("personal")
     setSavingSection(null)
     setSectionMsg({})
+    setCheckedEditSections([])
+    setEditSameAddress(permanentMatchesCurrent(member as unknown as Record<string, unknown>))
     setDocMsg(null)
     setEditOpen(true)
   }
@@ -353,7 +402,9 @@ export default function ViewMemberPage() {
   // Saves only the fields of one Edit Member tab
   const handleSectionSave = async (section: MemberEditSection) => {
     if (!selectedMember || savingSection) return
-    const data = pickSectionFields(section, editForm)
+    let data = pickSectionFields(section, editForm)
+    const sameAsCurrent = section === "address" && editSameAddress
+    if (sameAsCurrent) data = withPermanentFromCurrent(data)
     if (section === "kyc") {
       data.pan_no = data.pan_no.toUpperCase()
       data.passport_no = data.passport_no.toUpperCase()
@@ -361,7 +412,8 @@ export default function ViewMemberPage() {
     }
 
     // KYC: the PAN 5th character is checked against the member's saved name (same as the server)
-    const validationError = validateMemberSection(section, data, selectedMember.full_name)
+    setCheckedEditSections((prev) => (prev.includes(section) ? prev : [...prev, section]))
+    const validationError = validateMemberSection(section, data, selectedMember.full_name, editRuleOptions)
     if (validationError) {
       setSectionMsg((prev) => ({ ...prev, [section]: { type: "error", text: validationError } }))
       return
@@ -374,7 +426,7 @@ export default function ViewMemberPage() {
         method: "PUT",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ membership_no: selectedMember.membership_no, section, data }),
+        body: JSON.stringify({ membership_no: selectedMember.membership_no, section, data, same_as_current: sameAsCurrent }),
       })
       const result = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(result.error || `Failed to update ${MEMBER_EDIT_SECTIONS[section].label.toLowerCase()}.`)
@@ -812,6 +864,15 @@ export default function ViewMemberPage() {
                     >
                       <tab.icon className="h-4 w-4" />
                       {tab.label}
+                      {(tab.key === "personal" || tab.key === "address" || tab.key === "kyc") &&
+                        missingBySection[tab.key].length > 0 && (
+                          <span
+                            className="rounded-full bg-destructive/10 px-1.5 text-[10px] font-semibold text-destructive"
+                            title={`${missingBySection[tab.key].length} mandatory field(s) not provided`}
+                          >
+                            {missingBySection[tab.key].length}
+                          </span>
+                        )}
                     </button>
                   ))}
                 </div>
@@ -820,13 +881,14 @@ export default function ViewMemberPage() {
                 {activeTab === "personal" && (
                   <div className="space-y-6">
                     <DetailSection title="Personal Information">
-                      <DetailField icon={User} label="Full Name" value={selectedMember.full_name} />
+                      <DetailField icon={User} label="Full Name" value={selectedMember.full_name} required missing={isMissing("full_name")} />
                       <DetailField icon={Users} label="Father Name" value={selectedMember.father_name} />
-                      <DetailField icon={Users} label="Spouse Name" value={selectedMember.spouse_name} />
-                      <DetailField icon={Calendar} label="Date of Birth" value={selectedMember.date_of_birth} />
+                      <DetailField icon={Users} label="Spouse Name" value={selectedMember.spouse_name}
+                        required={isSpouseRequired(selectedMember.marital_status)} missing={isMissing("spouse_name")} />
+                      <DetailField icon={Calendar} label="Date of Birth" value={selectedMember.date_of_birth} required missing={isMissing("date_of_birth")} />
                       <DetailField icon={Calendar} label="Age" value={calcAge(selectedMember.date_of_birth)} />
-                      <DetailField icon={User} label="Gender" value={selectedMember.gender} capitalize />
-                      <DetailField icon={Users} label="Marital Status" value={selectedMember.marital_status} capitalize />
+                      <DetailField icon={User} label="Gender" value={selectedMember.gender} capitalize required missing={isMissing("gender")} />
+                      <DetailField icon={Users} label="Marital Status" value={selectedMember.marital_status} capitalize required missing={isMissing("marital_status")} />
                       <DetailField icon={Book} label="Caste Category" value={selectedMember.caste_category} />
                       <DetailField icon={Book} label="Religion" value={selectedMember.religion || "N/A"} />
                       <DetailField icon={User} label="Customer Type" value={selectedMember.customer_type} capitalize />
@@ -834,7 +896,7 @@ export default function ViewMemberPage() {
                     </DetailSection>
 
                     <DetailSection title="Occupation & Education">
-                      <DetailField icon={Building2} label="Occupation" value={selectedMember.occupation} capitalize />
+                      <DetailField icon={Building2} label="Occupation" value={selectedMember.occupation} capitalize required missing={isMissing("occupation")} />
                       <DetailField icon={Book} label="Qualification" value={selectedMember.qualification} />
                       <DetailField icon={FileText} label="Qualification Details" value={selectedMember.qualification_details} />
                       <DetailField icon={CreditCard} label="Annual Income" value={formatAnnualIncome(selectedMember.annual_income)} />
@@ -864,14 +926,14 @@ export default function ViewMemberPage() {
                 {activeTab === "address" && (
                   <div className="space-y-6">
                     <DetailSection title="Current Address">
-                      <DetailField icon={MapPin} label="House No." value={selectedMember.house_no} />
-                      <DetailField icon={MapPin} label="Street" value={selectedMember.street} />
-                      <DetailField icon={MapPin} label="Revenue Village" value={selectedMember.village} />
-                      <DetailField icon={MapPin} label="Taluk" value={selectedMember.thaluk} />
-                      <DetailField icon={MapPin} label="District" value={selectedMember.district} />
-                      <DetailField icon={MapPin} label="State" value={selectedMember.state} />
-                      <DetailField icon={Hash} label="Pincode" value={selectedMember.pincode} />
-                      <DetailField icon={Phone} label="Phone" value={selectedMember.phone_no} />
+                      <DetailField icon={MapPin} label="House / Door No." value={selectedMember.house_no} required missing={isMissing("house_no")} />
+                      <DetailField icon={MapPin} label="Street / Area" value={selectedMember.street} required missing={isMissing("street")} />
+                      <DetailField icon={MapPin} label="Revenue Village" value={selectedMember.village} required missing={isMissing("village")} />
+                      <DetailField icon={MapPin} label="Taluk" value={selectedMember.thaluk} required missing={isMissing("thaluk")} />
+                      <DetailField icon={MapPin} label="District" value={selectedMember.district} required missing={isMissing("district")} />
+                      <DetailField icon={MapPin} label="State" value={selectedMember.state} required missing={isMissing("state")} />
+                      <DetailField icon={Hash} label="PIN Code" value={selectedMember.pincode} required missing={isMissing("pincode")} />
+                      <DetailField icon={Phone} label="Phone" value={selectedMember.phone_no} required missing={isMissing("phone_no")} />
                     </DetailSection>
                     <div className="rounded-lg border bg-muted/30 p-4">
                       <p className="text-xs font-medium text-muted-foreground">Full Current Address</p>
@@ -879,14 +941,14 @@ export default function ViewMemberPage() {
                     </div>
 
                     <DetailSection title="Permanent Address">
-                      <DetailField icon={MapPin} label="House No." value={selectedMember.permanent_house_no} />
-                      <DetailField icon={MapPin} label="Street" value={selectedMember.permanent_street} />
-                      <DetailField icon={MapPin} label="Revenue Village" value={selectedMember.permanent_village} />
-                      <DetailField icon={MapPin} label="Taluk" value={selectedMember.permanent_thaluk} />
-                      <DetailField icon={MapPin} label="District" value={selectedMember.permanent_district} />
-                      <DetailField icon={MapPin} label="State" value={selectedMember.permanent_state} />
-                      <DetailField icon={Hash} label="Pincode" value={selectedMember.permanent_pincode} />
-                      <DetailField icon={Phone} label="Phone" value={selectedMember.permanent_phone_no} />
+                      <DetailField icon={MapPin} label="House / Door No." value={selectedMember.permanent_house_no} required missing={isMissing("permanent_house_no")} />
+                      <DetailField icon={MapPin} label="Street / Area" value={selectedMember.permanent_street} required missing={isMissing("permanent_street")} />
+                      <DetailField icon={MapPin} label="Revenue Village" value={selectedMember.permanent_village} required missing={isMissing("permanent_village")} />
+                      <DetailField icon={MapPin} label="Taluk" value={selectedMember.permanent_thaluk} required missing={isMissing("permanent_thaluk")} />
+                      <DetailField icon={MapPin} label="District" value={selectedMember.permanent_district} required missing={isMissing("permanent_district")} />
+                      <DetailField icon={MapPin} label="State" value={selectedMember.permanent_state} required missing={isMissing("permanent_state")} />
+                      <DetailField icon={Hash} label="PIN Code" value={selectedMember.permanent_pincode} required missing={isMissing("permanent_pincode")} />
+                      <DetailField icon={Phone} label="Phone" value={selectedMember.permanent_phone_no} required missing={isMissing("permanent_phone_no")} />
                     </DetailSection>
                     <div className="rounded-lg border bg-muted/30 p-4">
                       <p className="text-xs font-medium text-muted-foreground">Full Permanent Address</p>
@@ -897,10 +959,12 @@ export default function ViewMemberPage() {
 
                 {activeTab === "kyc" && (
                   <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
-                    <DetailField icon={CreditCard} label="Aadhaar No." value={formatAadhaar(selectedMember.aadhaar_no)} mono />
-                    <DetailField icon={CreditCard} label="PAN No." value={selectedMember.pan_no} mono />
-                    <DetailField icon={FileText} label="Ration No." value={selectedMember.ration_no} />
-                    <DetailField icon={FileText} label="Ration Card Type" value={selectedMember.ration_card_type} />
+                    <DetailField icon={CreditCard} label="Aadhaar" value={selectedMember.aadhaar_no ? formatAadhaar(selectedMember.aadhaar_no) : ""} mono required missing={isMissing("aadhaar_no")} />
+                    <DetailField icon={CreditCard} label="PAN Card" value={selectedMember.pan_no} mono
+                      required={isPanRequired(selectedMember.annual_income, panIncomeLimit)} missing={isMissing("pan_no")} />
+                    <DetailField icon={FileText} label="Ration Card" value={selectedMember.ration_no} />
+                    <DetailField icon={FileText} label="Ration Card Type" value={selectedMember.ration_card_type}
+                      required={isRationCardTypeRequired(selectedMember.ration_no)} missing={isMissing("ration_card_type")} />
                     <DetailField icon={CreditCard} label="Driving License No." value={selectedMember.driving_license_no} />
                     <DetailField icon={CreditCard} label="Voter ID" value={selectedMember.voter_id || "N/A"} mono />
                     <DetailField icon={CreditCard} label="Passport No." value={selectedMember.passport_no} mono />
@@ -909,6 +973,8 @@ export default function ViewMemberPage() {
                       icon={FileText}
                       label={selectedMember.other_document_name ? `Others (${selectedMember.other_document_name})` : "Others"}
                       value={selectedMember.other_document_no}
+                      required={isOtherDocumentNoRequired(selectedMember.other_document_name)}
+                      missing={isMissing("other_document_no")}
                     />
                   </div>
                 )}
@@ -1475,16 +1541,17 @@ export default function ViewMemberPage() {
                 </div>
 
                 <EditGroup title="Personal Information">
-                  <EditInput label="Full Name *" k="full_name" form={editForm} onChange={ef} />
+                  <EditInput label="Full Name" k="full_name" form={editForm} onChange={ef} required error={editErrors.full_name} />
                   <EditInput label="Father Name" k="father_name" form={editForm} onChange={ef} />
-                  <EditInput label="Spouse Name" k="spouse_name" form={editForm} onChange={ef} />
-                  <EditInput label="Date of Birth" k="date_of_birth" type="date" form={editForm} onChange={ef} />
+                  <EditInput label="Spouse Name" k="spouse_name" form={editForm} onChange={ef}
+                    required={isSpouseRequired(editForm.marital_status)} error={editErrors.spouse_name} />
+                  <EditInput label="Date of Birth" k="date_of_birth" type="date" form={editForm} onChange={ef} required error={editErrors.date_of_birth} />
                   <EditSelect
-                    label="Gender" k="gender" form={editForm} onChange={ef}
+                    label="Gender" k="gender" form={editForm} onChange={ef} required error={editErrors.gender}
                     options={[["male", "Male"], ["female", "Female"], ["others", "Others"]]}
                   />
                   <EditSelect
-                    label="Marital Status" k="marital_status" form={editForm} onChange={ef}
+                    label="Marital Status" k="marital_status" form={editForm} onChange={ef} required error={editErrors.marital_status}
                     options={[["single", "Single"], ["married", "Married"], ["divorced", "Divorced"], ["widowed", "Widowed"]]}
                   />
                   <EditSelect
@@ -1502,7 +1569,7 @@ export default function ViewMemberPage() {
                 </EditGroup>
 
                 <EditGroup title="Occupation & Education">
-                  <EditSelect label="Occupation" k="occupation" form={editForm} onChange={ef} options={OCCUPATION_OPTIONS} />
+                  <EditSelect label="Occupation" k="occupation" form={editForm} onChange={ef} options={OCCUPATION_OPTIONS} required error={editErrors.occupation} />
                   <EditSelect label="Qualification" k="qualification" form={editForm} onChange={ef} options={QUALIFICATION_OPTIONS} />
                   <EditInput label="Qualification Details" k="qualification_details" form={editForm} onChange={ef} />
                   <EditInput label="DCCB Account Number" k="dccb_account_number" form={editForm} onChange={ef} />
@@ -1519,50 +1586,50 @@ export default function ViewMemberPage() {
             {editSection === "address" && (
               <div className="space-y-5">
                 <EditGroup title="Current Address">
-                  <EditInput label="House No" k="house_no" form={editForm} onChange={ef} />
-                  <EditInput label="Street" k="street" form={editForm} onChange={ef} />
-                  <EditInput label="Revenue Village" k="village" form={editForm} onChange={ef} />
-                  <EditInput label="Taluk" k="thaluk" form={editForm} onChange={ef} />
-                  <EditInput label="District" k="district" form={editForm} onChange={ef} />
-                  <EditInput label="State" k="state" form={editForm} onChange={ef} />
-                  <EditInput label="Pincode" k="pincode" form={editForm} onChange={ef} digits={6} />
-                  <EditInput label="Phone No" k="phone_no" form={editForm} onChange={ef} digits={10} />
+                  <EditInput label="House / Door No." k="house_no" form={editForm} onChange={ef} required error={editErrors.house_no} />
+                  <EditInput label="Street / Area" k="street" form={editForm} onChange={ef} required error={editErrors.street} />
+                  <EditInput label="Revenue Village" k="village" form={editForm} onChange={ef} required error={editErrors.village} />
+                  <EditInput label="Taluk" k="thaluk" form={editForm} onChange={ef} required error={editErrors.thaluk} />
+                  <EditInput label="District" k="district" form={editForm} onChange={ef} required error={editErrors.district} />
+                  <EditInput label="State" k="state" form={editForm} onChange={ef} required error={editErrors.state} />
+                  <EditInput label="PIN Code" k="pincode" form={editForm} onChange={ef} digits={6} required error={editErrors.pincode} />
+                  <EditInput label="Phone" k="phone_no" form={editForm} onChange={ef} digits={10} required error={editErrors.phone_no} />
                 </EditGroup>
 
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Permanent Address</p>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={() =>
-                        setEditForm((prev: any) => ({
-                          ...prev,
-                          permanent_house_no: prev.house_no,
-                          permanent_street: prev.street,
-                          permanent_village: prev.village,
-                          permanent_thaluk: prev.thaluk,
-                          permanent_district: prev.district,
-                          permanent_state: prev.state,
-                          permanent_pincode: prev.pincode,
-                          permanent_phone_no: prev.phone_no,
-                        }))
-                      }
-                    >
-                      Copy from Current Address
-                    </Button>
+                    <label className="flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-medium">
+                      <Checkbox
+                        checked={editSameAddress}
+                        onCheckedChange={(checked) => {
+                          const on = checked === true
+                          setEditSameAddress(on)
+                          // Unticking keeps the copied values so they can be edited
+                          if (!on) setEditForm((prev: any) => withPermanentFromCurrent(prev))
+                          setSectionMsg((prev) => (prev.address ? { ...prev, address: undefined } : prev))
+                        }}
+                      />
+                      Same as Current Address
+                    </label>
                   </div>
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <EditInput label="House No" k="permanent_house_no" form={editForm} onChange={ef} />
-                    <EditInput label="Street" k="permanent_street" form={editForm} onChange={ef} />
-                    <EditInput label="Revenue Village" k="permanent_village" form={editForm} onChange={ef} />
-                    <EditInput label="Taluk" k="permanent_thaluk" form={editForm} onChange={ef} />
-                    <EditInput label="District" k="permanent_district" form={editForm} onChange={ef} />
-                    <EditInput label="State" k="permanent_state" form={editForm} onChange={ef} />
-                    <EditInput label="Pincode" k="permanent_pincode" form={editForm} onChange={ef} digits={6} />
-                    <EditInput label="Phone No" k="permanent_phone_no" form={editForm} onChange={ef} digits={10} />
+                    <EditInput label="House / Door No." k="permanent_house_no" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
+                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_house_no} disabled={editSameAddress} />
+                    <EditInput label="Street / Area" k="permanent_street" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
+                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_street} disabled={editSameAddress} />
+                    <EditInput label="Revenue Village" k="permanent_village" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
+                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_village} disabled={editSameAddress} />
+                    <EditInput label="Taluk" k="permanent_thaluk" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
+                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_thaluk} disabled={editSameAddress} />
+                    <EditInput label="District" k="permanent_district" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
+                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_district} disabled={editSameAddress} />
+                    <EditInput label="State" k="permanent_state" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
+                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_state} disabled={editSameAddress} />
+                    <EditInput label="PIN Code" k="permanent_pincode" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef} digits={6}
+                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_pincode} disabled={editSameAddress} />
+                    <EditInput label="Phone" k="permanent_phone_no" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef} digits={10}
+                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_phone_no} disabled={editSameAddress} />
                   </div>
                 </div>
               </div>
@@ -1575,7 +1642,7 @@ export default function ViewMemberPage() {
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
-                    <Label className="text-xs">Aadhaar No</Label>
+                    <Label className="text-xs">Aadhaar<RequiredStar show /></Label>
                     <Input
                       value={selectedMember?.aadhaar_no ? `${selectedMember.aadhaar_no.slice(0, 4)} ${selectedMember.aadhaar_no.slice(4, 8)} ${selectedMember.aadhaar_no.slice(8)}` : "---"}
                       disabled
@@ -1583,22 +1650,23 @@ export default function ViewMemberPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-xs">PAN No</Label>
+                    <Label className="text-xs">
+                      PAN Card<RequiredStar show={isPanRequired(selectedMember?.annual_income, panIncomeLimit)} />
+                    </Label>
                     <Input
-                      className={`font-mono uppercase ${validatePan(editForm.pan_no, selectedMember?.full_name) ? "border-destructive focus-visible:ring-destructive" : ""}`}
+                      className={`font-mono uppercase ${editErrors.pan_no || validatePan(editForm.pan_no, selectedMember?.full_name) ? "border-destructive focus-visible:ring-destructive" : ""}`}
                       maxLength={10}
                       placeholder="ABCDE1234F"
                       aria-invalid={validatePan(editForm.pan_no, selectedMember?.full_name) ? true : undefined}
                       value={editForm.pan_no}
                       onChange={(e) => ef("pan_no", normalizePan(e.target.value))}
                     />
-                    {validatePan(editForm.pan_no, selectedMember?.full_name) && (
-                      <p role="alert" className="text-xs text-destructive">{validatePan(editForm.pan_no, selectedMember?.full_name)}</p>
-                    )}
+                    <FieldError error={editErrors.pan_no ?? validatePan(editForm.pan_no, selectedMember?.full_name) ?? undefined} />
                   </div>
-                  <EditInput label="Ration Card No" k="ration_no" form={editForm} onChange={ef} />
+                  <EditInput label="Ration Card" k="ration_no" form={editForm} onChange={ef} />
                   <EditSelect
                     label="Ration Card Type" k="ration_card_type" form={editForm} onChange={ef}
+                    required={isRationCardTypeRequired(editForm.ration_no)} error={editErrors.ration_card_type}
                     options={RATION_CARD_TYPE_OPTIONS}
                   />
                   <div className="space-y-1.5">
@@ -1631,7 +1699,8 @@ export default function ViewMemberPage() {
                   </div>
                   <EditInput label="EB Bill No" k="eb_bill_no" form={editForm} onChange={ef} />
                   <EditInput label="Others — Document Name" k="other_document_name" form={editForm} onChange={ef} />
-                  <EditInput label="Others — Document No" k="other_document_no" form={editForm} onChange={ef} />
+                  <EditInput label="Others — Document No" k="other_document_no" form={editForm} onChange={ef}
+                    required={isOtherDocumentNoRequired(editForm.other_document_name)} error={editErrors.other_document_no} />
                 </div>
               </div>
             )}
@@ -1842,41 +1911,56 @@ function EditGroup({ title, children }: { title: string; children: React.ReactNo
   )
 }
 
+function RequiredStar({ show }: { show?: boolean }) {
+  return show ? <span className="ml-0.5 text-destructive" aria-hidden="true">*</span> : null
+}
+
+function FieldError({ error }: { error?: string }) {
+  return error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null
+}
+
 function EditInput({
-  label, k, form, onChange, type = "text", digits,
-}: EditFormProps & { label: string; type?: string; digits?: number }) {
+  label, k, form, onChange, type = "text", digits, required, error, disabled,
+}: EditFormProps & { label: string; type?: string; digits?: number; required?: boolean; error?: string; disabled?: boolean }) {
   return (
     <div className="space-y-1.5">
-      <Label className="text-xs">{label}</Label>
+      <Label className="text-xs">{label}<RequiredStar show={required} /></Label>
       <Input
         type={type}
         inputMode={digits ? "numeric" : undefined}
         maxLength={digits}
+        disabled={disabled}
+        aria-invalid={error ? true : undefined}
+        className={error ? "border-destructive focus-visible:ring-destructive" : undefined}
         value={form[k] ?? ""}
         onChange={(e) => onChange(k, digits ? e.target.value.replace(/\D/g, "") : e.target.value)}
       />
+      <FieldError error={error} />
     </div>
   )
 }
 
 function EditSelect({
-  label, k, form, onChange, options,
-}: EditFormProps & { label: string; options: (string | [string, string])[] }) {
+  label, k, form, onChange, options, required, error,
+}: EditFormProps & { label: string; options: (string | [string, string])[]; required?: boolean; error?: string }) {
   const items = options.map((o) => (Array.isArray(o) ? o : [o, o])) as [string, string][]
   const current = form[k] ?? ""
   // Keep a saved value visible even if it isn't one of the standard options
   if (current && !items.some(([value]) => value === current)) items.unshift([current, current])
   return (
     <div className="space-y-1.5">
-      <Label className="text-xs">{label}</Label>
+      <Label className="text-xs">{label}<RequiredStar show={required} /></Label>
       <Select value={current} onValueChange={(val) => onChange(k, val)}>
-        <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+        <SelectTrigger aria-invalid={error ? true : undefined} className={error ? "border-destructive" : undefined}>
+          <SelectValue placeholder="Select" />
+        </SelectTrigger>
         <SelectContent>
           {items.map(([value, text]) => (
             <SelectItem key={value} value={value}>{text}</SelectItem>
           ))}
         </SelectContent>
       </Select>
+      <FieldError error={error} />
     </div>
   )
 }
@@ -1910,24 +1994,40 @@ function DetailField({
   value,
   mono = false,
   capitalize = false,
+  required = false,
+  missing = false,
 }: {
   icon: React.ComponentType<{ className?: string }>
   label: string
   value?: string | null
   mono?: boolean
   capitalize?: boolean
+  /** Mandatory on Add / Modify Member: red * after the label */
+  required?: boolean
+  /** Mandatory but empty on this record: "Not provided" in red */
+  missing?: boolean
 }) {
   return (
     <div className="space-y-1">
       <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
         <Icon className="h-3.5 w-3.5" />
-        {label}
+        <span>
+          {label}
+          <RequiredStar show={required} />
+        </span>
       </p>
-      <p
-        className={`text-sm font-medium text-foreground ${mono ? "font-mono" : ""} ${capitalize ? "capitalize" : ""}`}
-      >
-        {value || "---"}
-      </p>
+      {missing ? (
+        <p className="flex items-center gap-1 text-sm font-medium text-destructive">
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          Not provided
+        </p>
+      ) : (
+        <p
+          className={`text-sm font-medium text-foreground ${mono ? "font-mono" : ""} ${capitalize ? "capitalize" : ""}`}
+        >
+          {value || "---"}
+        </p>
+      )}
     </div>
   )
 }

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { Eraser, History, Loader2, Settings2, Sparkles } from "lucide-react"
+import { History, Loader2, Settings2, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { AccessDenied } from "@/components/access-denied"
 import { popup } from "@/lib/popup"
@@ -362,49 +362,6 @@ function ClaudeBotChat({ info }: { info: ClaudeBotClientInfo }) {
     }
   }
 
-  const remove = async (id: string) => {
-    const ok = await popup.confirm({
-      title: "Delete conversation",
-      message: "Delete this conversation and its attachments? This cannot be undone.",
-      confirmText: "Delete",
-      destructive: true,
-      onConfirm: () => claudeBotApi.remove(id),
-    })
-    if (!ok) return
-    setConversations((prev) => prev.filter((c) => c.id !== id))
-    if (id === activeId) newChat()
-  }
-
-  const removeAll = async () => {
-    const ok = await popup.confirm({
-      title: "Delete all chats",
-      message: "Delete all of your Claude Bot conversations and their attachments? This cannot be undone.",
-      confirmText: "Delete all",
-      destructive: true,
-      onConfirm: () => claudeBotApi.removeAll(),
-    })
-    if (!ok) return
-    setConversations([])
-    setNextCursor(null)
-    newChat()
-  }
-
-  const clearChat = async () => {
-    if (!activeId) return
-    const id = activeId
-    const ok = await popup.confirm({
-      title: "Clear conversation",
-      message: "Remove all messages from this conversation? The conversation itself stays in your history.",
-      confirmText: "Clear",
-      destructive: true,
-      onConfirm: () => claudeBotApi.clear(id),
-    })
-    if (ok) {
-      setMessages([])
-      setHasOlder(false)
-    }
-  }
-
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")
   const lastIsUser = messages.length > 0 && messages[messages.length - 1].role === "user"
   const canSend = access.send && info.configured
@@ -431,8 +388,6 @@ function ClaudeBotChat({ info }: { info: ClaudeBotClientInfo }) {
             onSelect={(id) => void openConversation(id)}
             onNew={newChat}
             onRename={rename}
-            onDelete={(id) => void remove(id)}
-            onDeleteAll={() => void removeAll()}
             onLoadMore={() => void loadList(search, nextCursor)}
           />
         </div>
@@ -454,12 +409,6 @@ function ClaudeBotChat({ info }: { info: ClaudeBotClientInfo }) {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {access.delete && activeId && messages.length > 0 && (
-              <Button variant="outline" size="sm" onClick={() => void clearChat()} disabled={busy}>
-                <Eraser className="h-4 w-4" />
-                <span className="hidden sm:inline">Clear</span>
-              </Button>
-            )}
             {access.settings && (
               <Button variant="outline" size="sm" asChild>
                 <Link href="/claude-bot/settings" title="Claude Bot settings">

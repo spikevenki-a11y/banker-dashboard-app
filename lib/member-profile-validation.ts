@@ -2,6 +2,13 @@
 // their validation. Shared by the page and PUT /api/members/profile so both
 // sides apply the same rules.
 
+import {
+  addressFieldErrors,
+  kycFieldErrors,
+  personalFieldErrors,
+  type FieldErrors,
+} from "./customer-required-fields"
+
 export type MemberEditSection = "personal" | "address" | "kyc" | "membership"
 
 export const MEMBER_EDIT_SECTIONS: Record<MemberEditSection, { label: string; fields: readonly string[] }> = {
@@ -184,15 +191,48 @@ export function validateAdditionalKycDocs(d: {
   return null
 }
 
+export type MemberSectionRuleOptions = {
+  /** Address tab: "Same as Current Address" is ticked, so the permanent address is not checked separately */
+  sameAsCurrent?: boolean
+  /** KYC tab: the member's annual income and the branch's PAN limit (PAN mandatory at or above it) */
+  annualIncome?: unknown
+  panIncomeLimit?: number | null
+}
+
+/**
+ * Mandatory fields of one Edit Member tab that are empty, keyed by field name
+ * ("Gender is required"). Aadhaar cannot be edited, so it is not checked here.
+ */
+export function memberSectionRequiredErrors(
+  section: MemberEditSection,
+  d: Record<string, string>,
+  opts: MemberSectionRuleOptions = {}
+): FieldErrors {
+  switch (section) {
+    case "personal":
+      return { ...(d.full_name?.trim() ? {} : { full_name: "Full Name is required" }), ...personalFieldErrors(d) }
+    case "address":
+      return addressFieldErrors(d, { sameAsCurrent: opts.sameAsCurrent })
+    case "kyc":
+      return kycFieldErrors(d, { annualIncome: opts.annualIncome, panIncomeLimit: opts.panIncomeLimit })
+    default:
+      return {}
+  }
+}
+
 /**
  * Returns the first validation error for the section, or null when valid.
  * holderName: the member's saved full name, used for the PAN 5th-character check (KYC tab).
+ * opts: inputs of the conditional mandatory-field rules (see memberSectionRequiredErrors).
  */
 export function validateMemberSection(
   section: MemberEditSection,
   d: Record<string, string>,
-  holderName?: string | null
+  holderName?: string | null,
+  opts: MemberSectionRuleOptions = {}
 ): string | null {
+  const required = Object.values(memberSectionRequiredErrors(section, d, opts))[0]
+  if (required) return required
   switch (section) {
     case "personal": {
       if (!d.full_name) return "Full name is required."

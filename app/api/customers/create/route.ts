@@ -2,6 +2,13 @@ import { getSession } from "@/lib/auth/session"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { normalizeAadhaar, validateAadhaar, validateAdditionalKycDocs, validatePan } from "@/lib/member-profile-validation"
+import {
+  createCustomerStepErrors,
+  createFormToMemberFields,
+  type CustomerStep,
+  type FieldErrors,
+} from "@/lib/customer-required-fields"
+import { loadPanIncomeLimit } from "@/lib/customer-kyc-settings"
 
 export async function POST(req: Request) {
   const u = await getSession()
@@ -10,10 +17,41 @@ export async function POST(req: Request) {
   }
   
 
-  const body = await req.json()
+  let body: any
+  try {
+    body = await req.json()
+  } catch {
+    return NextResponse.json({ error: "Invalid request body" }, { status: 400 })
+  }
+  if (!body || typeof body !== "object") {
+    return NextResponse.json({ error: "Invalid request body" }, { status: 400 })
+  }
+
+  const t = (x: unknown) => (x === undefined || x === null ? "" : String(x).trim())
+
+  // "Same as Current Address": the permanent address is the current one
+  const sameAsCurrent = body.same_as_current === true
+  if (sameAsCurrent) {
+    for (const k of ["house_no", "street", "village", "taluk", "district", "state", "pin_code", "phone"]) {
+      body[`permanant_${k}`] = body[k]
+      delete body[`permanent_${k}`]
+    }
+    delete body.permanent_pincode
+  }
+
+  // Mandatory fields (same rules as the form): Full Name, Personal Details, Address, KYC
+  if (!t(body.full_name)) {
+    return NextResponse.json({ error: "Full Name is required", field_errors: { full_name: "Full Name is required" } }, { status: 400 })
+  }
+  const panIncomeLimit = await loadPanIncomeLimit(pool, u.branch)
+  const memberFields = createFormToMemberFields(body)
+  for (const step of ["personal", "address", "kyc"] as CustomerStep[]) {
+    const fieldErrors: FieldErrors = createCustomerStepErrors(step, memberFields, { sameAsCurrent, panIncomeLimit })
+    const first = Object.values(fieldErrors)[0]
+    if (first) return NextResponse.json({ error: first, step, field_errors: fieldErrors }, { status: 400 })
+  }
 
   // Passport / EB Bill / Others KYC documents
-  const t = (x: unknown) => (x === undefined || x === null ? "" : String(x).trim())
   const extraKyc = {
     passport_no: t(body.passport_no).toUpperCase(),
     eb_bill_no: t(body.eb_bill_no),
@@ -141,16 +179,18 @@ export async function POST(req: Request) {
         district,
         state,
         pincode,
+        phone_no,
         permanent_house_no,
         permanent_street,
         permanent_village,
         permanent_thaluk,
         permanent_district,
         permanent_state,
-        permanent_pincode
+        permanent_pincode,
+        permanent_phone_no
       ) VALUES (
-        $1,$2,$3,$4,$5,$6,$7,$8,
-        $9,$10,$11,$12,$13,$14,$15
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,
+        $10,$11,$12,$13,$14,$15,$16,$17
       )
     `,
       [
@@ -162,6 +202,7 @@ export async function POST(req: Request) {
         body.district,
         body.state,
         body.pin_code,
+        t(body.phone) || null,
         perm("house_no"),
         perm("street"),
         perm("village"),
@@ -169,6 +210,7 @@ export async function POST(req: Request) {
         perm("district"),
         perm("state"),
         t(body.permanent_pincode ?? body.permanent_pin_code ?? body.permanant_pin_code) || null,
+        perm("phone"),
       ]
     )
 

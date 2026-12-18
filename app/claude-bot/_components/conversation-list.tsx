@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { Check, Loader2, MessageSquare, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react"
+import { Check, Loader2, MessageSquare, MoreHorizontal, Pencil, Plus, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -24,8 +24,6 @@ type Props = {
   onSelect: (id: string) => void
   onNew: () => void
   onRename: (id: string, title: string) => Promise<void>
-  onDelete: (id: string) => void
-  onDeleteAll: () => void
   onLoadMore: () => void
 }
 
@@ -134,11 +132,6 @@ export function ConversationList(p: Props) {
                         >
                           <Pencil className="mr-2 h-3.5 w-3.5" /> Rename
                         </DropdownMenuItem>
-                        {p.access.delete && (
-                          <DropdownMenuItem onSelect={() => p.onDelete(c.id)} className="text-destructive focus:text-destructive">
-                            <Trash2 className="mr-2 h-3.5 w-3.5" /> Delete
-                          </DropdownMenuItem>
-                        )}
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>
@@ -159,13 +152,6 @@ export function ConversationList(p: Props) {
         )}
       </div>
 
-      {p.access.delete && p.access.history && p.conversations.length > 0 && (
-        <div className="border-t p-2">
-            <Button variant="ghost" size="sm" className="w-full justify-start gap-2 text-xs text-muted-foreground hover:text-destructive" onClick={p.onDeleteAll}>
-              <Trash2 className="h-3.5 w-3.5" /> Delete all my chats
-            </Button>
-        </div>
-      )}
     </div>
   )
 }

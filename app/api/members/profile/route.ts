@@ -8,6 +8,8 @@ import {
   validateMemberSection,
 } from "@/lib/member-profile-validation"
 import { readSectionSnapshot, recordSectionChanges } from "@/lib/member-edit-history"
+import { withPermanentFromCurrent } from "@/lib/customer-required-fields"
+import { loadPanIncomeLimit } from "@/lib/customer-kyc-settings"
 
 // Empty strings from the form are stored as NULL.
 const v = (x: unknown) => (x === undefined || x === null || String(x).trim() === "" ? null : String(x).trim())
@@ -33,26 +35,34 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: "A valid section is required" }, { status: 400 })
   }
 
-  const d = pickSectionFields(section, body.data || {})
+  let d = pickSectionFields(section, body.data || {})
+  // Address: "Same as Current Address" ticked → the permanent address is the current one
+  const sameAsCurrent = section === "address" && body.same_as_current === true
+  if (sameAsCurrent) d = withPermanentFromCurrent(d)
   if (section === "kyc") {
     d.pan_no = d.pan_no.trim().toUpperCase()
     d.passport_no = d.passport_no.toUpperCase()
     d.voter_id = d.voter_id.toUpperCase()
   }
-  // KYC: the PAN 5th character is checked against the member's saved full name
+  // KYC: the PAN 5th character is checked against the member's saved full name,
+  // and PAN is mandatory when the saved annual income reaches the branch's limit
   let holderName: string | null = null
-  if (section === "kyc" && d.pan_no) {
+  let annualIncome: unknown = null
+  let panIncomeLimit: number | null = null
+  if (section === "kyc") {
     const { rows: [holder] } = await pool.query(
-      `SELECT c.full_name
+      `SELECT c.*
        FROM memberships m
        JOIN customers c ON c.customer_code = m.customer_code
        WHERE m.membership_no = $1 AND m.branch_id = $2`,
       [membership_no, session.branch]
     )
-    holderName = holder?.full_name ?? null
+    holderName = d.pan_no ? holder?.full_name ?? null : null
+    annualIncome = holder?.annual_income ?? null // column from scripts/079; absent → no income rule
+    panIncomeLimit = await loadPanIncomeLimit(pool, session.branch)
   }
 
-  const validationError = validateMemberSection(section, d, holderName)
+  const validationError = validateMemberSection(section, d, holderName, { sameAsCurrent, annualIncome, panIncomeLimit })
   if (validationError) {
     return NextResponse.json({ error: validationError }, { status: 400 })
   }
