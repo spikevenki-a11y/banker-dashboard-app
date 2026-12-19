@@ -68,8 +68,10 @@ import {
   splitCollection,
   type CollectionSplit,
   type InstallmentDues,
+  type InstallmentStatus,
   type LoanDues,
 } from "@/lib/loan-collection-dues"
+import { InstallmentStatusBadge } from "@/components/installment-status-badge"
 import { GenerateRepaymentDialog, type GenerateRepaymentResult } from "./_components/generate-repayment-dialog"
 
 type LoanAccountInfo = {
@@ -114,6 +116,12 @@ type EMISchedule = {
   interest_amount: number
   balance_principal: number
   payment_status: string
+  /** status on the business date (GET /api/loans/repayment) */
+  installment_status?: InstallmentStatus
+  /** principal + interest + penal paid by verified collections */
+  paid_amount?: number
+  /** principal + interest + penal still due as on the business date */
+  balance_due?: number
 }
 
 type Transaction = {
@@ -198,7 +206,7 @@ function LoanCollectionContent() {
   const [collectionDate, setCollectionDate] = useState("")
   const [penalGlConfigured, setPenalGlConfigured] = useState(true)
   // A collection saved but awaiting voucher verification (not yet applied to the loan)
-  const [pendingCollection, setPendingCollection] = useState<{ voucher_no: number | null; transaction_date: string } | null>(null)
+  const [pendingCollection, setPendingCollection] = useState<{ voucher_no: number | null; transaction_date: string; posting_error?: string } | null>(null)
   // principal outstanding on the loan account (latest posted balance)
   const [accountBalance, setAccountBalance] = useState<number | null>(null)
 
@@ -556,15 +564,6 @@ function LoanCollectionContent() {
     setSuccessTitle(result.status === "UNCHANGED" ? "No Changes Required" : "Repayment Schedule Generated")
     setSuccessMessage(result.message)
     setSuccessOpen(true)
-  }
-
-  // Toggle installment selection
-  const toggleInstallment = (installmentNo: number) => {
-    setSelectedInstallments(prev =>
-      prev.includes(installmentNo)
-        ? prev.filter(n => n !== installmentNo)
-        : [...prev, installmentNo].sort((a, b) => a - b)
-    )
   }
 
   // Fills Principal / Interest / Penal Interest and the total from a split
@@ -1194,6 +1193,7 @@ function LoanCollectionContent() {
                                   <TableHead className="text-right">Penal Days</TableHead>
                                   <TableHead className="text-right">Overdue Principal</TableHead>
                                   <TableHead className="text-right">Penal Interest</TableHead>
+                                  <TableHead className="text-right">Total</TableHead>
                                 </TableRow>
                               </TableHeader>
                               <TableBody>
@@ -1227,7 +1227,11 @@ function LoanCollectionContent() {
                                         </span>
                                       )}
                                     </TableCell>
+                                    <TableCell className="text-right">
+                                      {formatCurrency(x.interest_due + x.penal_due + x.principal_unpaid)}
+                                    </TableCell>
                                   </TableRow>
+                                  
                                 ))}
                                 <TableRow className="border-t font-semibold">
                                   <TableCell colSpan={3} className="text-right">Total</TableCell>
@@ -1237,6 +1241,9 @@ function LoanCollectionContent() {
                                   <TableCell className="text-right">{calcTotals.penal_days || "---"}</TableCell>
                                   <TableCell className="text-right">{formatCurrency(calcTotals.principal_unpaid)}</TableCell>
                                   <TableCell className="text-right">{formatCurrency(calcTotals.penal_due)}</TableCell>
+                                  <TableCell className="text-right">
+                                    {formatCurrency(calcTotals.interest_due + calcTotals.penal_due + calcTotals.principal_unpaid)}
+                                  </TableCell>
                                 </TableRow>
                               </TableBody>
                             </Table>
@@ -1265,7 +1272,13 @@ function LoanCollectionContent() {
                       </p>
                     )}
 
-                    {pendingCollection && (
+                    {pendingCollection?.posting_error && (
+                      <p className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-300">
+                        Voucher {pendingCollection.voucher_no ?? "-"} of {formatDate(pendingCollection.transaction_date)} is verified but could not be
+                        applied to the repayment schedule: {pendingCollection.posting_error}
+                      </p>
+                    )}
+                    {pendingCollection && !pendingCollection.posting_error && (
                       <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-sm text-amber-700 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
                         Voucher {pendingCollection.voucher_no ?? "-"} of {formatDate(pendingCollection.transaction_date)} is awaiting verification.
                         The schedule and dues shown don&apos;t include it yet — verify or reject it before recording another collection.
@@ -1337,13 +1350,13 @@ function LoanCollectionContent() {
                         <Table>
                           <TableHeader>
                             <TableRow>
-                              <TableHead className="w-10"></TableHead>
                               <TableHead>S.no #</TableHead>
                               <TableHead>Due Date</TableHead>
                               <TableHead>Due Amount</TableHead>
                               <TableHead>Principal</TableHead>
                               <TableHead>Interest</TableHead>
                               <TableHead>Collected</TableHead>
+                              <TableHead>Balance Due</TableHead>
                               <TableHead>Status</TableHead>
                             </TableRow>
                           </TableHeader>
@@ -1351,21 +1364,8 @@ function LoanCollectionContent() {
                             {emiSchedule.map((emi) => (
                               <TableRow 
                                 key={emi.schedule_id}
-                                className={
-                                  emi.payment_status === "PAID" ? "opacity-50" :
-                                  selectedInstallments.includes(emi.installment_no) ? "bg-blue-50" : ""
-                                }
+                                className={emi.payment_status === "PAID" ? "opacity-50" : ""}
                               >
-                                <TableCell>
-                                  {emi.payment_status !== "PAID" && (
-                                    <input
-                                      type="checkbox"
-                                      checked={selectedInstallments.includes(emi.installment_no)}
-                                      onChange={() => toggleInstallment(emi.installment_no)}
-                                      className="h-4 w-4"
-                                    />
-                                  )}
-                                </TableCell>
                                 <TableCell className="font-medium">{emi.installment_no}</TableCell>
                                 <TableCell>{formatDate(emi.due_date)}</TableCell>
                                 <TableCell className="font-semibold">{formatCurrency(emi.total_installment)}</TableCell>
@@ -1373,24 +1373,23 @@ function LoanCollectionContent() {
                                 <TableCell>{formatCurrency(emi.interest_amount)}</TableCell>
                                 <TableCell className="text-xs">
                                   {(() => {
+                                    // verified collections only (pending / rejected never reach the schedule)
+                                    const got = Number(emi.paid_amount ?? 0)
                                     const d = duesByNo.get(Number(emi.installment_no))
-                                    if (!d || emi.payment_status === "PAID") return "---"
-                                    const got = d.principal_paid + d.interest_paid + d.penal_paid
                                     return got > 0 ? (
-                                      <span title={`Principal ${formatCurrency(d.principal_paid)} · Interest ${formatCurrency(d.interest_paid)} · Penal ${formatCurrency(d.penal_paid)}`}>
-                                        {formatCurrency(got)} <span className="text-muted-foreground">(part)</span>
+                                      <span title={d ? `Principal ${formatCurrency(d.principal_paid)} · Interest ${formatCurrency(d.interest_paid)} · Penal ${formatCurrency(d.penal_paid)}` : undefined}>
+                                        {formatCurrency(got)}
                                       </span>
                                     ) : "---"
                                   })()}
                                 </TableCell>
+                                <TableCell className="text-xs">
+                                  {emi.installment_status === "PAID" || emi.installment_status === "UPCOMING" || !emi.balance_due
+                                    ? "---"
+                                    : formatCurrency(emi.balance_due)}
+                                </TableCell>
                                 <TableCell>
-                                  <Badge className={
-                                    emi.payment_status === "PAID" ? "bg-teal-100 text-teal-700" :
-                                    emi.payment_status === "OVERDUE" ? "bg-red-100 text-red-700" :
-                                    "bg-orange-100 text-orange-700"
-                                  }>
-                                    {emi.payment_status}
-                                  </Badge>
+                                  <InstallmentStatusBadge status={emi.installment_status} />
                                 </TableCell>
                               </TableRow>
                             ))}

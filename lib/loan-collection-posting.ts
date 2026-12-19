@@ -7,20 +7,24 @@
 //                                     Schedule and loan application are not touched.
 //   Verify → APPROVE                  postLoanCollectionsForBatch: the split is allocated to
 //                                     the instalments as on the collection date (the same
-//                                     calculation the save checked it with), the schedule and
-//                                     loan outstanding are updated, the loan is closed when
-//                                     nothing is left, and the row becomes POSTED.
+//                                     calculation the save checked it with), the schedule is
+//                                     updated, the row becomes POSTED, the loan outstanding is
+//                                     set to the ledger's principal balance (principal only),
+//                                     and the loan is closed when nothing is left.
 //   Verify → REJECT                   rejectLoanCollectionsForBatch: the row becomes REJECTED;
 //                                     schedule and loan application untouched.
 //
-// Both run on the verification's client inside its BEGIN … COMMIT, so a failure rolls the
-// whole verification back. Only PENDING rows are picked up (and the voucher itself must be
+// Both run on the verification's client inside its BEGIN … COMMIT — single verify
+// (/api/fas/verify-voucher) and bulk verify (/api/fas/verify-voucher/bulk) alike — so a
+// failure rolls the whole verification back. Only PENDING rows are picked up (and the voucher itself must be
 // PENDING to be verified), so a collection is applied at most once.
 // Schema: scripts/106_loan_collection_on_verify.sql.
 
 import { duesFor, loadLoanContext, type Queryable } from "@/lib/loan-dues-context"
 import { allocateCollection, applyCollection, type InstallmentUpdate } from "@/lib/loan-collection-dues"
-import { add, toPaise, toRupees, toSql } from "@/lib/money"
+import { add, sub, toPaise, toRupees, toSql, type Paise } from "@/lib/money"
+import { loanTxnInBalanceSql } from "@/lib/loan-transaction-status"
+import { voucherVerification } from "@/lib/voucher-verification"
 
 export const LOAN_POSTING_MIGRATION_HINT =
   "Loan collection needs the database update scripts/106_loan_collection_on_verify.sql. Please ask the administrator to run it."
@@ -83,6 +87,10 @@ export type PostedLoanCollection = {
   voucher_no: number | null
   installments_paid: number[]
   loan_closed: boolean
+  /** loan_applications.loan_outstanding after the collection */
+  loan_outstanding: number
+  /** the outstanding had drifted from the ledger and was set to the ledger balance */
+  outstanding_corrected: boolean
 }
 
 /** APPROVE: applies the batch's pending loan collections. Throws (→ rollback) if one can't be applied. */
@@ -151,15 +159,58 @@ export async function postLoanCollectionsForBatch(db: Queryable, batchId: number
 
     const updates = applyCollection(dues, allocations)
     await updateScheduleForCollection(db, loanNo, t.transaction_date, updates)
+    console.log(`Loan collection ${loanNo} (voucher ${t.voucher_no ?? "-"}): applied to ${updates.length} instalments`) 
 
-    // Principal reduces the outstanding. One never recorded starts from the ledger
-    // balance the collection was saved against.
-    const ledgerBefore = add(toPaise(t.balance_after_transaction ?? 0), principalP)
+    // The collection is now part of the loan's ledger. Marked first, so the ledger balance
+    // read below includes it; a collection already posted is never deducted again.
+    const done = await db.query(
+      `UPDATE loan_transaction_details SET posting_status = 'POSTED'
+       WHERE id = $1 AND posting_status = 'PENDING'
+       RETURNING id`,
+      [t.id]
+    )
+    if (done.rows.length !== 1) fail("already posted")
+
+    // Loan outstanding = principal outstanding on the loan's ledger: disbursed principal less
+    // the principal of verified collections (balance_after_transaction of its latest pending-
+    // free, non-rejected transaction — the balance Loan Collection checks a collection
+    // against). Only principal: interest and penal interest are income, never deducted.
+    // Set from the ledger rather than reduced step by step, so an outstanding that had
+    // drifted from it (a collection verified without this step, one deducted when saved and
+    // later rejected) is put right instead of carried forward.
+    const outstandingBefore = loan.loan_outstanding === null || loan.loan_outstanding === undefined
+      ? null
+      : toPaise(loan.loan_outstanding)
+    const { rows: [ledger] } = await db.query(
+      `SELECT t.balance_after_transaction AS balance
+       FROM loan_transaction_details t
+       WHERE t.loan_account_no = $1 AND ${loanTxnInBalanceSql("t")}
+       ORDER BY t.created_at DESC
+       LIMIT 1`,
+      [loanNo]
+    )
+    let outstandingAfter: Paise
+    if (ledger && ledger.balance !== null && ledger.balance !== undefined) {
+      outstandingAfter = toPaise(ledger.balance)
+    } else {
+      // no ledger balance recorded: reduce the outstanding (or, when that isn't recorded
+      // either, the balance the collection was saved against) by the principal
+      const ledgerBefore = add(toPaise(t.balance_after_transaction ?? 0), principalP)
+      outstandingAfter = sub(outstandingBefore ?? ledgerBefore, principalP)
+    }
+    if (outstandingAfter < 0) fail(`the loan outstanding would fall below zero (₹${toSql(outstandingAfter)})`)
+    const expected = outstandingBefore === null ? null : sub(outstandingBefore, principalP)
+    if (expected !== null && expected !== outstandingAfter) {
+      console.warn(
+        `Loan ${loanNo}: outstanding ₹${toSql(outstandingBefore!)} did not match its ledger; ` +
+          `set to the ledger balance ₹${toSql(outstandingAfter)} (₹${toSql(expected)} by deduction)`
+      )
+    }
     await db.query(
       `UPDATE loan_applications
-       SET loan_outstanding = COALESCE(loan_outstanding, $3::numeric) - $1, updated_at = NOW()
-       WHERE loan_application_id = $2 AND branch_id = $4`,
-      [toSql(principalP), ctx!.loan_application_id, toSql(ledgerBefore), t.branch_id]
+       SET loan_outstanding = $1::numeric, updated_at = NOW()
+       WHERE loan_application_id = $2 AND branch_id = $3`,
+      [toSql(outstandingAfter), ctx!.loan_application_id, t.branch_id]
     )
 
     const { rows: [left] } = await db.query(
@@ -176,22 +227,52 @@ export async function postLoanCollectionsForBatch(db: Queryable, batchId: number
       )
     }
 
-    const done = await db.query(
-      `UPDATE loan_transaction_details SET posting_status = 'POSTED'
-       WHERE id = $1 AND posting_status = 'PENDING'
-       RETURNING id`,
-      [t.id]
-    )
-    if (done.rows.length !== 1) fail("already posted")
-
     posted.push({
       loan_account_no: loanNo,
       voucher_no: t.voucher_no ?? null,
       installments_paid: updates.filter((u) => u.settled).map((u) => u.installment_no),
       loan_closed: loanClosed,
+      loan_outstanding: toRupees(outstandingAfter),
+      outstanding_corrected: expected !== null && expected !== outstandingAfter,
     })
   }
   return posted
+}
+
+export type StrandedSettlement = { posted: PostedLoanCollection[]; rejected: number }
+
+/**
+ * Finishes a loan's collections still PENDING although their voucher was already verified
+ * or rejected — vouchers verified through Verify Vouchers → bulk approve / reject before
+ * that path applied loan collections. A verified one is applied exactly as verification
+ * would have applied it (postLoanCollectionsForBatch, as on its own date), a rejected one
+ * is marked REJECTED. A later collection can't have been saved meanwhile (one pending
+ * collection per loan), so applying it now gives the same schedule. Run it inside a
+ * transaction: a failure throws and leaves the collection pending.
+ */
+export async function settleStrandedLoanCollections(
+  db: Queryable,
+  loanAccountNo: string,
+  branchId: string | number
+): Promise<StrandedSettlement> {
+  const out: StrandedSettlement = { posted: [], rejected: 0 }
+  if (!(await hasLoanPostingColumns(db))) return out
+  const { rows } = await db.query(
+    `SELECT t.gl_batch_id, UPPER(gb.status) AS voucher_status, MIN(t.created_at) AS first_at
+     FROM loan_transaction_details t
+     JOIN gl_batches gb ON gb.batch_id = t.gl_batch_id AND gb.branch_id = t.branch_id
+     WHERE t.loan_account_no = $1 AND t.branch_id = $2 AND t.posting_status = 'PENDING'
+       AND UPPER(gb.status) <> 'PENDING'
+     GROUP BY t.gl_batch_id, UPPER(gb.status)
+     ORDER BY first_at ASC`,
+    [loanAccountNo, branchId]
+  )
+  for (const r of rows) {
+    const status = voucherVerification(r.voucher_status)
+    if (status === "VERIFIED") out.posted.push(...(await postLoanCollectionsForBatch(db, r.gl_batch_id, branchId)))
+    else if (status === "REJECTED") out.rejected += await rejectLoanCollectionsForBatch(db, r.gl_batch_id, branchId)
+  }
+  return out
 }
 
 /** REJECT: marks the batch's pending loan collections rejected; schedule and loan untouched. */

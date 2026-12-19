@@ -1180,7 +1180,7 @@ export default function ViewMemberPage() {
                                           </div>
                                         )}
                                       </TableCell>
-                                      <TableCell className="text-right font-mono text-sm font-semibold text-emerald-700">
+                                      <TableCell className="text-right  text-sm font-semibold ">
                                         {formatCurrency(acc.balance)}
                                       </TableCell>
                                       <TableCell>
@@ -1191,7 +1191,7 @@ export default function ViewMemberPage() {
                                           {acc.status}
                                         </Badge>
                                       </TableCell>
-                                      <TableCell className="text-right">
+                                      <TableCell className="text-right text-blue-700">
                                         {accountViewHref(acc) && (
                                           <Button
                                             size="sm"
@@ -1271,7 +1271,7 @@ export default function ViewMemberPage() {
                                           ? formatDate(acc.opening_date)
                                           : "---"}
                                       </TableCell>
-                                      <TableCell className="text-right font-mono text-sm font-semibold text-red-700">
+                                      <TableCell className="text-right text-sm font-semibold">
                                         {formatCurrency(acc.balance)}
                                       </TableCell>
                                       <TableCell>
@@ -1282,7 +1282,7 @@ export default function ViewMemberPage() {
                                           {acc.status}
                                         </Badge>
                                       </TableCell>
-                                      <TableCell className="text-right">
+                                      <TableCell className="text-right text-blue-700">
                                         {accountViewHref(acc) && (
                                           <Button
                                             size="sm"
@@ -2092,7 +2092,7 @@ function statusBadgeClass(status: string, side: "asset" | "liability") {
   if (s === "ACTIVE") {
     return side === "asset"
       ? "bg-emerald-100 text-emerald-700 border-emerald-200 text-[10px]"
-      : "bg-red-100 text-red-700 border-red-200 text-[10px]"
+      : "bg-green-100 text-green-700 border-green-200 text-[10px]"
   }
   if (s === "OVERDUE") return "bg-red-600 text-white border-red-700 text-[10px]"
   if (s === "MATURITY" || s === "MATURED") return "bg-orange-100 text-orange-700 border-orange-200 text-[10px]"
