@@ -1,6 +1,7 @@
 import { getSession } from "@/lib/auth/session"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
 
 export async function GET(request: Request) {
   
@@ -82,7 +83,7 @@ export async function GET(request: Request) {
       `SELECT 
         (SELECT COUNT(*) FROM savings_transactions WHERE branch_id = $1 AND transaction_date = CURRENT_DATE) +
         (SELECT COUNT(*) FROM member_share_transactions WHERE branch_id = $1 AND business_date = CURRENT_DATE) +
-        (SELECT COUNT(*) FROM loan_transaction_details WHERE branch_id = $1 AND transaction_date = CURRENT_DATE) as today_transactions`,
+        (SELECT COUNT(*) FROM loan_transaction_details t WHERE t.branch_id = $1 AND t.transaction_date = CURRENT_DATE AND ${loanTxnNotRejectedSql("t")}) as today_transactions`,
       [branchId]
     )
 

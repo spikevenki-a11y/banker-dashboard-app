@@ -1,6 +1,7 @@
 import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
 
 export async function GET(request: NextRequest) {
   const session = await getSession()
@@ -108,6 +109,7 @@ export async function GET(request: NextRequest) {
         LEFT JOIN customers c ON c.customer_code = m.customer_code
         WHERE ltd.branch_id = $1 
           AND ltd.transaction_date BETWEEN $2 AND $3
+          AND ${loanTxnNotRejectedSql("ltd")}
       )
       SELECT 
         id,
@@ -151,6 +153,7 @@ export async function GET(request: NextRequest) {
         FROM loan_transaction_details ltd
         WHERE ltd.branch_id = $1 
           AND ltd.transaction_date BETWEEN $2 AND $3
+          AND ${loanTxnNotRejectedSql("ltd")}
       )
       SELECT COUNT(*) as total FROM all_transactions
     `
@@ -184,6 +187,7 @@ export async function GET(request: NextRequest) {
         FROM loan_transaction_details ltd
         WHERE ltd.branch_id = $1 
           AND ltd.transaction_date BETWEEN $2 AND $3
+          AND ${loanTxnNotRejectedSql("ltd")}
       )
       SELECT 
         COALESCE(SUM(debit_amount), 0) as total_debit,

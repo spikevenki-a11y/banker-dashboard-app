@@ -1055,7 +1055,7 @@ export default function ViewMemberPage() {
                       <>
                         {/* Summary Cards */}
                         {accountSummary && (
-                          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
                             <div className="rounded-lg border bg-emerald-50 p-4">
                               <div className="flex items-center gap-2">
                                 <TrendingUp className="h-4 w-4 text-emerald-600" />
@@ -1119,6 +1119,7 @@ export default function ViewMemberPage() {
                                     <TableHead className="font-semibold">Account No.</TableHead>
                                     <TableHead className="font-semibold">Scheme</TableHead>
                                     <TableHead className="font-semibold">Disbursed On</TableHead>
+                                    <TableHead className="font-semibold">Next Due</TableHead>
                                     <TableHead className="text-right font-semibold">Outstanding</TableHead>
                                     <TableHead className="font-semibold">Status</TableHead>
                                     <TableHead className="text-right font-semibold">Action</TableHead>
@@ -1135,9 +1136,9 @@ export default function ViewMemberPage() {
                                       </TableCell>
                                       <TableCell className="font-mono text-sm">
                                         {acc.account_number}
-                                        {acc.extra?.reference_no && (
+                                        {/* {acc.extra?.reference_no && (
                                           <div className="text-[10px] text-muted-foreground">Ref {acc.extra.reference_no}</div>
-                                        )}
+                                        )} */}
                                       </TableCell>
                                       <TableCell className="text-sm text-muted-foreground">
                                         {acc.scheme_name}
@@ -1145,22 +1146,39 @@ export default function ViewMemberPage() {
                                         {acc.extra && (
                                           <div className="text-xs">
                                             Sanctioned {fmtInr(acc.extra.sanctioned_amount)}
-                                            {acc.extra.emi_amount ? ` · EMI ${fmtInr(acc.extra.emi_amount)}` : ""}
+                                            {/* {acc.extra.emi_amount ? ` · EMI ${fmtInr(acc.extra.emi_amount)}` : ""} */}
                                           </div>
                                         )}
+                                        
+                                        
+                                      </TableCell>
+                                      <TableCell className="text-sm">
+                                        {acc.opening_date
+                                          ? formatDate(acc.opening_date)
+                                          : "---"}
+                                      </TableCell>
+                                      <TableCell className="text-sm">
                                         {acc.status !== "CLOSED" && acc.extra?.next_due_date && (
-                                          <div className="text-xs">Next due {fmtDay(acc.extra.next_due_date)}</div>
+                                          acc.extra?.next_due_overdue ? (
+                                            // due date before the business date and the instalment not fully paid
+                                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                              <span className="font-medium text-orange-600 dark:text-orange-400">{fmtDay(acc.extra.next_due_date)}</span>
+                                              <Badge
+                                                variant="outline"
+                                                className="h-5 border-orange-300 bg-orange-50 px-1.5 text-[10px] font-semibold text-orange-700 dark:border-orange-800 dark:bg-orange-950/40 dark:text-orange-300"
+                                              >
+                                                Overdue
+                                              </Badge>
+                                            </div>
+                                          ) : (
+                                            <div className="text-xs"> {fmtDay(acc.extra.next_due_date)}</div>
+                                          )
                                         )}
                                         {Number(acc.extra?.overdue_installments) > 0 && (
                                           <div className="text-xs font-medium text-red-600">
                                             {acc.extra?.overdue_installments} overdue installment{Number(acc.extra?.overdue_installments) > 1 ? "s" : ""}
                                           </div>
                                         )}
-                                      </TableCell>
-                                      <TableCell className="text-sm">
-                                        {acc.opening_date
-                                          ? formatDate(acc.opening_date)
-                                          : "---"}
                                       </TableCell>
                                       <TableCell className="text-right font-mono text-sm font-semibold text-emerald-700">
                                         {formatCurrency(acc.balance)}

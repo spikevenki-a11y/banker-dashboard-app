@@ -1,6 +1,7 @@
 import { getSession } from "@/lib/auth/session"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
 import { formatCurrency } from "@/lib/number-format"
 
 export async function GET(request: Request) {
@@ -80,6 +81,7 @@ export async function GET(request: Request) {
         LEFT JOIN memberships m ON la.membership_no = m.membership_no::text
         LEFT JOIN customers c ON m.customer_code = c.customer_code
         WHERE ltd.branch_id = $1
+          AND ${loanTxnNotRejectedSql("ltd")}
 
         UNION ALL
 

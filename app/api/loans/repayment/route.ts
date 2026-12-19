@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
 import { duesFor, loadLoanContext } from "@/lib/loan-dues-context"
+import { loanTxnInBalanceSql, loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
 import { hasLoanPostingColumns, LOAN_POSTING_MIGRATION_HINT } from "@/lib/loan-collection-posting"
 import {
   allocateCollection,
@@ -45,8 +46,9 @@ export async function GET(request: NextRequest) {
       [loanAccountNo]
     )
 
-    // Get loan transactions, verified or not, each with its GL voucher's status
-    // (voucher numbers run per branch per business date)
+    // Get loan transactions, pending or verified, each with its GL voucher's status
+    // (voucher numbers run per branch per business date). Rejected ones stay in the
+    // table for audit but are not listed.
     const { rows: transactions } = await pool.query(
       `SELECT t.*, gb.status AS voucher_status
        FROM loan_transaction_details t
@@ -59,6 +61,7 @@ export async function GET(request: NextRequest) {
          LIMIT 1
        ) gb ON TRUE
        WHERE t.loan_account_no = $1 AND t.branch_id = $2
+         AND ${loanTxnNotRejectedSql("t")}
        ORDER BY t.transaction_date DESC, t.created_at DESC`,
       [loanAccountNo, branchId]
     )
@@ -318,10 +321,10 @@ export async function POST(request: NextRequest) {
 
     // Get current balance (tracks remaining principal only) — rejected collections don't count
     const { rows: balanceRows } = await client.query(
-      `SELECT COALESCE(balance_after_transaction, 0) as balance
-       FROM loan_transaction_details
-       WHERE loan_account_no = $1 AND posting_status = 'POSTED'
-       ORDER BY created_at DESC LIMIT 1`,
+      `SELECT COALESCE(t.balance_after_transaction, 0) as balance
+       FROM loan_transaction_details t
+       WHERE t.loan_account_no = $1 AND ${loanTxnInBalanceSql("t")}
+       ORDER BY t.created_at DESC LIMIT 1`,
       [loan_account_no]
     )
     const currentBalance = toPaise(balanceRows[0]?.balance || "0")
