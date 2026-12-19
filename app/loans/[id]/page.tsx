@@ -1,5 +1,6 @@
 "use client"
 
+import { formatDate as formatDisplayDate } from "@/lib/date-format"
 import { useState, useEffect } from "react"
 import { useRouter, useParams } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
@@ -13,8 +14,12 @@ import { Progress } from "@/components/ui/progress"
 import { DashboardWrapper } from "../../_components/dashboard-wrapper"
 import {
   ArrowLeft, CreditCard, Loader2, ShieldCheck, Scale,
-  Building2, Car, Landmark, FileText, ImageIcon, ExternalLink,
+  Building2, Car, Landmark, FileText, ImageIcon, ExternalLink, Printer,
 } from "lucide-react"
+import { printLtLoanApplication } from "@/lib/print/print-lt-loan-application"
+import { printLoanApplication } from "@/lib/print/print-loan-application"
+import { popup } from "@/lib/popup"
+import { formatCurrency as formatINR, type Numeric } from "@/lib/number-format"
 
 type LoanApplication = {
   id: string
@@ -50,6 +55,7 @@ type EMISchedule = {
   total_installment: number
   balance_principal: number
   payment_status: string
+  installment_type?: string // REGULAR | MORATORIUM_INTEREST
 }
 
 type LoanTransaction = {
@@ -59,7 +65,8 @@ type LoanTransaction = {
   loan_account_no: string
   transaction_type: string
   debit_amount: number
-  credit_amount: number
+  credit_principal_amount: number
+  credit_interest_amount: number
   balance_after_transaction: number
   remarks: string
 }
@@ -106,6 +113,7 @@ type PropertyDetail = {
   property_type: string
   ownership_type: string
   survey_no: string
+  patta_no?: string | null
   owner_name: string
   address_line1: string
   city: string
@@ -119,11 +127,17 @@ type PropertyDetail = {
   registration_date: string
   document_type: string
   guideline_value: string
+  max_sanction_amount?: string | number | null
   market_value: string
   title_clear: boolean
   legal_opinion_by: string
   legal_opinion_date: string
   encumbrance_cert_date: string
+  ec_date_from?: string | null
+  ec_date_to?: string | null
+  vao_details?: string | null
+  revenue_village?: string | null
+  ec_years_obtained?: number | null
 }
 
 type VehicleDetail = {
@@ -191,14 +205,11 @@ type LoanSecurity = {
   gold_documents: GoldDocument[]
 }
 
-function formatCurrency(val: number | string | null | undefined) {
-  if (val === null || val === undefined || val === "") return "---"
-  return `₹${Number(val).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-}
+const formatCurrency = (v: Numeric) => formatINR(v, { empty: "---" })
 
 function formatDate(d: string | null | undefined) {
   if (!d) return "---"
-  return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
+  return formatDisplayDate(d)
 }
 
 function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
@@ -381,14 +392,26 @@ function GoldSecurityPanel({ detail, items, documents }: {
   )
 }
 
-function PropertySecurityPanel({ detail }: { detail: PropertyDetail }) {
+function PropertySecurityPanel({ detail, isLand = false }: { detail: PropertyDetail; isLand?: boolean }) {
   return (
     <div className="space-y-5">
+      {isLand && (
+        <Section title="Land Records">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+            <InfoRow label="EC Date From" value={formatDate(detail.ec_date_from)} />
+            <InfoRow label="EC Date To" value={formatDate(detail.ec_date_to)} />
+            <InfoRow label="No. of Years EC Obtained" value={detail.ec_years_obtained} />
+            <InfoRow label="VAO Details" value={detail.vao_details} />
+            <InfoRow label="Revenue Village" value={detail.revenue_village} />
+          </div>
+        </Section>
+      )}
       <Section title="Property Info">
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
           <InfoRow label="Property Type" value={detail.property_type} />
           <InfoRow label="Ownership Type" value={detail.ownership_type?.replace("_", " ")} />
           <InfoRow label="Survey No" value={detail.survey_no} />
+          <InfoRow label="Patta No" value={detail.patta_no} />
           <InfoRow label="Owner Name" value={detail.owner_name} />
           <InfoRow label="Document Type" value={detail.document_type} />
           <InfoRow label="Registration No" value={detail.registration_no} />
@@ -408,7 +431,11 @@ function PropertySecurityPanel({ detail }: { detail: PropertyDetail }) {
           <InfoRow label="Land Area (sqft)" value={detail.land_area_sqft} />
           <InfoRow label="Built-up Area (sqft)" value={detail.built_up_area_sqft} />
           <InfoRow label="Land Area (acres)" value={detail.land_area_acres} />
-          <InfoRow label="Guideline Value" value={formatCurrency(detail.guideline_value)} />
+          <InfoRow label="Guideline Value per Acre" value={formatCurrency(detail.guideline_value)} />
+          <InfoRow
+            label="Maximum Sanction Amount"
+            value={detail.max_sanction_amount != null ? formatCurrency(detail.max_sanction_amount) : null}
+          />
           <InfoRow label="Market Value" value={formatCurrency(detail.market_value)} />
           <InfoRow label="Registration Date" value={formatDate(detail.registration_date)} />
         </div>
@@ -418,7 +445,9 @@ function PropertySecurityPanel({ detail }: { detail: PropertyDetail }) {
           <InfoRow label="Title Clear" value={detail.title_clear === true ? "Yes" : detail.title_clear === false ? "No" : null} />
           <InfoRow label="Legal Opinion By" value={detail.legal_opinion_by} />
           <InfoRow label="Legal Opinion Date" value={formatDate(detail.legal_opinion_date)} />
-          <InfoRow label="EC Date" value={formatDate(detail.encumbrance_cert_date)} />
+          {(!isLand || detail.encumbrance_cert_date) && (
+            <InfoRow label="EC Date" value={formatDate(detail.encumbrance_cert_date)} />
+          )}
         </div>
       </Section>
     </div>
@@ -535,6 +564,36 @@ export default function LoanDetailsPage() {
   const [loanSummary, setLoanSummary] = useState<any>(null)
   const [loanSecurity, setLoanSecurity] = useState<LoanSecurity | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const [isPrinting, setIsPrinting] = useState(false)
+
+  const userFullName = ((user as any)?.fullName as string | undefined) ?? ""
+
+  const handlePrintApplicationForm = async () => {
+    if (!selectedLoan) return
+    setIsPrinting(true)
+    try {
+      const isLand = loanSecurity?.security_code === "LAND"
+      if (isLand) {
+        await printLtLoanApplication({
+          loan: selectedLoan,
+          land: isLand ? (loanSecurity?.detail as PropertyDetail | null) : null,
+          branchName: (user as any)?.branch_name,
+          generatedBy: userFullName,
+        })
+      } else {
+        // Other security types have their own application form
+        await printLoanApplication({
+          loanApplicationId: selectedLoan.loan_application_id,
+          branchName: (user as any)?.branch_name,
+          generatedBy: userFullName,
+        })
+      }
+    } catch (e: any) {
+      popup.error(e?.message || "Failed to print the application form")
+    } finally {
+      setIsPrinting(false)
+    }
+  }
 
   useEffect(() => {
     const fetchLoanDetails = async () => {
@@ -614,8 +673,8 @@ export default function LoanDetailsPage() {
 
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="">
+        <div className="">
           <main className="flex-1 overflow-y-auto bg-background p-6">
             {/* Header */}
             <div className="mb-6">
@@ -623,9 +682,15 @@ export default function LoanDetailsPage() {
                 <ArrowLeft className="mr-2 h-4 w-4" />
                 Back
               </Button>
-              <div>
-                <h1 className="text-3xl font-bold tracking-tight text-foreground">Loan Details</h1>
-                <p className="text-muted-foreground">Reference: {selectedLoan.reference_no}</p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h1 className="text-3xl font-bold tracking-tight text-foreground">Loan Details</h1>
+                  <p className="text-muted-foreground">Reference: {selectedLoan.reference_no}</p>
+                </div>
+                <Button variant="outline" onClick={handlePrintApplicationForm} disabled={isPrinting}>
+                  {isPrinting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Printer className="mr-2 h-4 w-4" />}
+                  Print Application Form
+                </Button>
               </div>
             </div>
 
@@ -805,7 +870,14 @@ export default function LoanDetailsPage() {
                             {emiSchedule.map((emi) => (
                               <TableRow key={emi.schedule_id}>
                                 <TableCell className="font-medium">{emi.installment_no}</TableCell>
-                                <TableCell>{formatDate(emi.due_date)}</TableCell>
+                                <TableCell>
+                                  {formatDate(emi.due_date)}
+                                  {emi.installment_type === "MORATORIUM_INTEREST" && (
+                                    <Badge variant="outline" className="ml-2 border-amber-300 text-amber-700 text-[10px]">
+                                      Gestation period Interest
+                                    </Badge>
+                                  )}
+                                </TableCell>
                                 <TableCell className="font-semibold">{formatCurrency(emi.total_installment)}</TableCell>
                                 <TableCell>{formatCurrency(emi.principal_amount)}</TableCell>
                                 <TableCell>{formatCurrency(emi.interest_amount)}</TableCell>
@@ -851,7 +923,8 @@ export default function LoanDetailsPage() {
                               <TableHead>Voucher No</TableHead>
                               <TableHead>Type</TableHead>
                               <TableHead>Debit</TableHead>
-                              <TableHead>Credit</TableHead>
+                              <TableHead>Principal</TableHead>
+                              <TableHead>Interest</TableHead>
                               <TableHead>Balance</TableHead>
                               <TableHead>Remarks</TableHead>
                             </TableRow>
@@ -863,7 +936,8 @@ export default function LoanDetailsPage() {
                                 <TableCell className="font-mono">{txn.voucher_no}</TableCell>
                                 <TableCell className="font-medium">{txn.transaction_type}</TableCell>
                                 <TableCell>{txn.debit_amount > 0 ? formatCurrency(txn.debit_amount) : "---"}</TableCell>
-                                <TableCell>{txn.credit_amount > 0 ? formatCurrency(txn.credit_amount) : "---"}</TableCell>
+                                <TableCell className="text-teal-600">{txn.credit_principal_amount > 0 ? formatCurrency(txn.credit_principal_amount) : "---"}</TableCell>
+                                <TableCell className="text-teal-600">{txn.credit_interest_amount > 0 ? formatCurrency(txn.credit_interest_amount) : "---"}</TableCell>
                                 <TableCell className="font-mono font-semibold">
                                   {formatCurrency(txn.balance_after_transaction)}
                                 </TableCell>
@@ -959,7 +1033,10 @@ export default function LoanDetailsPage() {
                           />
                         )}
                         {(loanSecurity.security_code === "LAND" || loanSecurity.security_code === "BUILDING") && (
-                          <PropertySecurityPanel detail={loanSecurity.detail as PropertyDetail} />
+                          <PropertySecurityPanel
+                            detail={loanSecurity.detail as PropertyDetail}
+                            isLand={loanSecurity.security_code === "LAND"}
+                          />
                         )}
                         {loanSecurity.security_code === "VEHICLE" && (
                           <VehicleSecurityPanel detail={loanSecurity.detail as VehicleDetail} />

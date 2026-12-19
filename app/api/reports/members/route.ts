@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
+import { getSession } from "@/lib/auth/session"
 
 export async function GET(req: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const session = JSON.parse(c.value)
     const branchId = session.branch
     const url = new URL(req.url)
     const type = url.searchParams.get("type") || "all"
@@ -15,7 +14,8 @@ export async function GET(req: NextRequest) {
     const toDate = url.searchParams.get("to_date") || ""
 
     const baseSelect = `
-      SELECT m.membership_no, m.member_type, m.membership_class, m.status,
+      SELECT m.membership_no, m.member_type, m.membership_class, m.status,s.share_balance,
+            m.ledger_folio_number,
              TO_CHAR(m.join_date, 'YYYY-MM-DD') AS join_date,
              TO_CHAR(m.close_date, 'YYYY-MM-DD') AS close_date,
              c.full_name, c.father_name, c.mobile_no,
@@ -23,6 +23,7 @@ export async function GET(req: NextRequest) {
              c.gender
       FROM memberships m
       JOIN customers c ON c.customer_code = m.customer_code
+      join member_shares s on s.membership_no = m.membership_no and s.status = 'ACTIVE'
       WHERE m.branch_id = $1
     `
 

@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { useAuth } from "@/lib/auth-context";
 import { Plus, UserPlus } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
 
 export default function SavingsDashboardPage() {
@@ -15,8 +16,8 @@ export default function SavingsDashboardPage() {
 
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="">
+        <div className="">
           <main className="flex-1 overflow-y-auto bg-background p-4">
             <div className="mb-6 flex items-center justify-between">
               <div>
@@ -32,6 +33,7 @@ export default function SavingsDashboardPage() {
                 <Plus className="h-4 w-4" />
                 Create Customer
               </Button> */}
+              <ModuleReportsButton href="/savings/reports" />
             </div>
 
             <div className="mb-6 grid gap-4 md:grid-cols-4">
@@ -93,7 +95,7 @@ export default function SavingsDashboardPage() {
               </Card>
               <Card
                 className="cursor-pointer transition-all hover:shadow-lg hover:border-primary flex flex-row"
-                // onClick={() => router.push("/savings/open_account")}
+                onClick={() => router.push("/savings/interest_calculation")}
               >
                 <CardHeader className="pb-3">
                   <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-primary/10">
@@ -107,7 +109,7 @@ export default function SavingsDashboardPage() {
               </Card>
               <Card
                 className="cursor-pointer transition-all hover:shadow-lg hover:border-primary flex flex-row"
-                // onClick={() => router.push("/savings/open_account")}
+                onClick={() => router.push("/savings/close_account")}
               >
                 <CardHeader className="pb-3">
                   <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-primary/10">

@@ -1,5 +1,7 @@
 "use client"
 
+import { popup } from "@/lib/popup"
+import { formatDate } from "@/lib/date-format"
 import { useState, useEffect, useCallback } from "react"
 import { useAuth } from "@/lib/auth-context"
 import { useRouter, useSearchParams } from "next/navigation"
@@ -18,8 +20,39 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Camera, PenTool, ArrowLeft, ArrowUpCircle } from "lucide-react"
+import {
+  Camera, PenTool, ArrowLeft, ArrowUpCircle, Search, User, MapPin,
+  ShieldCheck, Building2, CheckCircle2, AlertCircle, AlertTriangle, Pencil, Phone, Users,
+} from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { customerDocumentUrl, useCustomerDocuments } from "@/components/customer-photo-signature"
+import { NomineeEditor, type NomineeEntry } from "@/components/nominee-editor"
+import { enrollNomineeBlocker, type NomineeProvided } from "@/lib/member-nominee-rules"
+import {
+  MEMBER_TYPE_MEMBER,
+  MEMBER_TYPE_NOMINAL,
+  getEnrollmentRules,
+  getMemberTypeError,
+  type EnrollmentRules,
+} from "@/lib/membership-enrollment-rules"
+
+type OtherBranchMembership = {
+  membership_no: string
+  branch_id: string
+  branch_name: string
+  membership_class: string | null
+  member_type: string | null
+  status: string | null
+  join_date: string | null
+}
+
+// Class A = Member, Class B = Nominal Member (as assigned by /api/memberships/create)
+function membershipTypeLabel(m: OtherBranchMembership) {
+  const cls = (m.membership_class || "").trim().toUpperCase()
+  if (cls === "A") return "Member"
+  if (cls === "B") return "Nominal Member"
+  return m.member_type || "---"
+}
 
 type NewMemberForm = {
   spouse_name: string | number | readonly string[] | undefined
@@ -56,6 +89,165 @@ type NewMemberForm = {
   ledgerFolioNumber?: string
 }
 
+// ─── Sub-components (match the visual language of the Create Customer screen) ──
+
+/** "Nominee provided?" — always mandatory: Select One / Yes / No. */
+function NomineeProvidedQuestion({
+  value,
+  onChange,
+  disabled,
+  error,
+}: {
+  value: NomineeProvided
+  onChange: (v: NomineeProvided) => void
+  disabled?: boolean
+  error?: string
+}) {
+  return (
+    <div className="max-w-xs space-y-1.5">
+      <Label htmlFor="nominee-provided" className="text-sm">
+        Nominee provided?<span className="text-red-600" aria-hidden="true"> *</span>
+      </Label>
+      <Select value={value || "SELECT"} onValueChange={(v) => onChange(v === "SELECT" ? "" : (v as NomineeProvided))} disabled={disabled}>
+        <SelectTrigger
+          id="nominee-provided"
+          className="w-full"
+          aria-required="true"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? "nominee-provided-error" : undefined}
+        >
+          <SelectValue placeholder="Select One" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="SELECT">Select One</SelectItem>
+          <SelectItem value="YES">Yes</SelectItem>
+          <SelectItem value="NO">No</SelectItem>
+        </SelectContent>
+      </Select>
+      {error && (
+        <p id="nominee-provided-error" className="text-xs text-red-600">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function FieldGroup({ title, icon: Icon, children }: { title: string; icon?: React.ElementType; children: React.ReactNode }) {
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
+        {Icon && <Icon className="h-3.5 w-3.5 text-amber-500" />}
+        <span className="text-xs font-semibold uppercase tracking-widest text-muted-foreground/70">
+          {title}
+        </span>
+        <div className="flex-1 h-px bg-border" />
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function FormRow({ children, cols = 4 }: { children: React.ReactNode; cols?: number }) {
+  const colMap: Record<number, string> = {
+    2: "grid-cols-1 sm:grid-cols-2",
+    3: "grid-cols-1 sm:grid-cols-3",
+    4: "grid-cols-2 sm:grid-cols-4",
+    5: "grid-cols-2 sm:grid-cols-5",
+  }
+  return (
+    <div className={`grid gap-4 ${colMap[cols] ?? colMap[4]}`}>
+      {children}
+    </div>
+  )
+}
+
+function Field({
+  id, label, required, hint, className, children,
+}: {
+  id?: string; label: string; required?: boolean; hint?: string; className?: string; children: React.ReactNode
+}) {
+  return (
+    <div className={`space-y-1.5 ${className ?? ""}`}>
+      <Label htmlFor={id} className="text-sm font-medium">
+        {label}
+        {required && <span className="ml-0.5 text-destructive">*</span>}
+      </Label>
+      {children}
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  )
+}
+
+// Read-only customer detail (all saved customer information, display only)
+function InfoGrid({ children }: { children: React.ReactNode }) {
+  return <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">{children}</div>
+}
+
+function InfoItem({ label, value, mono, className }: { label: string; value?: string | null; mono?: boolean; className?: string }) {
+  const text = value === undefined || value === null || String(value).trim() === "" ? "---" : String(value)
+  return (
+    <div className={`min-w-0 rounded-md border bg-muted/40 px-3 py-2 ${className ?? ""}`}>
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className={`mt-0.5 break-words text-sm font-medium ${mono ? "font-mono" : ""}`}>{text}</p>
+    </div>
+  )
+}
+
+function joinAddress(parts: (string | null | undefined)[], pincode?: string | null) {
+  const a = parts.filter((x) => x && String(x).trim()).join(", ")
+  if (!a && !pincode) return ""
+  return pincode ? `${a}${a ? " - " : ""}${pincode}` : a
+}
+
+function ageFrom(dob?: string | null) {
+  if (!dob) return ""
+  const d = new Date(dob)
+  if (isNaN(d.getTime())) return ""
+  const now = new Date()
+  let age = now.getFullYear() - d.getFullYear()
+  const m = now.getMonth() - d.getMonth()
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--
+  return age >= 0 ? String(age) : ""
+}
+
+function UploadZone({
+  preview, icon: Icon, label, sublabel, onChange,
+}: {
+  preview: string | null; icon: React.ElementType; label: string; sublabel: string; onChange: (f: File) => void
+}) {
+  return (
+    <label className="group cursor-pointer">
+      <input type="file" accept="image/*" hidden
+        onChange={(e) => { const f = e.target.files?.[0]; if (f) onChange(f) }} />
+      <div className="relative flex flex-col items-center gap-2">
+        <div className={[
+          "relative h-24 w-24 overflow-hidden rounded-xl border-2 border-dashed transition-all",
+          "group-hover:border-amber-400 group-hover:shadow-md",
+          preview ? "border-amber-300 bg-amber-50/30" : "border-muted-foreground/25 bg-muted/30",
+        ].join(" ")}>
+          {preview ? (
+            <img src={preview} alt={label} className="h-full w-full object-cover" />
+          ) : (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-muted-foreground/50 group-hover:text-amber-500 transition-colors">
+              <Icon className="h-7 w-7" />
+              <span className="text-[9px] font-medium uppercase tracking-wide">{sublabel}</span>
+            </div>
+          )}
+          {preview && (
+            <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity">
+              <Pencil className="h-4 w-4 text-white" />
+            </div>
+          )}
+        </div>
+        <span className="text-xs font-medium text-muted-foreground group-hover:text-foreground transition-colors">
+          {label}
+        </span>
+      </div>
+    </label>
+  )
+}
+
 export default function EnrollMemberPage() {
   const { user } = useAuth()
   const router = useRouter()
@@ -66,12 +258,54 @@ export default function EnrollMemberPage() {
   const [memberFieldsReadOnly, setMemberFieldsReadOnly] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isCustomerNotFoundOpen, setIsCustomerNotFoundOpen] = useState(false)
+  // Customer already holds an active membership in this branch (server returns 409)
+  const [isAlreadyEnrolledOpen, setIsAlreadyEnrolledOpen] = useState(false)
   const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false)
   const [createdMemberNo, setCreatedMemberNo] = useState<string>("")
   const [photo, setPhoto] = useState<File | null>(null)
   const [signature, setSignature] = useState<File | null>(null)
   const [photoPreview, setPhotoPreview] = useState<string | null>(null)
   const [signaturePreview, setSignaturePreview] = useState<string | null>(null)
+  // Full customer record from the Aadhaar lookup (display only; not sent on submit)
+  const [customerDetails, setCustomerDetails] = useState<Record<string, any> | null>(null)
+  const customerDocs = useCustomerDocuments(customerDetails?.customer_code)
+  const storedPhotoUrl = customerDocs.docs.photo ? customerDocumentUrl(customerDocs.docs.photo) : null
+  const storedSignatureUrl = customerDocs.docs.signature ? customerDocumentUrl(customerDocs.docs.signature) : null
+  const cd = customerDetails || {}
+  // Existing memberships of the found customer in other branches
+  const [otherMemberships, setOtherMemberships] = useState<OtherBranchMembership[]>([])
+  const [isOtherMembershipsOpen, setIsOtherMembershipsOpen] = useState(false)
+  // Nominees for the new membership (saved with it in nominee_details)
+  const [nominees, setNominees] = useState<NomineeEntry[]>([])
+  // "Nominee provided?" — mandatory; "" = Select One
+  const [nomineeProvided, setNomineeProvided] = useState<NomineeProvided>("")
+  // Something typed in the nominee entry form that has not been added yet
+  const [nomineeDraftStarted, setNomineeDraftStarted] = useState(false)
+  // Create Member was pressed: show the Nominees tab's errors
+  const [nomineeErrorsShown, setNomineeErrorsShown] = useState(false)
+  const [activeTab, setActiveTab] = useState("personal")
+  const [businessDate, setBusinessDate] = useState<string>("")
+  // Membership types this branch may enroll (hierarchy level 2 → Nominal Member only).
+  // Until loaded the existing options are shown; the API enforces the rule regardless.
+  const [enrollmentRules, setEnrollmentRules] = useState<EnrollmentRules>(() => getEnrollmentRules(null))
+  const defaultMemberType = enrollmentRules.nominal_only ? MEMBER_TYPE_NOMINAL : MEMBER_TYPE_MEMBER
+  useEffect(() => {
+    fetch("/api/memberships/enrollment-rules", { credentials: "include" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!d?.success) return
+        const rules = getEnrollmentRules(d.hierarchy_level ?? null)
+        setEnrollmentRules(rules)
+        if (rules.nominal_only) setNewMember((prev) => ({ ...prev, member_type: MEMBER_TYPE_NOMINAL }))
+      })
+      .catch(() => {})
+  }, [])
+  useEffect(() => {
+    fetch("/api/fas/get-login-date", { credentials: "include" })
+      .then((r) => r.json())
+      .then((d) => d?.businessDate && setBusinessDate(String(d.businessDate).slice(0, 10)))
+      .catch(() => {})
+  }, [])
 
   const [newMember, setNewMember] = useState<NewMemberForm>({
     aadhaar_no: "",
@@ -108,6 +342,26 @@ export default function EnrollMemberPage() {
     return () => URL.revokeObjectURL(url)
   }, [signature])
 
+  // Shows a popup when the customer already holds memberships in other branches.
+  // Any failure here is ignored so registration continues as normal.
+  const checkOtherBranchMemberships = async (customerCode?: string) => {
+    setOtherMemberships([])
+    if (!customerCode) return
+    try {
+      const res = await fetch(
+        `/api/memberships/other-branches?customer_code=${encodeURIComponent(String(customerCode).trim())}`,
+        { credentials: "include" }
+      )
+      const data = await res.json().catch(() => null)
+      if (res.ok && data?.success && data.memberships.length > 0) {
+        setOtherMemberships(data.memberships)
+        setIsOtherMembershipsOpen(true)
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   // Function to search by Aadhaar
   const searchByAadhaar = useCallback(async (aadhaarNo: string) => {
     if (!aadhaarNo || aadhaarNo.length < 12) {
@@ -115,6 +369,10 @@ export default function EnrollMemberPage() {
     }
 
     setIsSearching(true)
+    setCustomerDetails(null)
+    setNominees([])
+    setNomineeProvided("")
+    setNomineeErrorsShown(false)
     try {
       const response = await fetch("/api/customers/lookup", {
         method: "POST",
@@ -127,6 +385,7 @@ export default function EnrollMemberPage() {
 
       if (data.found && data.customer) {
         const customer = data.customer
+        setCustomerDetails(customer)
         setNewMember(prev => ({
           ...prev,
           aadhaar_no: aadhaarNo,
@@ -142,7 +401,7 @@ export default function EnrollMemberPage() {
           house_no: customer.house_no || "",
           street: customer.street || "",
           village: customer.village || "",
-          thaluk: customer.taluk || "",
+          thaluk: customer.thaluk || customer.taluk || "",
           district: customer.district || "",
           state: customer.state || "",
           pincode: customer.pincode || "",
@@ -153,6 +412,7 @@ export default function EnrollMemberPage() {
         }))
         setFieldsReadOnly(true)
         setMemberFieldsReadOnly(false)
+        checkOtherBranchMemberships(customer.customer_code)
         return true
       } else {
         setIsCustomerNotFoundOpen(true)
@@ -160,7 +420,7 @@ export default function EnrollMemberPage() {
       }
     } catch (error) {
       console.error("Aadhaar lookup error:", error)
-      alert("Failed to lookup customer. Please try again.")
+      popup.error("Failed to lookup customer. Please try again.")
       return false
     } finally {
       setIsSearching(false)
@@ -179,23 +439,45 @@ export default function EnrollMemberPage() {
 
   const handleAadhaarSearch = async () => {
     if (!newMember.aadhaar_no || newMember.aadhaar_no.length < 12) {
-      alert("Please enter a valid 12-digit Aadhaar number")
+      popup.warning("Please enter a valid 12-digit Aadhaar number")
       return
     }
     await searchByAadhaar(newMember.aadhaar_no)
   }
 
   const handleEnrollMember = async () => {
+    const memberTypeError = getMemberTypeError(enrollmentRules, newMember.member_type)
+    if (memberTypeError) {
+      popup.warning(memberTypeError)
+      return
+    }
+    const nomineeBlock = enrollNomineeBlocker(nomineeProvided, nominees, {
+      draftStarted: nomineeProvided === "YES" && nomineeDraftStarted,
+    })
+    if (nomineeBlock) {
+      setNomineeErrorsShown(true)
+      setActiveTab("nominees")
+      popup.warning(nomineeBlock.message)
+      return
+    }
     setIsSubmitting(true)
     try {
       const res = await fetch("/api/memberships/create", {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newMember),
+        body: JSON.stringify({
+          ...newMember,
+          nominee_provided: nomineeProvided,
+          nominees: nomineeProvided === "YES" ? nominees : [],
+        }),
       })
 
       const data = await res.json()
+      if (res.status === 409) {
+        setIsAlreadyEnrolledOpen(true)
+        return
+      }
       if (!res.ok) throw new Error(data.error)
 
       setCreatedMemberNo(data.membership_no)
@@ -211,7 +493,7 @@ export default function EnrollMemberPage() {
         email: "",
         phone: "",
         address: "",
-        member_type: "member",
+        member_type: defaultMemberType,
         date_of_birth: "",
         dob: "",
         id_type: "",
@@ -223,8 +505,13 @@ export default function EnrollMemberPage() {
       })
       setFieldsReadOnly(true)
       setMemberFieldsReadOnly(true)
+      setCustomerDetails(null)
+      setNominees([])
+      setNomineeProvided("")
+      setNomineeErrorsShown(false)
+      setActiveTab("personal")
     } catch (e: any) {
-      alert("Failed to create member: " + e.message)
+      popup.error("Failed to create member: " + e.message)
     } finally {
       setIsSubmitting(false)
     }
@@ -232,182 +519,190 @@ export default function EnrollMemberPage() {
 
   return (
     <DashboardWrapper>
-      <div className="flex flex-col gap-6">
-        {/* Header */}
-        <div className="flex items-center gap-4">
-          <Button variant="ghost" size="icon" onClick={() => router.push("/members")}>
+      <div className="flex flex-col gap-5 max-w-5xl mx-auto">
+
+        {/* ── Page header ── */}
+        <div className="flex items-start gap-3">
+          <Button variant="ghost" size="icon" onClick={() => router.push("/members")} className="mt-0.5 shrink-0">
             <ArrowLeft className="h-5 w-5" />
           </Button>
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">Enroll New Member</h1>
-            <p className="text-sm text-muted-foreground">
+          <div className="flex-1 min-w-0">
+            <h1 className="text-2xl font-bold tracking-tight leading-tight"> Register a new Membership details</h1>
+            <p className="text-sm text-muted-foreground mt-0.5">
               Search by Aadhaar to enroll an existing customer as a member
             </p>
           </div>
         </div>
 
-        {/* Search Section */}
+        {/* ── Customer Lookup ── */}
         <Card>
-          <CardHeader className="pb-4">
-            <CardTitle className="text-base">Customer Lookup</CardTitle>
+          <CardHeader className="">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Search className="h-4 w-4 text-amber-500" />
+              Customer Lookup
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-5">
-              <div className="space-y-2 md:col-span-1">
-                <Label htmlFor="customer_type_select">Operation Type</Label>
+              <Field id="customer_type_select" label="Operation Type" className="md:col-span-1">
                 <select
                   id="customer_type_select"
-                  className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                  className="flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] md:text-sm"
                 >
                   <option value="">Select Category</option>
                   <option value="individual">Individual</option>
                   <option value="organization">Organization</option>
                 </select>
-              </div>
-              <div className="space-y-2 md:col-span-4">
-                <Label htmlFor="aadhaar">Aadhaar Card Number *</Label>
+              </Field>
+              <Field id="aadhaar" label="Aadhaar Card Number" required className="md:col-span-4">
                 <div className="flex gap-2">
-                  <Input
-                    id="aadhaar"
-                    placeholder="Enter 12-digit Aadhaar number"
-                    maxLength={12}
-                    value={newMember.aadhaar_no}
-                    onChange={(e) => {
-                      const value = e.target.value.replace(/\D/g, "")
-                      setNewMember({ ...newMember, aadhaar_no: value })
-                    }}
-                  />
+                  <div className="relative flex-1">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      id="aadhaar"
+                      className="pl-8"
+                      placeholder="Enter 12-digit Aadhaar number"
+                      maxLength={12}
+                      value={newMember.aadhaar_no}
+                      onChange={(e) => {
+                        const value = e.target.value.replace(/\D/g, "")
+                        setNewMember({ ...newMember, aadhaar_no: value })
+                      }}
+                    />
+                  </div>
                   <Button
                     onClick={handleAadhaarSearch}
                     disabled={isSearching || newMember.aadhaar_no.length !== 12}
-                    className="shrink-0"
+                    className="shrink-0 gap-1.5 bg-amber-600 hover:bg-amber-700 text-white"
                   >
-                    {isSearching ? "Searching..." : "Search"}
+                    {isSearching
+                      ? <><span className="h-3.5 w-3.5 rounded-full border-2 border-white/30 border-t-white animate-spin" /> Searching…</>
+                      : <><Search className="h-3.5 w-3.5" /> Search</>
+                    }
                   </Button>
                 </div>
-              </div>
+              </Field>
             </div>
           </CardContent>
         </Card>
 
-        {/* Member Info */}
-        <Card>
-          <CardContent className="pt-6">
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-              {/* Left: Type and Account */}
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="customer_type">Customer Type</Label>
-                  <select
-                    id="customer_type"
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                    value={newMember.customer_type}
-                    onChange={(e) => setNewMember({ ...newMember, customer_type: e.target.value })}
-                  >
-                    <option value="">Select Category</option>
-                    <option value="individual">Individual</option>
-                    <option value="organization">Organization</option>
-                  </select>
-                </div>
-                <div className="space-y-2">
-                  <Label>Account Type</Label>
+        {/* ── Member snapshot ── */}
+        <Card className="overflow-hidden">
+          <div className="h-1.5 w-full bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600" />
+          <CardContent className="">
+            <div className="flex flex-col grid gap-5 sm:flex-row sm:items-start sm:gap-6 lg:grid-cols-3">
+
+
+              {/* Identity fields */}
+              <div className="flex-1 grid grid-cols-2 col-span-2 gap-4 sm:grid-cols-2 lg:grid-cols-2">
+                <Field id="customer_type" label="Customer Type">
                   <Select
-                    value={newMember.member_type}
-                    onValueChange={(value) => setNewMember({ ...newMember, member_type: value })}
+                    value={newMember.customer_type}
+                    disabled={true}
+                    onValueChange={(value) => setNewMember({ ...newMember, customer_type: value })}
                   >
-                    <SelectTrigger className={`${memberFieldsReadOnly ? "bg-muted" : ""} w-full`}>
-                      <SelectValue placeholder="Select account type" />
+                    <SelectTrigger id="customer_type" className="w-full">
+                      <SelectValue placeholder="Select category" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="member">Member</SelectItem>
-                      <SelectItem value="associate">Nominal Member</SelectItem>
+                      <SelectItem value="individual">Individual</SelectItem>
+                      <SelectItem value="organization">Organization</SelectItem>
                     </SelectContent>
                   </Select>
-                </div>
-              </div>
+                </Field>
 
-              {/* Middle: Name fields */}
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="name">Full Name *</Label>
+                
+                <Field id="name" label="Full Name" required>
                   <Input
                     id="name"
                     placeholder="Full Name"
                     value={newMember.full_name}
                     onChange={(e) => setNewMember({ ...newMember, full_name: e.target.value })}
                   />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="father_name">Father Name *</Label>
+                </Field>
+                <Field label="Account Type">
+                  <Select
+                    value={newMember.member_type}
+                    onValueChange={(value) => setNewMember({ ...newMember, member_type: value })}
+                  >
+                    <SelectTrigger className={`${memberFieldsReadOnly ? "bg-muted" : ""} w-full`} defaultValue={0}>
+                      <SelectValue placeholder="Select account type" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {!enrollmentRules.nominal_only && <SelectItem value="0" >Select Account Type</SelectItem>}
+                      {!enrollmentRules.nominal_only && <SelectItem value={MEMBER_TYPE_MEMBER}>Member</SelectItem>}
+                      <SelectItem value={MEMBER_TYPE_NOMINAL}>Nominal Member</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {enrollmentRules.nominal_only && (
+                    <p className="text-xs text-muted-foreground">
+                      Only Nominal Member enrollment is allowed for this branch (hierarchy level 2).
+                    </p>
+                  )}
+                </Field>
+
+
+                <Field id="father_name" label="Father's Name" required>
                   <Input
                     id="father_name"
                     placeholder="Father's Name"
                     value={newMember.father_name}
                     onChange={(e) => setNewMember({ ...newMember, father_name: e.target.value })}
                   />
-                </div>
+                </Field>
               </div>
-
-              {/* Right: Photo & Signature */}
-              <div className="flex gap-6 items-start justify-center">
-                <label className="cursor-pointer">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    hidden
-                    onChange={(e) => setPhoto(e.target.files?.[0] || null)}
-                  />
-                  <div className="h-28 w-28 border-2 border-dashed rounded-lg flex items-center justify-center hover:bg-muted transition overflow-hidden">
-                    {photoPreview ? (
-                      <img src={photoPreview} alt="Photo Preview" className="h-full w-full object-cover" />
-                    ) : (
-                      <div className="flex flex-col items-center gap-1 text-muted-foreground">
-                        <Camera className="h-6 w-6" />
-                        <span className="text-xs">Photo</span>
-                      </div>
-                    )}
-                  </div>
-                </label>
-
-                <label className="cursor-pointer">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    hidden
-                    onChange={(e) => setSignature(e.target.files?.[0] || null)}
-                  />
-                  <div className="h-28 w-28 border-2 border-dashed rounded-lg flex items-center justify-center hover:bg-muted transition overflow-hidden bg-card">
-                    {signaturePreview ? (
-                      <img src={signaturePreview} alt="Signature Preview" className="h-full w-full object-contain" />
-                    ) : (
-                      <div className="flex flex-col items-center gap-1 text-muted-foreground">
-                        <PenTool className="h-6 w-6" />
-                        <span className="text-xs">Signature</span>
-                      </div>
-                    )}
-                  </div>
-                </label>
+              
+              {/* Upload zones */}
+              <div className="flex justify-end gap-5 sm:gap-4 shrink-0 space-y-2 col-span-1">
+                <UploadZone
+                  preview={photoPreview || storedPhotoUrl}
+                  icon={Camera}
+                  label="Photo"
+                  sublabel="Upload"
+                  onChange={(f) => setPhoto(f)}
+                />
+                <UploadZone
+                  preview={signaturePreview || storedSignatureUrl}
+                  icon={PenTool}
+                  label="Signature"
+                  sublabel="Upload"
+                  onChange={(f) => setSignature(f)}
+                />
               </div>
             </div>
           </CardContent>
         </Card>
 
-        {/* Tabs Section */}
+        {/* ── Tabs ── */}
         <Card>
-          <CardContent className="pt-6">
-            <Tabs defaultValue="personal" className="w-full">
-              <TabsList className="grid grid-cols-3 w-full max-w-md">
-                <TabsTrigger value="personal">Personal Details</TabsTrigger>
-                <TabsTrigger value="address">Address</TabsTrigger>
-                <TabsTrigger value="kyc">KYC Details</TabsTrigger>
-              </TabsList>
+          <CardContent className="p-0">
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+              <div className="border-b px-6 pt-5">
+                <TabsList className="mb-5 grid h-auto w-full max-w-2xl grid-cols-2 sm:grid-cols-4">
+                  <TabsTrigger value="personal" className="gap-1.5 data-[state=active]:text-amber-700">
+                    <User className="h-3.5 w-3.5" /> Personal Details
+                  </TabsTrigger>
+                  <TabsTrigger value="address" className="gap-1.5 data-[state=active]:text-amber-700">
+                    <MapPin className="h-3.5 w-3.5" /> Address
+                  </TabsTrigger>
+                  <TabsTrigger value="kyc" className="gap-1.5 data-[state=active]:text-amber-700">
+                    <ShieldCheck className="h-3.5 w-3.5" /> KYC Details
+                  </TabsTrigger>
+                  <TabsTrigger value="nominees" className="gap-1.5 data-[state=active]:text-amber-700">
+                    <Users className="h-3.5 w-3.5" /> Nominees
+                    {nomineeProvided === "YES" && nominees.length > 0 && <span className="text-xs tabular-nums">({nominees.length})</span>}
+                    {nomineeErrorsShown && enrollNomineeBlocker(nomineeProvided, nominees) && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-red-500" aria-label="Needs attention" />
+                    )}
+                  </TabsTrigger>
+                </TabsList>
+              </div>
 
               {/* PERSONAL DETAILS TAB */}
-              <TabsContent value="personal">
-                <div className="grid gap-4 py-4">
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                    <div className="space-y-2">
-                      <Label>Date of Birth</Label>
+              <TabsContent value="personal" className="p-6 space-y-8 mt-0">
+                <FieldGroup title="Basic Information" icon={User}>
+                  <FormRow cols={3}>
+                    <Field label="Date of Birth">
                       <Input
                         value={newMember.date_of_birth}
                         type="date"
@@ -415,9 +710,8 @@ export default function EnrollMemberPage() {
                         readOnly={fieldsReadOnly}
                         className={fieldsReadOnly ? "bg-muted" : ""}
                       />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>Gender</Label>
+                    </Field>
+                    <Field label="Gender">
                       <Select
                         value={newMember.gender}
                         onValueChange={(value) => setNewMember({ ...newMember, gender: value })}
@@ -431,118 +725,243 @@ export default function EnrollMemberPage() {
                           <SelectItem value="others">Others</SelectItem>
                         </SelectContent>
                       </Select>
-                    </div>
-                    <div className="space-y-2">
-                      <Label>Spouse Name</Label>
+                    </Field>
+                    <Field label="Spouse Name">
                       <Input
                         value={newMember.spouseName}
                         onChange={(e) => setNewMember({ ...newMember, spouseName: e.target.value })}
                         readOnly={fieldsReadOnly}
                         className={fieldsReadOnly ? "bg-muted" : ""}
                       />
-                    </div>
-                  </div>
+                    </Field>
+                  </FormRow>
+                </FieldGroup>
 
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                    <div className="space-y-2">
-                      <Label>Board Resolution Number</Label>
+                <FieldGroup title="Additional Details">
+                  <InfoGrid>
+                    <InfoItem label="Customer Code" value={cd.customer_code?.trim()} mono />
+                    <InfoItem label="Age" value={ageFrom(cd.date_of_birth)} />
+                    <InfoItem label="Marital Status" value={cd.marital_status} className="capitalize" />
+                    <InfoItem label="Caste Category" value={cd.caste_category} />
+                    <InfoItem label="Occupation" value={cd.occupation} />
+                    <InfoItem label="Qualification" value={cd.qualification} />
+                    <InfoItem label="Qualification Details" value={cd.qualification_details} />
+                    <InfoItem label="DCCB Account Number" value={cd.dccb_account_number} mono />
+                  </InfoGrid>
+                </FieldGroup>
+
+                <FieldGroup title="Contact Details" icon={Phone}>
+                  <InfoGrid>
+                    <InfoItem label="Mobile Number" value={cd.mobile_no} />
+                    <InfoItem label="Alternate Mobile" value={cd.alt_mobile_no} />
+                    <InfoItem label="Email" value={cd.email || cd.address_email} className="sm:col-span-2" />
+                  </InfoGrid>
+                </FieldGroup>
+
+                <FieldGroup title="Board Resolution & Ledger">
+                  <FormRow cols={3}>
+                    <Field label="Board Resolution Number">
                       <Input
                         value={newMember.boardResolutionNumber}
                         onChange={(e) => setNewMember({ ...newMember, boardResolutionNumber: e.target.value })}
                         className={fieldsReadOnly ? "bg-muted" : ""}
                       />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>Board Resolution Date</Label>
+                    </Field>
+                    <Field label="Board Resolution Date">
                       <Input
                         type="date"
                         value={newMember.boardResolutionDate}
                         onChange={(e) => setNewMember({ ...newMember, boardResolutionDate: e.target.value })}
                         className={fieldsReadOnly ? "bg-muted" : ""}
                       />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>Ledger Folio Number</Label>
+                    </Field>
+                    <Field label="Ledger Folio Number">
                       <Input
                         value={newMember.ledgerFolioNumber}
                         onChange={(e) => setNewMember({ ...newMember, ledgerFolioNumber: e.target.value })}
                         className={fieldsReadOnly ? "bg-muted" : ""}
                       />
-                    </div>
-                  </div>
-                </div>
+                    </Field>
+                  </FormRow>
+                </FieldGroup>
               </TabsContent>
 
               {/* ADDRESS TAB */}
-              <TabsContent value="address">
-                <div className="py-4 space-y-2">
-                  <Label htmlFor="address">Address</Label>
-                  <Input
-                    id="address"
-                    placeholder="123 Main St, City, State ZIP"
-                    value={newMember.address}
-                    onChange={(e) => setNewMember({ ...newMember, address: e.target.value })}
-                    readOnly={fieldsReadOnly}
-                    className={fieldsReadOnly ? "bg-muted" : ""}
-                  />
-                </div>
-                
-                  <div className="space-y-2">
-                    <Label>Mobile Number</Label>
-                    <Input
-                      value ={newMember.phone}
-                      readOnly={fieldsReadOnly}
-                      className={fieldsReadOnly ? "bg-muted" : ""}
+              <TabsContent value="address" className="p-6 mt-0 space-y-8">
+                <FieldGroup title="Address & Contact" icon={MapPin}>
+                  <FormRow cols={3}>
+                    <Field id="address" label="Address" className="sm:col-span-2">
+                      <Input
+                        id="address"
+                        placeholder="123 Main St, City, State ZIP"
+                        value={newMember.address}
+                        onChange={(e) => setNewMember({ ...newMember, address: e.target.value })}
+                        readOnly={fieldsReadOnly}
+                        className={fieldsReadOnly ? "bg-muted" : ""}
+                      />
+                    </Field>
+                    <Field label="Mobile Number">
+                      <div className="relative">
+                        <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                        <Input
+                          className={`pl-8 ${fieldsReadOnly ? "bg-muted" : ""}`}
+                          value={newMember.phone}
+                          readOnly={fieldsReadOnly}
+                        />
+                      </div>
+                    </Field>
+                  </FormRow>
+                </FieldGroup>
+
+                <FieldGroup title="Current Address" icon={MapPin}>
+                  <InfoGrid>
+                    <InfoItem label="House / Door No." value={cd.house_no} />
+                    <InfoItem label="Street / Area" value={cd.street} />
+                    <InfoItem label="Village" value={cd.village} />
+                    <InfoItem label="Taluk" value={cd.thaluk} />
+                    <InfoItem label="District" value={cd.district} />
+                    <InfoItem label="State" value={cd.state} />
+                    <InfoItem label="PIN Code" value={cd.pincode} />
+                    <InfoItem label="Phone" value={cd.phone_no} />
+                  </InfoGrid>
+                </FieldGroup>
+
+                <FieldGroup title="Permanent Address" icon={MapPin}>
+                  <InfoGrid>
+                    <InfoItem label="House / Door No." value={cd.permanent_house_no} />
+                    <InfoItem label="Street / Area" value={cd.permanent_street} />
+                    <InfoItem label="Village" value={cd.permanent_village} />
+                    <InfoItem label="Taluk" value={cd.permanent_thaluk} />
+                    <InfoItem label="District" value={cd.permanent_district} />
+                    <InfoItem label="State" value={cd.permanent_state} />
+                    <InfoItem label="PIN Code" value={cd.permanent_pincode} />
+                    <InfoItem label="Phone" value={cd.permanent_phone_no} />
+                    <InfoItem
+                      label="Full Permanent Address"
+                      value={joinAddress(
+                        [cd.permanent_house_no, cd.permanent_street, cd.permanent_village, cd.permanent_thaluk, cd.permanent_district, cd.permanent_state],
+                        cd.permanent_pincode
+                      )}
+                      className="sm:col-span-2 lg:col-span-4"
                     />
-                  </div>
+                  </InfoGrid>
+                </FieldGroup>
               </TabsContent>
 
               {/* KYC TAB */}
-              <TabsContent value="kyc">
-                <div className="grid grid-cols-1 gap-4 py-4 md:grid-cols-4">
-                  <div className="space-y-2">
-                    <Label>Aadhar no</Label>
-                    <Input
-                      value ={newMember.aadhaar_no}
-                      onChange={(e) => setNewMember({ ...newMember, id_type: e.target.value })}
-                      readOnly={fieldsReadOnly}
-                      className={fieldsReadOnly ? "bg-muted" : ""}
+              <TabsContent value="kyc" className="p-6 mt-0 space-y-8">
+                <FieldGroup title="KYC Documents" icon={ShieldCheck}>
+                  <FormRow cols={4}>
+                    <Field label="Aadhaar Number">
+                      <div className="relative">
+                        <ShieldCheck className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                        <Input
+                          className={`pl-8 ${fieldsReadOnly ? "bg-muted" : ""}`}
+                          value={newMember.aadhaar_no}
+                          onChange={(e) => setNewMember({ ...newMember, id_type: e.target.value })}
+                          readOnly={fieldsReadOnly}
+                        />
+                      </div>
+                    </Field>
+                    <Field label="PAN Number">
+                      <div className="relative">
+                        <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                        <Input
+                          className={`pl-8 ${fieldsReadOnly ? "bg-muted" : ""}`}
+                          value={newMember.pan_no}
+                          onChange={(e) => setNewMember({ ...newMember, id_number: e.target.value })}
+                          readOnly={fieldsReadOnly}
+                        />
+                      </div>
+                    </Field>
+                    <Field label="Driving License Number">
+                      <div className="relative">
+                        <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                        <Input
+                          className={`pl-8 ${fieldsReadOnly ? "bg-muted" : ""}`}
+                          value={newMember.driving_license_no}
+                          onChange={(e) => setNewMember({ ...newMember, id_number: e.target.value })}
+                          readOnly={fieldsReadOnly}
+                        />
+                      </div>
+                    </Field>
+                    <Field label="Ration Card Number">
+                      <div className="relative">
+                        <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                        <Input
+                          className={`pl-8 ${fieldsReadOnly ? "bg-muted" : ""}`}
+                          value={newMember.ration_no}
+                          onChange={(e) => setNewMember({ ...newMember, id_number: e.target.value })}
+                          readOnly={fieldsReadOnly}
+                        />
+                      </div>
+                    </Field>
+                  </FormRow>
+                </FieldGroup>
+
+                <FieldGroup title="Other KYC Documents" icon={ShieldCheck}>
+                  <InfoGrid>
+                    <InfoItem label="Ration Card Type" value={cd.ration_card_type} />
+                    <InfoItem label="Passport Number" value={cd.passport_no} mono />
+                    <InfoItem label="EB Bill Number" value={cd.eb_bill_no} />
+                    <InfoItem
+                      label={cd.other_document_name ? `Others (${cd.other_document_name})` : "Others"}
+                      value={cd.other_document_no}
                     />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>pan_no</Label>
-                    <Input
-                      value ={newMember.pan_no}
-                      onChange={(e) => setNewMember({ ...newMember, id_number: e.target.value })}
-                      readOnly={fieldsReadOnly}
-                      className={fieldsReadOnly ? "bg-muted" : ""}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>driving_license_no</Label>
-                    <Input
-                      value ={newMember.driving_license_no}
-                      onChange={(e) => setNewMember({ ...newMember, id_number: e.target.value })}
-                      readOnly={fieldsReadOnly}
-                      className={fieldsReadOnly ? "bg-muted" : ""}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>ration_no</Label>
-                    <Input
-                      value ={newMember.ration_no}
-                      onChange={(e) => setNewMember({ ...newMember, id_number: e.target.value })}
-                      readOnly={fieldsReadOnly}
-                      className={fieldsReadOnly ? "bg-muted" : ""}
-                    />
-                  </div>
-                </div>
+                  </InfoGrid>
+                </FieldGroup>
+              </TabsContent>
+
+              {/* NOMINEES TAB */}
+              <TabsContent value="nominees" className="p-6 mt-0">
+                <FieldGroup title="Nominee Details" icon={Users}>
+                  {memberFieldsReadOnly && (
+                    <p className="text-sm text-muted-foreground">Search a customer by Aadhaar to add nominees.</p>
+                  )}
+                  <NomineeProvidedQuestion
+                    value={nomineeProvided}
+                    onChange={(v) => setNomineeProvided(v)}
+                    disabled={memberFieldsReadOnly}
+                    error={nomineeErrorsShown && nomineeProvided === "" ? "Select whether a nominee is provided." : ""}
+                  />
+                  {nomineeProvided === "NO" && (
+                    <p className="text-sm text-muted-foreground">The member will be created without nominee details.</p>
+                  )}
+                  {nomineeProvided === "YES" && (
+                    <>
+                      <NomineeEditor
+                        nominees={nominees}
+                        onChange={setNominees}
+                        asOfDate={businessDate || undefined}
+                        disabled={memberFieldsReadOnly}
+                        showMemberSearch
+                        enrollRules
+                        showErrors={nomineeErrorsShown}
+                        onDraftStartedChange={setNomineeDraftStarted}
+                      />
+                      {nomineeErrorsShown &&
+                        (() => {
+                          const block = enrollNomineeBlocker(nomineeProvided, nominees, { draftStarted: nomineeDraftStarted })
+                          return block?.field === "list" ? (
+                            <p className="text-sm text-red-600" role="alert">
+                              {block.message}
+                            </p>
+                          ) : null
+                        })()}
+                      <p className="text-xs text-muted-foreground">
+                        <span className="text-red-600">*</span> required ·{" "}
+                        <span className="text-orange-500">*</span> required when it applies (Membership ID for a member nominee, Guardian
+                        Name for a nominee under 18)
+                      </p>
+                    </>
+                  )}
+                </FieldGroup>
               </TabsContent>
             </Tabs>
           </CardContent>
         </Card>
 
-        {/* Footer Actions */}
+        {/* ── Footer actions ── */}
         <div className="flex items-center justify-end gap-3 pb-6">
           <Button
             variant="outline"
@@ -554,29 +973,126 @@ export default function EnrollMemberPage() {
           <Button
             onClick={handleEnrollMember}
             disabled={isSubmitting || memberFieldsReadOnly || !newMember.full_name}
+            className="gap-2 bg-amber-600 hover:bg-amber-700 text-white min-w-[150px]"
           >
-            {isSubmitting ? "Creating..." : "Create Member"}
+            {isSubmitting
+              ? <><span className="h-3.5 w-3.5 rounded-full border-2 border-white/30 border-t-white animate-spin" /> Creating…</>
+              : "Create Member"
+            }
           </Button>
         </div>
       </div>
 
+      {/* Existing memberships in other branches */}
+      <AlertDialog open={isOtherMembershipsOpen} onOpenChange={setIsOtherMembershipsOpen}>
+        <AlertDialogContent className="flex max-h-[85vh] w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] flex-col sm:max-w-xl">
+          <AlertDialogHeader className="shrink-0">
+            <div className="flex items-start gap-4">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-amber-100">
+                <Building2 className="h-6 w-6 text-amber-600" />
+              </div>
+              <div className="min-w-0 pt-0.5 text-left">
+                <AlertDialogTitle className="text-lg">Existing Memberships Found</AlertDialogTitle>
+                <AlertDialogDescription className="mt-0.5">
+                  {cd.full_name ? <span className="font-medium text-foreground">{cd.full_name}</span> : "This customer"} already
+                  holds {otherMemberships.length === 1 ? "a membership" : `${otherMemberships.length} memberships`} in other
+                  branches. You can still continue with the registration.
+                </AlertDialogDescription>
+              </div>
+            </div>
+          </AlertDialogHeader>
+
+          <div className="min-h-0 overflow-auto rounded-xl border">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-muted/60 text-left">
+                <tr>
+                  <th className="px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Branch Name</th>
+                  <th className="px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Membership Type</th>
+                  <th className="px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground whitespace-nowrap">Join Date</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {otherMemberships.map((m) => (
+                  <tr key={`${m.branch_id}-${m.membership_no}`}>
+                    <td className="px-4 py-2.5">
+                      <p className="font-medium">{m.branch_name}</p>
+                      <p className="font-mono text-xs text-muted-foreground">{m.membership_no}</p>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <p>{membershipTypeLabel(m)}</p>
+                        {m.status && <p className="text-xs text-muted-foreground">{m.membership_class} Class</p>}
+                    </td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">{formatDate(m.join_date, "---")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <AlertDialogFooter className="mt-2 shrink-0">
+            <AlertDialogAction
+              onClick={() => setIsOtherMembershipsOpen(false)}
+              className="bg-amber-600 hover:bg-amber-700 text-white"
+            >
+              Continue Registration
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Already Enrolled Dialog */}
+      <AlertDialog open={isAlreadyEnrolledOpen} onOpenChange={setIsAlreadyEnrolledOpen}>
+        <AlertDialogContent className="sm:max-w-md">
+          <AlertDialogHeader>
+            <div className="flex items-start gap-4">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-amber-100">
+                <AlertTriangle className="h-6 w-6 text-amber-600" aria-hidden="true" />
+              </div>
+              <div className="pt-0.5 text-left">
+                <AlertDialogTitle className="text-lg">Member Already Enrolled</AlertDialogTitle>
+                <AlertDialogDescription className="mt-0.5">
+                  This member is already enrolled in this bank.
+                </AlertDialogDescription>
+              </div>
+            </div>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="mt-2">
+            <AlertDialogAction onClick={() => setIsAlreadyEnrolledOpen(false)} className="min-w-24">
+              OK
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {/* Customer Not Found Dialog */}
       <AlertDialog open={isCustomerNotFoundOpen} onOpenChange={setIsCustomerNotFoundOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent className="sm:max-w-md">
           <AlertDialogHeader>
-            <AlertDialogTitle>Customer Not Found</AlertDialogTitle>
-            <AlertDialogDescription>
-              This member is not a registered customer yet. Please create a customer and try again.
-            </AlertDialogDescription>
+            <div className="flex items-start gap-4">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-amber-100">
+                <AlertCircle className="h-6 w-6 text-amber-600" />
+              </div>
+              <div className="pt-0.5">
+                <AlertDialogTitle className="text-lg">Customer Not Found</AlertDialogTitle>
+                <AlertDialogDescription className="mt-0.5">
+                  This member is not a registered customer yet. Please create a customer and try again.
+                </AlertDialogDescription>
+              </div>
+            </div>
           </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogAction onClick={() => setIsCustomerNotFoundOpen(false)}>Close</AlertDialogAction>
+          <AlertDialogFooter className="mt-2 gap-2 sm:justify-between">
+            <AlertDialogAction
+              onClick={() => setIsCustomerNotFoundOpen(false)}
+              className="bg-transparent border border-input hover:bg-accent hover:text-accent-foreground text-foreground"
+            >
+              Close
+            </AlertDialogAction>
             <AlertDialogAction
               onClick={() => {
                 setIsCustomerNotFoundOpen(false)
                 router.push("/customers")
               }}
-              className="bg-primary"
+              className="bg-amber-600 hover:bg-amber-700 text-white"
             >
               Create Customer
             </AlertDialogAction>
@@ -586,35 +1102,34 @@ export default function EnrollMemberPage() {
 
       {/* Success Dialog */}
       <AlertDialog open={isSuccessDialogOpen} onOpenChange={setIsSuccessDialogOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent className="sm:max-w-md">
           <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-green-600">
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                className="h-6 w-6"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
-              Member Created Successfully!
-            </AlertDialogTitle>
-            <AlertDialogDescription className="text-base">
-              <div className="mt-4 rounded-lg border border-green-200 bg-green-50 p-4">
-                <p className="text-sm text-green-700">New member has been enrolled with the following details:</p>
-                <p className="mt-2 text-lg font-semibold text-green-800">
-                  {"Member No: "}<span className="font-mono">{createdMemberNo}</span>
-                </p>
+            <div className="flex items-start gap-4">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-emerald-100">
+                <CheckCircle2 className="h-6 w-6 text-emerald-600" />
               </div>
-            </AlertDialogDescription>
+              <div className="pt-0.5">
+                <AlertDialogTitle className="text-lg">Member Created Successfully!</AlertDialogTitle>
+                <AlertDialogDescription className="mt-0.5">
+                  New member has been enrolled in the system.
+                </AlertDialogDescription>
+              </div>
+            </div>
           </AlertDialogHeader>
-          <AlertDialogFooter className="flex gap-2 sm:justify-end">
+
+          <div className="rounded-xl border overflow-hidden">
+            <div className="bg-muted/40 px-4 py-2.5 border-b">
+              <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+                Membership Information
+              </p>
+            </div>
+            <div className="flex items-center justify-between px-4 py-2.5 text-sm">
+              <span className="text-muted-foreground">Member No</span>
+              <span className="font-mono font-semibold">{createdMemberNo}</span>
+            </div>
+          </div>
+
+          <AlertDialogFooter className="mt-2 gap-2 sm:justify-between">
             <AlertDialogAction
               onClick={() => {
                 setIsSuccessDialogOpen(false)
@@ -629,9 +1144,9 @@ export default function EnrollMemberPage() {
                 setIsSuccessDialogOpen(false)
                 router.push(`/members/share-deposit?memberNo=${createdMemberNo}`)
               }}
-              className="bg-teal-600 hover:bg-teal-700 text-white"
+              className="gap-2 bg-amber-600 hover:bg-amber-700 text-white"
             >
-              <ArrowUpCircle className="mr-2 h-4 w-4" />
+              <ArrowUpCircle className="h-4 w-4" />
               Share Deposit
             </AlertDialogAction>
           </AlertDialogFooter>

@@ -1,34 +1,20 @@
-import { cookies } from "next/headers"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { requireRole } from "@/lib/auth/require-role"
+import { sum, toPaise, toRupees } from "@/lib/money"
+import { getCashAccounts } from "@/lib/fas/cash-position"
+import { PASSED_STATUSES } from "@/lib/porting/ledger-balances"
 
 export async function GET() {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-  const u = JSON.parse(c.value)
+  const auth = await requireRole("MANAGER")
+  if (auth instanceof NextResponse) return auth
+  const u = auth.session
   const branchId = u.branch
   const businessDate: string = u.businessDate
 
   try {
-    // ── Resolve Cash In Hand account codes ────────────────────────────────
-    const cashCodesRes = await pool.query(
-      `WITH cash_root AS (
-         SELECT accountcode
-         FROM chart_of_accounts
-         WHERE branch_id = $1
-           AND accountname ILIKE '%Cash In Hand%'
-       )
-       SELECT accountcode
-       FROM chart_of_accounts
-       WHERE branch_id = $1
-         AND (
-           accountcode IN (SELECT accountcode FROM cash_root)
-           OR parentaccountcode IN (SELECT accountcode FROM cash_root)
-         )`,
-      [branchId]
-    )
-    const cashCodes: number[] = cashCodesRes.rows.map((r: any) => Number(r.accountcode))
+    // ── Resolve Cash In Hand account codes (same lookup as the summary) ──
+    const cashCodes = (await getCashAccounts(pool, branchId)).map((a) => a.code)
 
     if (cashCodes.length === 0) {
       return NextResponse.json({ success: true, data: [] })
@@ -91,17 +77,19 @@ export async function GET() {
        LEFT JOIN staff_users su
          ON su.id = b.maker_id
        WHERE l.branch_id     = $1
-         AND l.business_date = $2::date
-         AND b.voucher_type  = 'CASH'
-         AND b.status        = 'COMPLETED'
+         AND b.business_date::date = $2::date
+         AND UPPER(TRIM(b.voucher_type)) = 'CASH'
+         AND UPPER(TRIM(b.status)) = ANY($4::text[])
          AND l.accountcode   = ANY($3::bigint[])
        ORDER BY b.batch_id, l.id`,
-      [branchId, businessDate, cashCodes]
+      [branchId, businessDate, cashCodes, PASSED_STATUSES]
     )
 
     const data = rows.map((r: any) => {
-      const isReceipt = Number(r.cash_debit) > 0  // DR Cash = money received
+      const isReceipt = toPaise(r.cash_debit) > 0  // DR Cash = money received
+      const amountPaise = toPaise(isReceipt ? r.cash_debit : r.cash_credit)
       return {
+        amountPaise,
         id: r.id,
         batchId: Number(r.batch_id),
         voucherId: Number(r.voucher_id),
@@ -110,7 +98,7 @@ export async function GET() {
         flowType: isReceipt ? "RECEIPT" : "PAYMENT",
         cashAccountCode: Number(r.cash_accountcode),
         cashAccountName: r.cash_accountname,
-        amount: isReceipt ? Number(r.cash_debit) : Number(r.cash_credit),
+        amount: toRupees(amountPaise),
         counterAccountNames: r.counter_account_names || "—",
         narration: r.narration || "—",
         makerName: r.maker_name || "N/A",
@@ -120,15 +108,17 @@ export async function GET() {
     })
 
     // ── Totals ────────────────────────────────────────────────────────────
-    const totalReceipts = data.filter((d) => d.flowType === "RECEIPT").reduce((s, d) => s + d.amount, 0)
-    const totalPayments = data.filter((d) => d.flowType === "PAYMENT").reduce((s, d) => s + d.amount, 0)
+    // Summed in exact paise; returned as rupees
+    const totalReceipts = sum(data.filter((d) => d.flowType === "RECEIPT").map((d) => d.amountPaise))
+    const totalPayments = sum(data.filter((d) => d.flowType === "PAYMENT").map((d) => d.amountPaise))
 
     return NextResponse.json({
       success: true,
       businessDate,
-      totalReceipts,
-      totalPayments,
-      data,
+      totalReceipts: toRupees(totalReceipts),
+      totalPayments: toRupees(totalPayments),
+      // amountPaise is internal; the response keeps its existing shape
+      data: data.map(({ amountPaise, ...row }) => row),
     })
   } catch (e) {
     console.error("Cash flows error:", e)

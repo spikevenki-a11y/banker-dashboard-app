@@ -1,15 +1,15 @@
+import { getSession } from "@/lib/auth/session"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
-import { cookies } from "next/headers"
+import { loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
 
 export async function GET(request: Request) {
   
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   try {
 
     
-    const session = JSON.parse(c.value)
     const branchId = session.branch
     const { searchParams } = new URL(request.url)
     // const branchId = searchParams.get("branchId") || "1"
@@ -34,7 +34,7 @@ export async function GET(request: Request) {
 
     // Get total deposits (savings + fixed deposits)
     const savingsResult = await client.query(
-      `SELECT COALESCE(SUM(clear_balance), 0) as total_savings 
+      `SELECT COALESCE(SUM(clear_balance), 0) as total_savings, COUNT(*) as savings_count
       FROM savings_accounts 
       WHERE branch_id = $1 AND account_status = 'Active'`,
       [branchId]
@@ -47,11 +47,26 @@ export async function GET(request: Request) {
       [branchId]
     )
 
+    const maturedDepositsResult = await client.query(
+      `SELECT COALESCE(SUM(clearbalance), 0) as total_deposits 
+      FROM deposit_account 
+      WHERE branch_id = $1 AND accountstatus = 5`,
+      [branchId]
+    )
+
     // Get fixed deposits count
     const fdResult = await client.query(
       `SELECT COUNT(*) as fd_count 
       FROM deposit_account 
-      WHERE branch_id = $1 AND accountstatus = 1 AND deposittype = 'FD'`,
+      WHERE branch_id = $1 AND accountstatus = 1 AND deposittype = 'TERM'`,
+      [branchId]
+    )
+    
+    // Get fixed deposits count
+    const mfdResult = await client.query(
+      `SELECT COUNT(*) as fd_count 
+      FROM deposit_account 
+      WHERE branch_id = $1 AND accountstatus = 5 AND deposittype = 'TERM'`,
       [branchId]
     )
 
@@ -68,7 +83,7 @@ export async function GET(request: Request) {
       `SELECT 
         (SELECT COUNT(*) FROM savings_transactions WHERE branch_id = $1 AND transaction_date = CURRENT_DATE) +
         (SELECT COUNT(*) FROM member_share_transactions WHERE branch_id = $1 AND business_date = CURRENT_DATE) +
-        (SELECT COUNT(*) FROM loan_transaction_details WHERE branch_id = $1 AND transaction_date = CURRENT_DATE) as today_transactions`,
+        (SELECT COUNT(*) FROM loan_transaction_details t WHERE t.branch_id = $1 AND t.transaction_date = CURRENT_DATE AND ${loanTxnNotRejectedSql("t")}) as today_transactions`,
       [branchId]
     )
 
@@ -84,20 +99,28 @@ export async function GET(request: Request) {
     const activeMembers = parseInt(membersResult.rows[0]?.active_members || "0")
     const activeLoans = parseInt(loansResult.rows[0]?.active_loans || "0")
     const totalSavings = parseFloat(savingsResult.rows[0]?.total_savings || "0")
+    const savingsCount = parseInt(savingsResult.rows[0]?.savings_count || "0")
     const totalDeposits = parseFloat(depositsResult.rows[0]?.total_deposits || "0")
+    const totalMFD = parseFloat(maturedDepositsResult.rows[0]?.total_deposits || "0")
     const fdCount = parseInt(fdResult.rows[0]?.fd_count || "0")
+    const mfdCount = parseInt(mfdResult.rows[0]?.fd_count || "0")
     const totalShares = parseFloat(shareResult.rows[0]?.total_shares || "0")
     const todayTransactions = parseInt(todayTransactionsResult.rows[0]?.today_transactions || "0")
     const pendingVouchers = parseInt(pendingVouchersResult.rows[0]?.pending_vouchers || "0")
 
     const totalDepositsAmount = totalSavings + totalDeposits
-
+    console.log("Dashboard mfd stats "+totalMFD + " and count "+mfdCount)
     return NextResponse.json({
       totalMembers,
       activeMembers,
       activeLoans,
       totalDeposits: totalDepositsAmount,
+      totalSavings,
+      savingsCount,
       fdCount,
+      mfdCount,
+      totalMFD,
+      totalFD: totalDeposits,
       totalShares,
       todayTransactions,
       pendingVouchers,

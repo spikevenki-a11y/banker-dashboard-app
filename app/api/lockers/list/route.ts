@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
+import { getSession } from "@/lib/auth/session"
 
 export async function GET(req: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const session = JSON.parse(c.value)
     const branchId = session.branch
     const url = new URL(req.url)
     const search = url.searchParams.get("search") || ""
@@ -43,7 +42,6 @@ export async function GET(req: NextRequest) {
          c.full_name AS member_name,
          l.id        AS locker_id,
          l.locker_no,
-         l.location  AS locker_location,
          lt.type_name AS locker_type,
          lt.annual_rent
        FROM locker_deposits ld

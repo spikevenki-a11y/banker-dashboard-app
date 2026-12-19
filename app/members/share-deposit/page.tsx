@@ -1,5 +1,6 @@
 "use client"
 
+import { formatDate as formatDisplayDate } from "@/lib/date-format"
 import { useState, useEffect, Suspense } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -39,19 +40,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  ArrowLeft,
-  Search,
-  Loader2,
-  CheckCircle2,
-  User,
-  CreditCard,
-  Banknote,
-  ArrowDownRight,
-  Users,
-  X,
-} from "lucide-react"
+import { ArrowLeft, Search, Loader2, CheckCircle2, CreditCard, Banknote, ArrowDownRight, Users, X, History } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
+import { formatCurrency } from "@/lib/number-format"
 
 type MemberInfo = {
   membership_id: string
@@ -74,13 +66,21 @@ type SearchResult = {
   member_type: string
 }
 
-function formatCurrency(val: number | string) {
-  return `₹${Number(val).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+type ShareTransaction = {
+  id: string
+  voucher_type: string
+  debit_amount: number
+  credit_amount: number
+  business_date: string
+  voucher_no: number
+  gl_batch_id: number
+  status: string
+  narration: string
 }
 
 function formatDate(d: string) {
   if (!d) return "---"
-  return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
+  return formatDisplayDate(d)
 }
 
 function ShareDepositContent() {
@@ -92,6 +92,13 @@ function ShareDepositContent() {
   const [memberNo, setMemberNo] = useState(initialMemberNo)
   const [isSearching, setIsSearching] = useState(false)
   const [memberInfo, setMemberInfo] = useState<MemberInfo | null>(null)
+  // Member Summary card details (shared with Loans → New Loan Application)
+  const summaryMember = useMemberSummary(memberInfo?.membership_no, memberInfo ? {
+    full_name: memberInfo.full_name,
+    membership_class: memberInfo.membership_class,
+    status: memberInfo.status,
+    mobile_no: memberInfo.phone,
+  } : undefined)
   const [searchError, setSearchError] = useState("")
 
   // Transaction form
@@ -118,15 +125,38 @@ function ShareDepositContent() {
   const [searchResults, setSearchResults] = useState<SearchResult[]>([])
   const [isPopupSearching, setIsPopupSearching] = useState(false)
 
+  // View member details popup
+
+  // Transaction history
+  const [transactions, setTransactions] = useState<ShareTransaction[]>([])
+  const [isLoadingTxns, setIsLoadingTxns] = useState(false)
+
   useEffect(() => {
     if (initialMemberNo) fetchMember(initialMemberNo)
   }, [initialMemberNo])
+
+  const fetchTransactions = async (no: string) => {
+    setIsLoadingTxns(true)
+    try {
+      const res = await fetch(
+        `/api/share/transactions?membership_no=${encodeURIComponent(no)}&type=DEPOSIT&limit=10`,
+        { credentials: "include" }
+      )
+      const data = await res.json()
+      if (res.ok) setTransactions(data.transactions || [])
+    } catch {
+      // silent
+    } finally {
+      setIsLoadingTxns(false)
+    }
+  }
 
   const fetchMember = async (no: string) => {
     if (!no.trim()) return
     setIsSearching(true)
     setSearchError("")
     setMemberInfo(null)
+    setTransactions([])
     try {
       const res = await fetch(
         `/api/memberships/share_details?membership_no=${encodeURIComponent(no.trim())}`,
@@ -146,6 +176,7 @@ function ShareDepositContent() {
         joined_date: data.joined_date || "",
         branch_id: data.branch_id || 0,
       })
+      fetchTransactions(data.membership_no)
     } catch (err: any) {
       setSearchError(err.message || "Failed to fetch member details")
     } finally {
@@ -231,6 +262,7 @@ function ShareDepositContent() {
       setSuccessMessage(`Voucher No: ${data.voucher_no} | Amount: ${formatCurrency(amt)} | Status: ${data.status}`)
       setSuccessOpen(true)
       setAmount(""); setNarration(""); setVoucherType(""); setSelectedBatch(0)
+      fetchTransactions(memberInfo.membership_no)
     } catch (e: any) {
       setFormError(e.message || "Share deposit failed. Please try again.")
     } finally {
@@ -241,13 +273,14 @@ function ShareDepositContent() {
   const handleReset = () => {
     setMemberNo(""); setMemberInfo(null); setSearchError("")
     setAmount(""); setNarration(""); setVoucherType(""); setSelectedBatch(0); setFormError("")
+    setTransactions([])
   }
 
   const isActive = memberInfo?.status?.toUpperCase() === "ACTIVE"
 
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
+      <div className="flex h-screen overflow-hidden ">
         <div className="flex flex-1 flex-col overflow-hidden">
           <main className="flex-1 overflow-y-auto bg-background p-6">
             {/* Header */}
@@ -316,7 +349,7 @@ function ShareDepositContent() {
                       {searchError && <p className="text-sm text-red-500">{searchError}</p>}
                     </div>
 
-                    {memberInfo && (
+                    {/* {memberInfo && (
                       <div className={`rounded-lg border p-4 ${isActive ? "border-teal-200 bg-teal-50/50" : "border-amber-200 bg-amber-50/50"}`}>
                         <div className="mb-3 flex items-center gap-2">
                           <CheckCircle2 className={`h-5 w-5 ${isActive ? "text-teal-600" : "text-amber-600"}`} />
@@ -352,7 +385,7 @@ function ShareDepositContent() {
                           </div>
                         </div>
                       </div>
-                    )}
+                    )} */}
                   </CardContent>
                 </Card>
 
@@ -399,7 +432,7 @@ function ShareDepositContent() {
                         <Label htmlFor="deposit-amount">Deposit Amount (INR) *</Label>
                         <Input
                           id="deposit-amount"
-                          type="number"
+                          type="amount"
                           min="0"
                           step="0.01"
                           placeholder="Enter deposit amount"
@@ -447,6 +480,87 @@ function ShareDepositContent() {
                   </CardContent>
                 </Card>
 
+                {/* Step 3: Recent Transactions */}
+                {memberInfo && (
+                  <Card>
+                    <CardHeader>
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-8 w-8 items-center justify-center rounded-full bg-teal-100 text-sm font-bold text-teal-700">
+                            3
+                          </div>
+                          <div>
+                            <CardTitle className="text-lg">Recent Transactions</CardTitle>
+                            <CardDescription>Last 10 share deposit transactions for this member</CardDescription>
+                          </div>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => fetchTransactions(memberInfo.membership_no)}
+                          disabled={isLoadingTxns}
+                          className="bg-transparent"
+                        >
+                          {isLoadingTxns ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <History className="mr-2 h-4 w-4" />}
+                          Refresh
+                        </Button>
+                      </div>
+                    </CardHeader>
+                    <CardContent>
+                      {isLoadingTxns ? (
+                        <div className="flex items-center justify-center py-8">
+                          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                        </div>
+                      ) : transactions.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center py-8 text-center">
+                          <History className="h-8 w-8 text-muted-foreground" />
+                          <p className="mt-2 text-sm text-muted-foreground">No share deposit transactions found.</p>
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead>Date</TableHead>
+                                <TableHead>Voucher</TableHead>
+                                <TableHead>Batch</TableHead>
+                                <TableHead>Narration</TableHead>
+                                <TableHead className="text-right">Amount</TableHead>
+                                <TableHead>Status</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {transactions.map((txn) => (
+                                <TableRow key={txn.id}>
+                                  <TableCell className="whitespace-nowrap text-sm">{formatDate(txn.business_date)}</TableCell>
+                                  <TableCell className="text-sm">
+                                    <Badge variant="outline">{txn.voucher_type || "---"}</Badge>
+                                    {txn.voucher_no ? <span className="ml-1 text-xs text-muted-foreground">#{txn.voucher_no}</span> : null}
+                                  </TableCell>
+                                  <TableCell className="font-mono text-sm">{txn.gl_batch_id || "---"}</TableCell>
+                                  <TableCell className="max-w-[150px] truncate text-sm">{txn.narration || "---"}</TableCell>
+                                  <TableCell className="text-right font-semibold text-teal-600">
+                                    {formatCurrency(txn.credit_amount)}
+                                  </TableCell>
+                                  <TableCell>
+                                    <Badge variant="outline" className={
+                                      txn.status === "COMPLETED" ? "border-teal-300 text-teal-700" :
+                                      txn.status === "REJECTED" ? "border-red-300 text-red-700" :
+                                      "border-amber-300 text-amber-700"
+                                    }>
+                                      {txn.status || "---"}
+                                    </Badge>
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                )}
+
                 {/* Action Buttons */}
                 <div className="flex justify-end gap-3">
                   <Button variant="outline" onClick={handleReset} className="bg-transparent">
@@ -478,40 +592,7 @@ function ShareDepositContent() {
               {/* Right Column - Summary Sidebar */}
               <div className="space-y-6">
                 {/* Member Summary */}
-                <Card>
-                  <CardHeader className="pb-3">
-                    <div className="flex items-center gap-2">
-                      <User className="h-4 w-4 text-muted-foreground" />
-                      <CardTitle className="text-sm font-medium">Member Summary</CardTitle>
-                    </div>
-                  </CardHeader>
-                  <CardContent>
-                    {memberInfo ? (
-                      <div className="space-y-3">
-                        <div>
-                          <p className="text-xs text-muted-foreground">Member Name</p>
-                          <p className="text-sm font-semibold">{memberInfo.full_name}</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-muted-foreground">Membership No</p>
-                          <p className="text-sm font-mono font-semibold">{memberInfo.membership_no}</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-muted-foreground">Status</p>
-                          <Badge variant="outline" className={isActive ? "border-teal-300 text-teal-700" : "border-amber-300 text-amber-700"}>
-                            {memberInfo.status}
-                          </Badge>
-                        </div>
-                        <div>
-                          <p className="text-xs text-muted-foreground">Member Class</p>
-                          <Badge variant="outline">{memberInfo.membership_class}</Badge>
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="text-sm text-muted-foreground">Search a member to see details</p>
-                    )}
-                  </CardContent>
-                </Card>
+                <MemberSummaryCard memberInfo={summaryMember} />
 
                 {/* Share Details */}
                 <Card>
@@ -654,7 +735,7 @@ function ShareDepositContent() {
                           <TableHead className="text-xs">{"Father's Name"}</TableHead>
                           <TableHead className="text-xs">Phone</TableHead>
                           <TableHead className="text-xs">Type</TableHead>
-                          <TableHead className="text-xs w-20">Action</TableHead>
+                          {/* <TableHead className="text-xs w-20">Action</TableHead> */}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -671,7 +752,7 @@ function ShareDepositContent() {
                             <TableCell>
                               <Badge className="text-[10px] bg-teal-100 text-teal-700">{result.member_type}</Badge>
                             </TableCell>
-                            <TableCell>
+                            {/* <TableCell>
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -680,7 +761,7 @@ function ShareDepositContent() {
                               >
                                 Select
                               </Button>
-                            </TableCell>
+                            </TableCell> */}
                           </TableRow>
                         ))}
                       </TableBody>

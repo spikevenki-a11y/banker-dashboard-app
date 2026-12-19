@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from "next/server"
 import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
+import { parseSelectedBatch, validateSelectedBatch, BatchValidationError } from "@/lib/validate-batch"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
+import { getSession } from "@/lib/auth/session"
+import { formatCurrency } from "@/lib/number-format"
 
 export async function GET(request: NextRequest) {
   try {
-    const c = (await cookies()).get("banker_session")
-    if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-    const session = JSON.parse(c.value)
+    const session = await getSession()
+    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     const branchId = session.branch
 
     const accountNumber = request.nextUrl.searchParams.get("account_number")
@@ -36,13 +38,12 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   const client = await pool.connect()
 
   try {
-    const session = JSON.parse(c.value)
     const body = await request.json()
     const businessDate = session.businessDate || new Date().toISOString().split("T")[0]
 
@@ -89,8 +90,9 @@ export async function POST(request: NextRequest) {
 
     /* --- BATCH ID --- */
     let batchId = 0
-    if (selected_batch && selected_batch !== 0) {
-      batchId = selected_batch
+    const selectedBatchId = parseSelectedBatch(selected_batch)
+    if (selectedBatchId > 0) {
+      batchId = (await validateSelectedBatch(client, selectedBatchId, session)).batch_id
     } else {
       const { rows: [batch] } = await client.query(
         `UPDATE gl_batch_sequences
@@ -118,7 +120,7 @@ export async function POST(request: NextRequest) {
 
     /* --- VOUCHER NO --- */
     let voucherNo = 0
-    if (!selected_batch || selected_batch === 0) {
+    if (selectedBatchId === 0) {
       const { rows: [voucher] } = await client.query(
         `INSERT INTO voucher_sequences (branch_id, business_date, last_voucher_no)
          VALUES ($1, $2, 1)
@@ -137,7 +139,7 @@ export async function POST(request: NextRequest) {
     }
 
     /* --- GL BATCH HEADER --- */
-    if (!selected_batch || selected_batch === 0) {
+    if (selectedBatchId === 0) {
       await client.query(
         `INSERT INTO gl_batches (
            business_date, branch_id, batch_id, voucher_id,
@@ -269,10 +271,11 @@ export async function POST(request: NextRequest) {
       batch_id: batchId,
       entries_count: processedEntries.length,
       total_amount: totalAmount,
-      message: `${processedEntries.length} other liability transaction(s) recorded. Batch: ${batchId}, Voucher: ${voucherNo}. Total: ₹${totalAmount.toLocaleString("en-IN")}`,
+      message: `${processedEntries.length} other liability transaction(s) recorded. ${voucher_type === "CASH" ? "" : `Batch: ${batchId}, `}Voucher: ${voucherNo}. Total: ${formatCurrency(totalAmount)}`,
     }, { status: 201 })
   } catch (error: any) {
     await client.query("ROLLBACK")
+    if (error instanceof BatchValidationError) return NextResponse.json({ error: error.message }, { status: error.status })
     console.error("Other Liabilities POST Transaction error:", error)
     return NextResponse.json({ error: error.message }, { status: 500 })
   } finally {

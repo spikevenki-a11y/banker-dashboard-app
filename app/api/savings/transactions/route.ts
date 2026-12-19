@@ -1,14 +1,17 @@
+import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
+import { parseSelectedBatch, validateSelectedBatch, BatchValidationError } from "@/lib/validate-batch"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
+import { formatCurrency } from "@/lib/number-format"
+import { hasPendingSavingsClosure, PENDING_CLOSURE_MESSAGE } from "@/lib/savings-closure"
+import { PASSED_STATUSES } from "@/lib/porting/ledger-balances"
 
 export async function GET(request: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const session = JSON.parse(c.value)
     const branchId = session.branch
 
     const { searchParams } = new URL(request.url)
@@ -20,23 +23,40 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Account number is required" }, { status: 400 })
     }
 
+    // ?posted=1 → only transactions whose voucher has been passed (verified), using the
+    // same passed-status list as the ledger / Day Book / Cash Book. Draft, pending,
+    // rejected and cancelled vouchers are excluded. A row with no voucher at all (e.g. a
+    // zero-balance closure, which needs none) counts only when it is itself COMPLETED.
+    // The same condition drives the list and the count, so pagination stays consistent.
+    const postedOnly = ["1", "true"].includes((searchParams.get("posted") || "").toLowerCase())
+    const params: unknown[] = [accountNumber, branchId]
+    let postedFilter = ""
+    if (postedOnly) {
+      params.push(PASSED_STATUSES)
+      postedFilter = `
+         AND (
+           (st.gl_batch_id IS NOT NULL AND UPPER(TRIM(gb.status)) = ANY($${params.length}::text[]))
+           OR (st.gl_batch_id IS NULL AND UPPER(TRIM(st.status)) = 'COMPLETED')
+         )`
+    }
+
+    const fromWhere = `
+       FROM savings_transactions st
+       LEFT JOIN gl_batches gb ON gb.branch_id = st.branch_id AND gb.batch_id = st.gl_batch_id
+       WHERE st.account_number = $1 AND st.branch_id = $2${postedFilter}`
+
     const { rows: transactions } = await pool.query(
-      `SELECT 
+      `SELECT
          st.*,
          gb.status as batch_status,
          gb.voucher_type as batch_voucher_type
-       FROM savings_transactions st
-       LEFT JOIN gl_batches gb ON gb.branch_id = st.branch_id AND gb.batch_id = st.gl_batch_id
-       WHERE st.account_number = $1 AND st.branch_id = $2
+       ${fromWhere}
        ORDER BY st.transaction_date DESC, st.created_at DESC
-       LIMIT $3 OFFSET $4`,
-      [accountNumber, branchId, limit, offset]
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset]
     )
 
-    const { rows: countResult } = await pool.query(
-      `SELECT COUNT(*) as total FROM savings_transactions WHERE account_number = $1 AND branch_id = $2`,
-      [accountNumber, branchId]
-    )
+    const { rows: countResult } = await pool.query(`SELECT COUNT(*) as total ${fromWhere}`, params)
 
     return NextResponse.json({
       transactions,
@@ -49,11 +69,10 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const session = JSON.parse(c.value)
     const body = await request.json()
     const { accountNumber, transactionType, amount, narration, voucherType, selectedBatch } = body
 
@@ -102,6 +121,11 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Account is not active" }, { status: 400 })
       }
 
+      if (await hasPendingSavingsClosure(client, accountNumber, account.branch_id)) {
+        await client.query("ROLLBACK")
+        return NextResponse.json({ error: PENDING_CLOSURE_MESSAGE(accountNumber) }, { status: 400 })
+      }
+
       let newBalance: number
       const currentBalance = parseFloat(account.available_balance)
 
@@ -122,8 +146,9 @@ export async function POST(request: NextRequest) {
 
       /* ---------------- BATCH ID ---------------- */
       let batchId = 0
-      if (selectedBatch && selectedBatch !== 0) {
-        batchId = selectedBatch
+      const selectedBatchId = parseSelectedBatch(selectedBatch)
+      if (selectedBatchId > 0) {
+        batchId = (await validateSelectedBatch(client, selectedBatchId, session)).batch_id
       } else {
         const { rows: [batch] } = await client.query(`
           UPDATE gl_batch_sequences
@@ -136,7 +161,7 @@ export async function POST(request: NextRequest) {
 
       /* ---------------- VOUCHER NO ---------------- */
       let voucherNo = 0
-      if (!selectedBatch || selectedBatch === 0) {
+      if (selectedBatchId === 0) {
         const { rows: [voucher] } = await client.query(`
           INSERT INTO voucher_sequences (branch_id, business_date, last_voucher_no)
           VALUES ($1, $2, 1)
@@ -154,7 +179,7 @@ export async function POST(request: NextRequest) {
       }
 
       /* ---------------- GL BATCH ---------------- */
-      if (!selectedBatch || selectedBatch === 0) {
+      if (selectedBatchId === 0) {
         await client.query(`
           INSERT INTO gl_batches (
             business_date, branch_id, batch_id, voucher_id,
@@ -285,7 +310,7 @@ export async function POST(request: NextRequest) {
         batch_id: batchId,
         newBalance,
         status: "PENDING_APPROVAL",
-        message: `${transactionType === "DEPOSIT" ? "Deposit" : "Withdrawal"} of ₹${Number(amount).toLocaleString("en-IN")} successful. Batch: ${batchId}, Voucher: ${voucherNo}. New balance: ₹${newBalance.toLocaleString("en-IN")}`,
+        message: `${transactionType === "DEPOSIT" ? "Deposit" : "Withdrawal"} of ${formatCurrency(amount)} successful. ${voucherType === "CASH" ? "" : `Batch: ${batchId}, `}Voucher: ${voucherNo}. New balance: ${formatCurrency(newBalance)}`,
       })
     } catch (err) {
       await client.query("ROLLBACK")
@@ -294,6 +319,7 @@ export async function POST(request: NextRequest) {
       client.release()
     }
   } catch (error: any) {
+    if (error instanceof BatchValidationError) return NextResponse.json({ error: error.message }, { status: error.status })
     console.error("Failed to process transaction:", error)
     return NextResponse.json({ error: error.message || "Failed to process transaction" }, { status: 500 })
   }

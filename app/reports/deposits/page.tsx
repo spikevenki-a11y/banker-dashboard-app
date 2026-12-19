@@ -1,6 +1,7 @@
 "use client"
 
-import { useState, useRef, Suspense } from "react"
+import { formatDate } from "@/lib/date-format"
+import { useState, useRef, useEffect, Suspense } from "react"
 import { useSearchParams, useRouter } from "next/navigation"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -9,13 +10,18 @@ import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableFooter, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ArrowLeft, Printer, Loader2, Search, PiggyBank } from "lucide-react"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { ArrowLeft, Printer, Loader2, Search, PiggyBank, FileDown } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { useBranchInfo } from "../_components/use-branch-info"
+import { openPrintWindow } from "../_components/open-print-window"
+import { downloadPdf } from "../_components/download-pdf"
+import { formatCurrency as fmt } from "@/lib/number-format"
+import { reportBackHref } from "../_components/report-origin"
+import { DEPOSIT_SCHEME_CATEGORIES, findCategory } from "@/lib/deposit-scheme-categories"
 
-const fmt = (n: number | string | null | undefined) =>
-  `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const fmtDate = (d: string | null) =>
-  d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—"
+  d ? formatDate(d) : "—"
 
 const STATUS_MAP: Record<number, { label: string; color: string }> = {
   1:  { label: "Active",            color: "border-teal-300 text-teal-700" },
@@ -36,53 +42,111 @@ function DepositsReportContent() {
   const [activeTab, setActiveTab] = useState(searchParams.get("type") || "maturity")
   const [fromDate, setFromDate] = useState("")
   const [toDate, setToDate] = useState("")
+  const [reportDate, setReportDate] = useState("")
+  const [schemeId, setSchemeId] = useState("")
+  const [schemes, setSchemes] = useState<{ scheme_id: number; scheme_name: string; category_id: number }[]>([])
+  // Deposit scheme category; narrows both the scheme list and the report
+  const [categoryId, setCategoryId] = useState(searchParams.get("category") ? String(findCategory(searchParams.get("category"))?.id ?? "all") : "all")
+  const reportSchemes = categoryId === "all" ? schemes : schemes.filter(s => String(s.category_id) === categoryId)
   const [rows, setRows] = useState<any[]>([])
   const [summary, setSummary] = useState<any>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const [fetched, setFetched] = useState(false)
   const printRef = useRef<HTMLDivElement>(null)
+  const branchInfo = useBranchInfo()
+  const openTabRef = useRef(false)
+  const [pdfLoading, setPdfLoading] = useState(false)
+
+  useEffect(() => {
+    fetch("/api/deposits/schemes", { credentials: "include" })
+      .then(r => r.json())
+      .then(d => { if (d.schemes) setSchemes(d.schemes) })
+      .catch(() => {})
+  }, [])
 
   async function fetchReport(tab = activeTab) {
+    openTabRef.current = false
     setLoading(true); setError(""); setRows([]); setSummary(null); setFetched(false)
     try {
       const p = new URLSearchParams({ type: tab })
       if (fromDate) p.set("from_date", fromDate)
       if (toDate)   p.set("to_date", toDate)
+      if (tab === "outstanding" && reportDate) p.set("report_date", reportDate)
+      if ((tab === "maturity" || tab === "outstanding") && schemeId && schemeId !== "all") {
+        p.set("scheme_id", schemeId)
+      }
+      if (categoryId !== "all") p.set("category", categoryId)
       const res = await fetch(`/api/reports/deposits?${p}`, { credentials: "include" })
       const data = await res.json()
       if (!res.ok) { setError(data.error || "Failed to load report"); return }
       setRows(data.rows || [])
       setSummary(data.summary || null)
+      openTabRef.current = true
       setFetched(true)
     } catch { setError("Network error. Please try again.") }
     finally { setLoading(false) }
   }
 
   function handleTabChange(val: string) {
+    openTabRef.current = false
     setActiveTab(val); setRows([]); setSummary(null); setFetched(false); setError("")
+    setReportDate(""); setSchemeId("")
+  }
+
+  function getDateRangeLabel() {
+    const label = getFilterLabel()
+    const cat = categoryId !== "all" ? findCategory(categoryId)?.name : undefined
+    return cat ? [`Category: ${cat}`, label].filter(Boolean).join("  ·  ") : label
+  }
+
+  function getFilterLabel() {
+    const schemeName = schemeId && schemeId !== "all"
+      ? schemes.find(s => String(s.scheme_id) === schemeId)?.scheme_name
+      : undefined
+    if (activeTab === "outstanding") {
+      const parts: string[] = []
+      if (reportDate) parts.push(`As of: ${fmtDate(reportDate)}`)
+      if (schemeName) parts.push(`Scheme: ${schemeName}`)
+      return parts.join("  ·  ")
+    }
+    if (activeTab === "maturity") {
+      const parts: string[] = [
+        [fromDate && fmtDate(fromDate), toDate && fmtDate(toDate)].filter(Boolean).join(" to ")
+      ].filter(Boolean)
+      if (schemeName) parts.push(`Scheme: ${schemeName}`)
+      return parts.join("  ·  ")
+    }
+    return [fromDate && fmtDate(fromDate), toDate && fmtDate(toDate)].filter(Boolean).join(" to ")
   }
 
   function handlePrint() {
     if (!printRef.current) return
-    const win = window.open("", "_blank", "width=1100,height=700")
-    if (!win) return
     const title = TABS.find(t => t.value === activeTab)?.label || "FD Report"
-    win.document.write(`<!DOCTYPE html><html><head><title>${title}</title><style>
-      *{box-sizing:border-box;margin:0;padding:0}body{font-family:Arial,sans-serif;padding:20px;font-size:12px}
-      h1{font-size:16px;font-weight:bold}h2{font-size:12px;color:#555;margin:4px 0 10px}
-      table{width:100%;border-collapse:collapse;margin-top:8px}
-      th,td{border:1px solid #ccc;padding:5px 8px;font-size:11px}th{background:#f0f0f0;font-weight:600}
-      tfoot td{font-weight:bold;background:#f0f0f0}.text-right{text-align:right}
-    </style></head><body>${printRef.current.innerHTML}</body></html>`)
-    win.document.close(); win.focus(); setTimeout(() => win.print(), 400)
+    openPrintWindow(title, getDateRangeLabel(), branchInfo, printRef.current.innerHTML)
   }
+
+  async function handleDownloadPdf() {
+    if (!printRef.current) return
+    setPdfLoading(true)
+    try {
+      const title = TABS.find(t => t.value === activeTab)?.label || "FD Report"
+      await downloadPdf(title, getDateRangeLabel(), branchInfo, printRef.current.innerHTML)
+    } finally { setPdfLoading(false) }
+  }
+
+  useEffect(() => {
+    if (!openTabRef.current || !fetched || !printRef.current || rows.length === 0) return
+    openTabRef.current = false
+    const title = TABS.find(t => t.value === activeTab)?.label || "FD Report"
+    openPrintWindow(title, getDateRangeLabel(), branchInfo, printRef.current.innerHTML, false)
+  }, [fetched, rows]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <DashboardWrapper>
       <div className="space-y-6 p-6">
         <div className="flex items-center gap-4">
-          <Button variant="outline" size="icon" onClick={() => router.push("/reports")} className="h-10 w-10 bg-transparent">
+          <Button variant="outline" size="icon" onClick={() => router.push(reportBackHref(searchParams.get("from")))} className="h-10 w-10 bg-transparent">
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <div>
@@ -114,14 +178,80 @@ function DepositsReportContent() {
                 {activeTab === "maturity" && !fromDate && !toDate && (
                   <p className="text-xs text-muted-foreground self-end pb-2">Defaults to next 90 days</p>
                 )}
+                <div className="space-y-1">
+                  <Label className="text-xs">Category</Label>
+                  <Select
+                    value={categoryId}
+                    onValueChange={v => {
+                      setCategoryId(v)
+                      // A scheme from another category no longer applies
+                      if (schemeId && schemeId !== "all" && v !== "all" &&
+                          String(schemes.find(s => String(s.scheme_id) === schemeId)?.category_id) !== v) setSchemeId("")
+                    }}
+                  >
+                    <SelectTrigger className="w-60">
+                      <SelectValue placeholder="All Categories" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Categories</SelectItem>
+                      {DEPOSIT_SCHEME_CATEGORIES.map(c => (
+                        <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {activeTab === "maturity" && (
+                  <div className="space-y-1">
+                    <Label className="text-xs">Scheme</Label>
+                    <Select value={schemeId} onValueChange={setSchemeId}>
+                      <SelectTrigger className="w-52">
+                        <SelectValue placeholder="All Schemes" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Schemes</SelectItem>
+                        {reportSchemes.map(s => (
+                          <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>{s.scheme_name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+                {activeTab === "outstanding" && (
+                  <>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Report Date</Label>
+                      <Input type="date" value={reportDate} onChange={e => setReportDate(e.target.value)} className="w-40" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Scheme</Label>
+                      <Select value={schemeId} onValueChange={setSchemeId}>
+                        <SelectTrigger className="w-52">
+                          <SelectValue placeholder="All Schemes" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Schemes</SelectItem>
+                          {reportSchemes.map(s => (
+                            <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>{s.scheme_name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
                 <Button onClick={() => fetchReport()} disabled={loading} className="gap-2">
                   {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
                   Generate Report
                 </Button>
                 {fetched && rows.length > 0 && (
-                  <Button variant="outline" onClick={handlePrint} className="gap-2 bg-transparent ml-auto">
-                    <Printer className="h-4 w-4" /> Print
-                  </Button>
+                  <div className="ml-auto flex gap-2">
+                    <Button variant="outline" onClick={handlePrint} className="gap-2 bg-transparent">
+                      <Printer className="h-4 w-4" /> Print
+                    </Button>
+                    <Button variant="outline" onClick={handleDownloadPdf} disabled={pdfLoading} className="gap-2 bg-transparent">
+                      {pdfLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+                      {pdfLoading ? "Generating..." : "Download PDF"}
+                    </Button>
+                  </div>
                 )}
               </div>
               {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
@@ -147,7 +277,7 @@ function DepositsReportContent() {
               <CardContent>
                 <div ref={printRef}>
                   <h1>{TABS.find(t => t.value === activeTab)?.label}</h1>
-                  <h2>{fromDate ? `From: ${fmtDate(fromDate)}` : ""}{toDate ? ` To: ${fmtDate(toDate)}` : ""}</h2>
+                  <h2>{getDateRangeLabel() || (activeTab === "maturity" && !fromDate && !toDate ? "Next 90 Days" : "")}</h2>
                   <div className="overflow-x-auto">
                     <Table>
                       <TableHeader>

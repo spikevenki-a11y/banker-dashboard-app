@@ -1,6 +1,7 @@
 "use client"
 
-import { useState, useRef, Suspense } from "react"
+import { formatDate } from "@/lib/date-format"
+import { useState, useRef, useEffect, Suspense } from "react"
 import { useSearchParams, useRouter } from "next/navigation"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -9,13 +10,17 @@ import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ArrowLeft, Printer, Loader2, Search, Wallet } from "lucide-react"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { ArrowLeft, Printer, Loader2, Search, Wallet, FileDown } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { useBranchInfo } from "../_components/use-branch-info"
+import { openPrintWindow } from "../_components/open-print-window"
+import { downloadPdf } from "../_components/download-pdf"
+import { reportBackHref } from "../_components/report-origin"
+import { formatCurrency as fmt } from "@/lib/number-format"
 
-const fmt = (n: number | string | null | undefined) =>
-  `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const fmtDate = (d: string | null) =>
-  d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—"
+  d ? formatDate(d) : "—"
 
 const TABS = [
   { value: "outstanding", label: "Outstanding Balances" },
@@ -29,56 +34,97 @@ function SavingsReportContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [activeTab, setActiveTab] = useState(searchParams.get("type") || "outstanding")
+  // Opened from a module's Reports page (e.g. Savings › Reports) → Back returns there; otherwise to /reports
+  const backHref = reportBackHref(searchParams.get("from"))
   const [fromDate, setFromDate] = useState("")
   const [toDate, setToDate] = useState("")
   const [accountNumber, setAccountNumber] = useState("")
+  const [reportDate, setReportDate] = useState("")
+  const [schemeId, setSchemeId] = useState("")
+  const [schemes, setSchemes] = useState<{ scheme_id: number; scheme_name: string }[]>([])
   const [rows, setRows] = useState<any[]>([])
   const [summary, setSummary] = useState<any>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const [fetched, setFetched] = useState(false)
   const printRef = useRef<HTMLDivElement>(null)
+  const branchInfo = useBranchInfo()
+  const openTabRef = useRef(false)
+  const [pdfLoading, setPdfLoading] = useState(false)
+
+  useEffect(() => {
+    fetch("/api/savings/schemes", { credentials: "include" })
+      .then(r => r.json())
+      .then(d => { if (d.schemes) setSchemes(d.schemes) })
+      .catch(() => {})
+  }, [])
 
   async function fetchReport(tab = activeTab) {
     if (tab === "statement" && !accountNumber.trim()) {
       setError("Please enter an account number"); return
     }
+    openTabRef.current = false
     setLoading(true); setError(""); setRows([]); setSummary(null); setFetched(false)
     try {
       const p = new URLSearchParams({ type: tab })
       if (fromDate) p.set("from_date", fromDate)
       if (toDate)   p.set("to_date", toDate)
       if (tab === "statement") p.set("account_number", accountNumber.trim())
+      if (tab === "outstanding") {
+        if (reportDate) p.set("report_date", reportDate)
+        if (schemeId && schemeId !== "all") p.set("scheme_id", schemeId)
+      }
       const res = await fetch(`/api/reports/savings?${p}`, { credentials: "include" })
       const data = await res.json()
       if (!res.ok) { setError(data.error || "Failed to load report"); return }
       setRows(data.rows || [])
       setSummary(data.summary || null)
+      openTabRef.current = true
       setFetched(true)
     } catch { setError("Network error. Please try again.") }
     finally { setLoading(false) }
   }
 
   function handleTabChange(val: string) {
+    openTabRef.current = false
     setActiveTab(val); setRows([]); setSummary(null); setFetched(false); setError("")
+    setReportDate(""); setSchemeId("")
+  }
+
+  function getDateRangeLabel() {
+    if (activeTab === "outstanding") {
+      const parts: string[] = []
+      if (reportDate) parts.push(`As of: ${fmtDate(reportDate)}`)
+      const schemeName = schemeId && schemeId !== "all"
+        ? schemes.find(s => String(s.scheme_id) === schemeId)?.scheme_name
+        : undefined
+      if (schemeName) parts.push(`Scheme: ${schemeName}`)
+      return parts.join("  ·  ")
+    }
+    return [fromDate && fmtDate(fromDate), toDate && fmtDate(toDate)].filter(Boolean).join(" to ")
   }
 
   function handlePrint() {
     if (!printRef.current) return
-    const win = window.open("", "_blank", "width=1100,height=700")
-    if (!win) return
     const title = TABS.find(t => t.value === activeTab)?.label || "Savings Report"
-    win.document.write(`<!DOCTYPE html><html><head><title>${title}</title><style>
-      *{box-sizing:border-box;margin:0;padding:0}body{font-family:Arial,sans-serif;padding:20px;font-size:12px;color:#111}
-      h1{font-size:16px;font-weight:bold}h2{font-size:12px;color:#555;margin:4px 0 10px}
-      table{width:100%;border-collapse:collapse;margin-top:8px}
-      th,td{border:1px solid #ccc;padding:5px 8px;font-size:11px}th{background:#f0f0f0;font-weight:600}
-      tfoot td{font-weight:bold;background:#f0f0f0}.text-right{text-align:right}
-      .summary{display:flex;gap:16px;margin-bottom:12px}.sum-box{border:1px solid #ccc;padding:6px 10px;border-radius:4px}
-      .sum-label{font-size:10px;color:#666}.sum-val{font-size:13px;font-weight:bold}
-    </style></head><body>${printRef.current.innerHTML}</body></html>`)
-    win.document.close(); win.focus(); setTimeout(() => win.print(), 400)
+    openPrintWindow(title, getDateRangeLabel(), branchInfo, printRef.current.innerHTML)
   }
+
+  async function handleDownloadPdf() {
+    if (!printRef.current) return
+    setPdfLoading(true)
+    try {
+      const title = TABS.find(t => t.value === activeTab)?.label || "Savings Report"
+      await downloadPdf(title, getDateRangeLabel(), branchInfo, printRef.current.innerHTML)
+    } finally { setPdfLoading(false) }
+  }
+
+  useEffect(() => {
+    if (!openTabRef.current || !fetched || !printRef.current || rows.length === 0) return
+    openTabRef.current = false
+    const title = TABS.find(t => t.value === activeTab)?.label || "Savings Report"
+    openPrintWindow(title, getDateRangeLabel(), branchInfo, printRef.current.innerHTML, false)
+  }, [fetched, rows]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const tabLabel = TABS.find(t => t.value === activeTab)?.label || ""
 
@@ -86,7 +132,7 @@ function SavingsReportContent() {
     <DashboardWrapper>
       <div className="space-y-6 p-6">
         <div className="flex items-center gap-4">
-          <Button variant="outline" size="icon" onClick={() => router.push("/reports")} className="h-10 w-10 bg-transparent">
+          <Button variant="outline" size="icon" onClick={() => router.push(backHref)} className="h-10 w-10 bg-transparent">
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <div>
@@ -103,6 +149,28 @@ function SavingsReportContent() {
           <Card className="mt-4">
             <CardContent className="pt-4">
               <div className="flex flex-wrap items-end gap-4">
+                {activeTab === "outstanding" && (
+                  <>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Report Date</Label>
+                      <Input type="date" value={reportDate} onChange={e => setReportDate(e.target.value)} className="w-40" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Scheme</Label>
+                      <Select value={schemeId} onValueChange={setSchemeId}>
+                        <SelectTrigger className="w-52">
+                          <SelectValue placeholder="All Schemes" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Schemes</SelectItem>
+                          {schemes.map(s => (
+                            <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>{s.scheme_name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
                 {activeTab === "statement" && (
                   <div className="space-y-1">
                     <Label className="text-xs">Account Number *</Label>
@@ -132,9 +200,15 @@ function SavingsReportContent() {
                   Generate Report
                 </Button>
                 {fetched && rows.length > 0 && (
-                  <Button variant="outline" onClick={handlePrint} className="gap-2 bg-transparent ml-auto">
-                    <Printer className="h-4 w-4" /> Print
-                  </Button>
+                  <div className="ml-auto flex gap-2">
+                    <Button variant="outline" onClick={handlePrint} className="gap-2 bg-transparent">
+                      <Printer className="h-4 w-4" /> Print
+                    </Button>
+                    <Button variant="outline" onClick={handleDownloadPdf} disabled={pdfLoading} className="gap-2 bg-transparent">
+                      {pdfLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+                      {pdfLoading ? "Generating..." : "Download PDF"}
+                    </Button>
+                  </div>
                 )}
               </div>
               {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
@@ -152,6 +226,7 @@ function SavingsReportContent() {
               <CardContent>
                 <div ref={printRef}>
                   <h1>{tabLabel}</h1>
+                  {getDateRangeLabel() && <h2>{getDateRangeLabel()}</h2>}
                   {summary?.account && (
                     <div className="summary">
                       {[

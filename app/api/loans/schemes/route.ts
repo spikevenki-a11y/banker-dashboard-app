@@ -1,14 +1,13 @@
+import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
 
 // GET: Fetch all loan schemes
 export async function GET(request: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const session = JSON.parse(c.value)
     const branchId = session.branch
 
     const { searchParams } = new URL(request.url)
@@ -17,7 +16,7 @@ export async function GET(request: NextRequest) {
 
     let query = `
       SELECT * FROM loan_schemes 
-      WHERE (branch_id = $1 OR branch_id = 23108001)
+      WHERE branch_id = $1
     `
     const params: any[] = [branchId]
 

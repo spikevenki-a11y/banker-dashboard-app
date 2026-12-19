@@ -1,5 +1,7 @@
 "use client"
 
+import { popup } from "@/lib/popup"
+import { formatDate } from "@/lib/date-format"
 import { Badge } from "@/components/ui/badge"
 
 import { TableCell } from "@/components/ui/table"
@@ -19,7 +21,6 @@ import { Camera, PenTool } from "lucide-react"
 
 import { useState, useEffect } from "react"
 import { useAuth } from "@/lib/auth-context"
-import { createClient } from "@/lib/supabase/client"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -45,6 +46,7 @@ import {
   PiggyBank,
   XCircle,
   Plus,
+  Fingerprint,
 } from "lucide-react"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 import {
@@ -58,6 +60,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useRouter } from "next/navigation";
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 // import router, { useRouter } from "next/router"
 
 
@@ -385,14 +388,14 @@ export default function MembersPage() {
       setMemberFieldsReadOnly(true)
     } catch (e: any) {
       console.log(e.message)
-      alert("Failed to create member: " + e.message)
+      popup.error("Failed to create member: " + e.message)
     } finally {
       setIsSubmitting(false)
     }
   }
   const handleAadhaarSearch = async () => {
     if (!newMember.aadhaar_no || newMember.aadhaar_no.length < 12) {
-      alert("Please enter a valid 12-digit Aadhaar number")
+      popup.warning("Please enter a valid 12-digit Aadhaar number")
       return
     }
 
@@ -440,7 +443,7 @@ export default function MembersPage() {
       console.log("Aadhaar lookup completed.",newMember)
     } catch (error) {
       console.error("[v0] Aadhaar lookup error:", error)
-      alert("Failed to lookup customer. Please try again.")
+      popup.error("Failed to lookup customer. Please try again.")
     } finally {
       setIsSearching(false)
     }
@@ -494,7 +497,7 @@ export default function MembersPage() {
     console.log("Submitting share deposit...")
     if(!shareDepositMemberNo || !voucherType || !shareAmount) {
       setFormError("Please fill in all required fields")
-      alert("Please fill in all required fields")
+      popup.warning("Please fill in all required fields")
     }
     if (!shareDepositMemberNo) {
       setFormError("Membership number is required")
@@ -547,7 +550,7 @@ export default function MembersPage() {
         }
 
         /* ---------- SUCCESS ---------- */
-        alert(
+        popup.success(
           `Share deposit saved successfully.\nVoucher No: ${data.voucher_no}\nStatus: ${data.status}`
         )
       }else if(transactionType=="Share Withdrawal"){
@@ -575,7 +578,7 @@ export default function MembersPage() {
         }
 
         /* ---------- SUCCESS ---------- */
-        alert(
+        popup.success(
           `Share deposit saved successfully.\nVoucher No: ${data.voucher_no}\nStatus: ${data.status}`
         )
 
@@ -688,8 +691,8 @@ export default function MembersPage() {
 
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="">
+        <div className="">
           <main className="flex-1 overflow-y-auto bg-background p-6">
             <div className="mb-6 flex items-center justify-between">
               <div>
@@ -697,14 +700,18 @@ export default function MembersPage() {
                 <p className="text-muted-foreground">
                   {user?.role === "admin"
                     ? "All branches - Manage customer accounts and member operations"
-                    : `${user?.branch || "Your branch"} - Manage customer accounts and member operations`}
+                    : `${user?.branch || "Your branch"} - Manage membership details`}
+                    {/* : `${user?.branch || "Your branch"} - Manage customer accounts and member operations`} */}
                 </p>
               </div>
-              <Button onClick={() => router.push("/customers")}
-                className="gap-2">
-                <Plus className="h-4 w-4" />
-                Create Customer
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <ModuleReportsButton href="/members/reports" />
+                <Button onClick={() => router.push("/customers")}
+                  className="gap-2">
+                  <Plus className="h-4 w-4" />
+                  Create Customer
+                </Button>
+              </div>
             </div>
 
             <div className="mb-6 grid gap-4 md:grid-cols-3">
@@ -734,7 +741,7 @@ export default function MembersPage() {
                 </CardHeader>
                 <CardContent>
                   <CardTitle className="text-lg">View Member</CardTitle>
-                  <CardDescription className="mt-1">View Member details</CardDescription>
+                  <CardDescription className="mt-1">View or Modify Member details</CardDescription>
                 </CardContent>
               </Card>
               
@@ -795,6 +802,21 @@ export default function MembersPage() {
                 <CardContent>
                   <CardTitle className="text-lg">Member Closure</CardTitle>
                   <CardDescription className="mt-1">Close member account</CardDescription>
+                </CardContent>
+              </Card>
+
+              <Card
+                className="cursor-pointer transition-all hover:shadow-lg hover:border-indigo-500"
+                onClick={() => router.push("/members/ekyc")}
+              >
+                <CardHeader className="pb-3">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-indigo-50">
+                    <Fingerprint className="h-6 w-6 text-indigo-600" />
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <CardTitle className="text-lg">eKYC</CardTitle>
+                  <CardDescription className="mt-1">Verify member identity electronically</CardDescription>
                 </CardContent>
               </Card>
             </div>
@@ -892,7 +914,7 @@ export default function MembersPage() {
                                 {member.membership_class === "A" ? "Class A" : member.membership_class === "B" ? "Class B" : member.membership_class || "---"}
                               </Badge>
                             </TableCell>
-                            <TableCell className="whitespace-nowrap text-sm">{member.join_date || "---"}</TableCell>
+                            <TableCell className="whitespace-nowrap text-sm">{formatDate(member.join_date, "---")}</TableCell>
                             <TableCell>
                               <Badge
                                 variant={member.status?.toUpperCase() === "ACTIVE" ? "default" : "secondary"}
@@ -997,7 +1019,7 @@ export default function MembersPage() {
                           </div>
                           <div>
                             <Label className="text-muted-foreground">Member Since</Label>
-                            <p className="font-medium">{selectedMember.joined_date}</p>
+                            <p className="font-medium">{formatDate(selectedMember.joined_date)}</p>
                           </div>
                         </div>
                         <div>

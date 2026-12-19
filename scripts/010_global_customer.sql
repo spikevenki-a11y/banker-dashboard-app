@@ -1,4 +1,3 @@
-
 create table public.customers (
   id uuid not null default gen_random_uuid (),
   customer_code character(8) not null,
@@ -18,6 +17,13 @@ create table public.customers (
   occupation character varying null,
   qualification character varying null,
   qualification_details character varying null,
+  alt_mobile_no character varying(15) null,
+  mobile_no character varying(15) null,
+  branch_id numeric null,
+  dccbaccountnumber text null,
+  religion character varying(50) null,
+  annual_income numeric(15, 2) null,
+  dccb_branch character varying(100) null,
   constraint customers_pkey primary key (id),
   constraint customers_customer_code_key unique (customer_code),
   constraint customers_gender_check check (
@@ -72,3 +78,6 @@ where
 create unique INDEX IF not exists unique_dl_no_not_null on public.customer_kycdetails using btree (driving_license_no) TABLESPACE pg_default
 where
   (driving_license_no is not null);
+
+ALTER TABLE public.customer_kycdetails
+ADD COLUMN ration_card_type character varying(20) NULL;

@@ -1,5 +1,6 @@
 "use client"
 
+import { formatDate, formatDateTime } from "@/lib/date-format"
 import { useState, useCallback, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import {
@@ -58,6 +59,7 @@ import {
   PlayCircle,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { formatAmount, formatAmount as fmt } from "@/lib/number-format"
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -162,20 +164,14 @@ const STEPS: { key: string; label: string; description: string }[] = [
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
-const fmt = (n: number) =>
-  new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n)
-
 const fmtDate = (d: string | null) =>
   d
-    ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
+    ? formatDate(d)
     : "—"
 
 const fmtDateTime = (d: string | null) =>
   d
-    ? new Date(d).toLocaleString("en-IN", {
-        day: "2-digit", month: "short", year: "numeric",
-        hour: "2-digit", minute: "2-digit",
-      })
+    ? formatDateTime(d)
     : "—"
 
 function StatusBadge({ status }: { status: string }) {
@@ -431,8 +427,8 @@ export default function DayEndPage() {
 
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="">
+        <div className="">
           <main className="flex-1 overflow-y-auto bg-background p-6">
 
             {/* Header */}
@@ -958,9 +954,7 @@ export default function DayEndPage() {
                                     <TableCell className="font-mono text-xs font-semibold">{v.batchId}</TableCell>
                                     <TableCell className="font-mono text-xs">{v.voucherId}</TableCell>
                                     <TableCell className="text-xs">
-                                      {new Date(v.businessDate).toLocaleDateString("en-IN", {
-                                        day: "2-digit", month: "short", year: "numeric",
-                                      })}
+                                      {formatDate(v.businessDate)}
                                     </TableCell>
                                     <TableCell>
                                       <Badge variant="outline" className="text-[10px]">{v.voucherType}</Badge>
@@ -972,10 +966,10 @@ export default function DayEndPage() {
                                       )}
                                     </TableCell>
                                     <TableCell className="text-right font-mono text-xs text-red-600">
-                                      {new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2 }).format(v.totalDebit)}
+                                      {formatAmount(v.totalDebit)}
                                     </TableCell>
                                     <TableCell className="text-right font-mono text-xs text-green-600">
-                                      {new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2 }).format(v.totalCredit)}
+                                      {formatAmount(v.totalCredit)}
                                     </TableCell>
                                     <TableCell className="pr-6">
                                       {isBalanced ? (

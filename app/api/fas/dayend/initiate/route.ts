@@ -1,6 +1,6 @@
-import { cookies } from "next/headers"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { requireRole } from "@/lib/auth/require-role"
 
 const ALL_STEPS = [
   "SAVINGS_ACCRUAL",
@@ -14,10 +14,11 @@ const ALL_STEPS = [
 ] as const
 
 export async function POST() {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-  const u = JSON.parse(c.value)
+  console.log("Initiating day-end process...")
+  const auth = await requireRole("MANAGER")
+  console.log("Authentication result:", auth)
+  if (auth instanceof NextResponse) return auth
+  const u = auth.session
   console.log("User session data:", u)
   const branchId = u.branch
   const businessDate: string = u.businessDate

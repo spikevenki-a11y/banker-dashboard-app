@@ -1,5 +1,7 @@
 "use client"
 
+import { popup } from "@/lib/popup"
+import { formatDate } from "@/lib/date-format"
 import { useState, useEffect, useRef, useCallback } from "react"
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -12,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea"
 import {
   AlertDialog,
   AlertDialogAction,
+  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -22,10 +25,23 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
   ArrowLeft, Search, Loader2, CheckCircle2, Calculator,
-  FileText, Users, IndianRupee, Clock, ChevronRight,
-  Upload, ImageIcon, X, Camera, RefreshCw,
+  FileText, Users, IndianRupee, Clock, ChevronRight, AlertCircle,
+  Upload, ImageIcon, X, Camera, RefreshCw, Printer,
 } from "lucide-react"
+import { useAuth } from "@/lib/auth-context"
+import { printLtLoanApplication } from "@/lib/print/print-lt-loan-application"
+import { printLoanApplication } from "@/lib/print/print-loan-application"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { MemberSummaryCard } from "@/components/member-summary-card"
+import { MemberSearchDialog } from "@/components/member-search-dialog"
+import { LoanSchemeDetailsCard, type LoanSchemeDetails } from "@/components/loan-scheme-details-card"
+import {
+  getEcDateError, getEcYearsError, calculateEcYears, calculatePropertyMaxSanctionAmount, PATTA_NO_MAX_LENGTH,
+} from "@/lib/land-security"
+import { calculateAge, getSchemeAgeError } from "@/lib/member-age"
+import { calculateMaxSanctionAmount } from "@/lib/gold-guideline"
+import { formatCurrency } from "@/lib/number-format"
+import { getLoanSecurityError, getSecurityValue } from "@/lib/loan-security-value"
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -41,6 +57,7 @@ type MemberInfo = {
   aadhaar_no: string
   customer_code: string
   gender: string
+  ledger_folio_number: string
 }
 
 type LoanScheme = {
@@ -56,6 +73,8 @@ type LoanScheme = {
   processing_fee_percent: number
   collateral_required: boolean
   scheme_status: string
+  minimum_age?: number | string | null
+  maximum_age?: number | string | null
 }
 
 type EMISchedule = {
@@ -80,6 +99,14 @@ type MemberDepositAccount = {
   maturityAmount: number | null
   interestRate: number
   periodMonths: number | null
+}
+
+type Appraiser = {
+  appraiser_id: number
+  appraiser_code: string
+  appraiser_name: string
+  license_no: string | null
+  license_valid_till: string | null
 }
 
 type GoldItem = {
@@ -127,6 +154,7 @@ type SecurityForm = {
   property_type: string
   ownership_type: string
   survey_no: string
+  patta_no: string
   owner_name: string
   address_line1: string
   city: string
@@ -144,6 +172,12 @@ type SecurityForm = {
   title_clear: boolean
   legal_opinion_by: string
   legal_opinion_date: string
+  // Land only
+  ec_date_from: string
+  ec_date_to: string
+  vao_details: string
+  revenue_village: string
+  ec_years_obtained: string
   // Vehicle
   vehicle_type: string
   vehicle_registration_no: string
@@ -183,6 +217,13 @@ type SecurityForm = {
   policy_maturity_date: string
   assignment_done: boolean
   assignee_name: string
+  // Personal Surety
+  surety_membership_no: string
+  surety_customer_code: string
+  surety_name: string
+  surety_mobile_no: string
+  surety_annual_income: string
+  surety_eligible_security_amount: string
 }
 
 const emptySecurityForm: SecurityForm = {
@@ -191,11 +232,12 @@ const emptySecurityForm: SecurityForm = {
   stone_weight_grams: "0", net_weight_grams: "", packet_no: "", appraiser_name: "",
   appraiser_license_no: "", appraisal_date: "", gold_rate_per_gram: "", gold_rate_date: "",
   market_value: "", storage_location: "",
-  property_type: "", ownership_type: "OWNED", survey_no: "", owner_name: "", address_line1: "",
+  property_type: "", ownership_type: "OWNED", survey_no: "", patta_no: "", owner_name: "", address_line1: "",
   city: "", district: "", state_name: "", pincode: "", land_area_sqft: "", land_area_acres: "",
   built_up_area_sqft: "", registration_no: "", registration_date: "", document_type: "",
   guideline_value: "", encumbrance_cert_date: "", title_clear: false,
   legal_opinion_by: "", legal_opinion_date: "",
+  ec_date_from: "", ec_date_to: "", vao_details: "", revenue_village: "", ec_years_obtained: "",
   vehicle_type: "FOUR_WHEELER", vehicle_registration_no: "", chassis_no: "", engine_no: "",
   manufacturer: "", model: "", year_of_manufacture: "", vehicle_registration_date: "",
   rc_book_held: false, insurance_policy_no: "", insurance_expiry: "", purchase_price: "",
@@ -206,12 +248,15 @@ const emptySecurityForm: SecurityForm = {
   policy_no: "", policy_type: "LIFE", insurer_name: "", insured_name: "", sum_assured: "",
   surrender_value: "", surrender_value_date: "", premium_amount: "", premium_frequency: "ANNUAL",
   policy_start_date: "", policy_maturity_date: "", assignment_done: false, assignee_name: "",
+  surety_membership_no: "", surety_customer_code: "", surety_name: "", surety_mobile_no: "",
+  surety_annual_income: "", surety_eligible_security_amount: "",
 }
 
 // ── Component ────────────────────────────────────────────────────────────────
 
 export default function LoanApplicationPage() {
   const router = useRouter()
+  const { user } = useAuth()
 
   // Member lookup
   const [membershipNo, setMembershipNo] = useState("")
@@ -219,40 +264,65 @@ export default function LoanApplicationPage() {
   const [memberInfo, setMemberInfo] = useState<MemberInfo | null>(null)
   const [memberError, setMemberError] = useState("")
 
-  // Member search popup
+  // Member search popup (shared with Savings → Open Account)
   const [searchDialogOpen, setSearchDialogOpen] = useState(false)
-  const [searchMemberNo, setSearchMemberNo] = useState("")
-  const [searchMemberName, setSearchMemberName] = useState("")
-  const [searchFatherName, setSearchFatherName] = useState("")
-  const [searchAadhaar, setSearchAadhaar] = useState("")
-  const [searchResults, setSearchResults] = useState<MemberInfo[]>([])
-  const [isPopupSearching, setIsPopupSearching] = useState(false)
 
   // Schemes
   const [schemes, setSchemes] = useState<LoanScheme[]>([])
+  const [selectedLoanType, setSelectedLoanType] = useState("")
   const [selectedSchemeId, setSelectedSchemeId] = useState("")
   const [loadingSchemes, setLoadingSchemes] = useState(true)
+
+  // Appraisers (Settings → Management → Manage Appraiser Details)
+  const [appraisers, setAppraisers] = useState<Appraiser[]>([])
+  const [loadingAppraisers, setLoadingAppraisers] = useState(true)
+  // "select" = gold security submitted without an appraiser, "create" = no usable appraiser exists
+  const [appraiserPopup, setAppraiserPopup] = useState<"select" | "create" | null>(null)
 
   // Form fields
   const [applicationDate, setApplicationDate] = useState("")
   const [loanAmount, setLoanAmount] = useState("")
-  const [tenureMonths, setTenureMonths] = useState("")
   const [interestRate, setInterestRate] = useState("")
-  const [guarantorName, setGuarantorName] = useState("")
-  const [guarantorMembership, setGuarantorMembership] = useState("")
   const [remarks, setRemarks] = useState("")
 
+
   // EMI calculation
-  const [emiSchedule, setEmiSchedule] = useState<EMISchedule[]>([])
-  const [isCalculating, setIsCalculating] = useState(false)
-  const [emiAmount, setEmiAmount] = useState<number | null>(null)
-  const [totalInterest, setTotalInterest] = useState<number | null>(null)
-  const [totalPayment, setTotalPayment] = useState<number | null>(null)
 
   // Submit
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [successOpen, setSuccessOpen] = useState(false)
   const [createdApplicationNo, setCreatedApplicationNo] = useState("")
+  // Snapshot of the submitted application for "Print Application Form" in the success popup
+  const [printOpts, setPrintOpts] = useState<Parameters<typeof printLtLoanApplication>[0] | null>(null)
+  // Land security prints the LT/MT form from printOpts (unchanged); every other security
+  // type prints its own form, loaded from the saved application
+  const [printIsLand, setPrintIsLand] = useState(false)
+  const [printApplicationId, setPrintApplicationId] = useState<number | string | null>(null)
+  const [isPrinting, setIsPrinting] = useState(false)
+
+  const userFullName = ((user as any)?.fullName as string | undefined) ?? ""
+
+  const handlePrintApplicationForm = async () => {
+    if (!printOpts) return
+    setIsPrinting(true)
+    try {
+      if (printIsLand) {
+        await printLtLoanApplication({ ...printOpts, generatedBy: userFullName })
+      } else if (printApplicationId == null) {
+        popup.error("The application number is not available for printing.")
+      } else {
+        await printLoanApplication({
+          loanApplicationId: printApplicationId,
+          branchName: printOpts.branchName,
+          generatedBy: userFullName,
+        })
+      }
+    } catch (e: any) {
+      popup.error(e?.message || "Failed to print the application form")
+    } finally {
+      setIsPrinting(false)
+    }
+  }
 
   // Loan purposes
   const [purposes, setPurposes] = useState<any[]>([])
@@ -261,9 +331,17 @@ export default function LoanApplicationPage() {
   // Loan securities
   const [securities, setSecurities] = useState<any[]>([])
   const [selectedSecurityId, setSelectedSecurityId] = useState("")
+  const [securityTypeError, setSecurityTypeError] = useState("")
   const [securityForm, setSecurityForm] = useState<SecurityForm>(emptySecurityForm)
   const [memberDepositAccounts, setMemberDepositAccounts] = useState<MemberDepositAccount[]>([])
   const [loadingDepositAccounts, setLoadingDepositAccounts] = useState(false)
+
+  // Personal Surety (13) — surety member lookup
+  const [isSuretySearching, setIsSuretySearching] = useState(false)
+  const [suretyError, setSuretyError] = useState("")
+  // Show Land EC errors once the user has tried to submit
+  const [showLandErrors, setShowLandErrors] = useState(false)
+  const [suretySearchOpen, setSuretySearchOpen] = useState(false)
 
   // Gold item-by-item tracking
   const [goldItems, setGoldItems] = useState<GoldItem[]>([])
@@ -282,13 +360,48 @@ export default function LoanApplicationPage() {
   const streamRef = useRef<MediaStream | null>(null)
 
   const sf = (key: keyof SecurityForm, value: any) =>
-    setSecurityForm((prev) => ({ ...prev, [key]: value }))
+    setSecurityForm((prev) => {
+      const next = { ...prev, [key]: value }
+      // No. of Years EC Obtained follows the EC period
+      if (key === "ec_date_from" || key === "ec_date_to") {
+        const years = calculateEcYears(next.ec_date_from, next.ec_date_to)
+        next.ec_years_obtained = years === null ? "" : String(years)
+      }
+      return next
+    })
+
+  // Gold Details date fields default to the branch business date, editable afterwards
+  const defaultSecurityForm = (): SecurityForm => ({
+    ...emptySecurityForm,
+    appraisal_date: applicationDate,
+    gold_rate_date: applicationDate,
+    valuation_date: applicationDate,
+  })
 
   const sfDraft = (key: keyof GoldItem, value: string) =>
     setGoldItemDraft((prev) => ({ ...prev, [key]: value }))
 
+  // Pieces / Gross Weight / Disallowed Weight accept only 0 or positive values
+  const blockNonNumericKeys = (integer: boolean) => (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (["-", "+", "e", "E"].includes(e.key) || (integer && e.key === ".")) e.preventDefault()
+  }
+  const toNonNegative = (value: string, integer = false) => {
+    if (integer) return value.replace(/\D/g, "")
+    const [whole, ...fraction] = value.replace(/[^\d.]/g, "").split(".")
+    return fraction.length ? `${whole}.${fraction.join("")}` : whole
+  }
+  const isNegative = (value: string) => parseFloat(value) < 0
+  const hasNegativeGoldValue = (item: GoldItem) =>
+    isNegative(item.number_of_pieces) || isNegative(item.gross_weight_grams) || isNegative(item.stone_weight_grams)
+  // Disallowed weight must be strictly less than gross weight
+  const DISALLOWED_WEIGHT_MSG = "Disallowed weight must be less than gross weight."
+  const isDisallowedWeightInvalid = (item: GoldItem) =>
+    item.gross_weight_grams !== "" &&
+    (parseFloat(item.stone_weight_grams) || 0) >= (parseFloat(item.gross_weight_grams) || 0)
+
   const handleAddGoldItem = () => {
     if (!goldItemDraft.ornament_name.trim() || !goldItemDraft.gross_weight_grams) return
+    if (hasNegativeGoldValue(goldItemDraft) || isDisallowedWeightInvalid(goldItemDraft)) return
     const gross = parseFloat(goldItemDraft.gross_weight_grams) || 0
     const stone = parseFloat(goldItemDraft.stone_weight_grams) || 0
     const net = Math.max(0, gross - stone)
@@ -396,19 +509,36 @@ export default function LoanApplicationPage() {
 
   useEffect(() => {
     fetchSchemes()
+    fetchAppraisers()
     getLoginDate()
   }, [])
 
   const selectedScheme = schemes.find((s) => String(s.scheme_id) === selectedSchemeId)
 
+  // Member's age as of the application date, checked against the selected scheme's age limits.
+  // Recomputed whenever the member or the scheme changes.
+  const memberAge = memberInfo && applicationDate ? calculateAge(memberInfo.date_of_birth, applicationDate) : null
+  const schemeAgeError = memberInfo && selectedScheme && applicationDate
+    ? getSchemeAgeError(memberAge, selectedScheme.minimum_age, selectedScheme.maximum_age, selectedScheme.scheme_name)
+    : ""
+
+  // Loan types come from the loan_type of the schemes loaded from loan_schemes
+  const loanTypes = Array.from(new Set(schemes.map((s) => s.loan_type).filter(Boolean))).sort()
+  const filteredSchemes = schemes.filter((s) => s.loan_type === selectedLoanType)
+
+  // Changing the loan type clears the scheme and everything loaded for it
+  const handleLoanTypeChange = (type: string) => {
+    setSelectedLoanType(type)
+    setSelectedSchemeId(""); setInterestRate("")
+    setPurposes([]); setSelectedPurposeId("")
+    setSecurities([]); setSelectedSecurityId(""); setSecurityTypeError(""); setSecurityForm(emptySecurityForm)
+    setGoldItems([]); setGoldItemDraft(emptyGoldItem); setSuretyError("")
+  }
+
   useEffect(() => {
     if (selectedScheme) setInterestRate(String(selectedScheme.interest_rate))
   }, [selectedScheme])
 
-  useEffect(() => {
-    if (loanAmount && tenureMonths && interestRate) calculateEMI()
-    else { setEmiAmount(null); setTotalInterest(null); setTotalPayment(null); setEmiSchedule([]) }
-  }, [loanAmount, tenureMonths, interestRate])
 
   // Gold item totals → propagate to securityForm summary fields
   useEffect(() => {
@@ -458,36 +588,92 @@ export default function LoanApplicationPage() {
     }
   }
 
+  async function fetchAppraisers() {
+    try {
+      const res = await fetch("/api/settings/appraisers?status=ACTIVE", { credentials: "include" })
+      const data = await res.json()
+      if (res.ok) setAppraisers(data.appraisers || [])
+    } catch (e) {
+      console.error("Failed to fetch appraisers:", e)
+    } finally {
+      setLoadingAppraisers(false)
+    }
+  }
+
+  const isAppraiserLicenseExpired = (a: Appraiser) =>
+    !!a.license_valid_till && !!applicationDate && a.license_valid_till < applicationDate
+
+  // Active (filtered by the API) and licence not expired as of the business date
+  const availableAppraisers = appraisers.filter((a) => !isAppraiserLicenseExpired(a))
+
+  const selectedAppraiser = availableAppraisers.find(
+    (a) => a.appraiser_name === securityForm.appraiser_name && (a.license_no ?? "") === securityForm.appraiser_license_no
+  )
+
+  // Gold selected: check once appraisers and the business date are loaded
+  const isGoldSecurity = Number(selectedSecurityId) === 6
+
+  // Gold Guidelines Value per Gram (Settings → Management → Gold Guidelines Value),
+  // loaded each time Gold is selected so the latest value is used
+  const [goldGuidelineValue, setGoldGuidelineValue] = useState<number | null>(null)
+  const [goldGuidelineStatus, setGoldGuidelineStatus] = useState<"idle" | "loading" | "loaded" | "error">("idle")
+  useEffect(() => {
+    if (!isGoldSecurity) return
+    let cancelled = false
+    setGoldGuidelineStatus("loading")
+    fetch("/api/settings/gold-guideline", { credentials: "include" })
+      .then(async (res) => {
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error)
+        if (cancelled) return
+        setGoldGuidelineValue(data.current ? Number(data.current.value_per_gram) : null)
+        setGoldGuidelineStatus("loaded")
+      })
+      .catch(() => {
+        if (!cancelled) setGoldGuidelineStatus("error")
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isGoldSecurity])
+
+  // Net weight of the gold pledged (sum of the items added), and the cap it gives:
+  // Maximum Sanction Amount = Guidelines Value per Gram × Net Weight
+  const goldNetWeight =
+    goldItems.length > 0
+      ? Math.max(
+          0,
+          goldItems.reduce((s, i) => s + (parseFloat(i.gross_weight_grams) || 0), 0) -
+            goldItems.reduce((s, i) => s + (parseFloat(i.stone_weight_grams) || 0), 0)
+        )
+      : Number(securityForm.net_weight_grams) || 0
+  const goldMaxSanctionAmount = calculateMaxSanctionAmount(goldGuidelineValue, goldNetWeight)
+
+  // Property (Land / Building): Maximum Sanction Amount = Land Area (Acres) × Guideline Value per Acre.
+  // Recalculated on every change of either field; 0 (shown empty) when either is empty or invalid.
+  const propertyMaxSanctionAmount = calculatePropertyMaxSanctionAmount(securityForm.land_area_acres, securityForm.guideline_value)
+  useEffect(() => {
+    if (isGoldSecurity && !loadingAppraisers && applicationDate && availableAppraisers.length === 0) {
+      setAppraiserPopup("create")
+    }
+  }, [isGoldSecurity, loadingAppraisers, applicationDate, availableAppraisers.length])
+
   async function getLoginDate() {
     try {
       const res = await fetch("/api/fas/get-login-date", { credentials: "include" })
       const data = await res.json()
-      if (data.businessDate) setApplicationDate(data.businessDate)
+      if (data.businessDate) {
+        setApplicationDate(data.businessDate)
+        setSecurityForm((prev) => ({
+          ...prev,
+          appraisal_date: prev.appraisal_date || data.businessDate,
+          gold_rate_date: prev.gold_rate_date || data.businessDate,
+          valuation_date: prev.valuation_date || data.businessDate,
+        }))
+      }
     } catch { /* silent */ }
   }
 
-  async function calculateEMI() {
-    const principal = Number(loanAmount)
-    const months = Number(tenureMonths)
-    const rate = Number(interestRate)
-    if (!principal || !months || !rate) return
-    setIsCalculating(true)
-    try {
-      const res = await fetch("/api/loans/calculate-emi", {
-        method: "POST", credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ principal, tenure_months: months, interest_rate: rate, start_date: applicationDate }),
-      })
-      const data = await res.json()
-      if (res.ok && data.success) {
-        setEmiAmount(data.emi_amount)
-        setTotalInterest(data.total_interest)
-        setTotalPayment(data.total_payment)
-        setEmiSchedule(data.schedule || [])
-      }
-    } catch { /* silent */ }
-    finally { setIsCalculating(false) }
-  }
 
   const handleDepositAccountSelect = (accountNumber: string) => {
     const acc = memberDepositAccounts.find((a) => a.accountNumber === accountNumber)
@@ -518,8 +704,16 @@ export default function LoanApplicationPage() {
     try {
       const res = await fetch(`/api/loans/aplication_settings/security?schemeId=${schemeId}`)
       const data = await res.json()
-      setSecurities(data.security || [])
+      const list = data.security || []
+      setSecurities(list)
+      // Only one security type for this scheme → select it automatically
+      if (list.length === 1) handleSecurityTypeChange(String(list[0].security_id))
     } catch { /* silent */ }
+  }
+
+  const handleSecurityTypeChange = (v: string) => {
+    setSelectedSecurityId(v); setSecurityForm(emptySecurityForm); setGoldItems([]); setGoldItemDraft(emptyGoldItem); setSuretyError("")
+    setSecurityTypeError("")
   }
 
   // ── Member handlers ────────────────────────────────────────────────────────
@@ -540,39 +734,130 @@ export default function LoanApplicationPage() {
     finally { setIsSearching(false) }
   }
 
+  // Surety must be an active member of this branch and cannot be the applicant
+  const handleSuretySearch = async () => {
+    const suretyNo = securityForm.surety_membership_no.trim()
+    if (!suretyNo) return
+    if (memberInfo && suretyNo === memberInfo.membership_no) {
+      setSuretyError("Applicant cannot stand as their own surety.")
+      return
+    }
+    setIsSuretySearching(true); setSuretyError("")
+    try {
+      const res = await fetch("/api/savings/member-lookup", {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ membership_no: suretyNo }),
+      })
+      const data = await res.json()
+      if (res.ok && data.found) {
+        setSecurityForm((prev) => ({
+          ...prev,
+          surety_customer_code: String(data.member.customer_code),
+          surety_name: data.member.full_name || "",
+          surety_mobile_no: data.member.mobile_no || "",
+        }))
+      } else {
+        setSuretyError("No active member found with this membership number.")
+      }
+    } catch { setSuretyError("Failed to search surety. Please try again.") }
+    finally { setIsSuretySearching(false) }
+  }
+
+  const handleSelectSurety = (member: MemberInfo) => {
+    if (memberInfo && member.membership_no === memberInfo.membership_no) {
+      handleSuretyNoChange(member.membership_no)
+      setSuretyError("Applicant cannot stand as their own surety.")
+      return
+    }
+    setSecurityForm((prev) => ({
+      ...prev,
+      surety_membership_no: member.membership_no,
+      surety_customer_code: String(member.customer_code),
+      surety_name: member.full_name || "",
+      surety_mobile_no: member.mobile_no || "",
+    }))
+    setSuretyError("")
+  }
+
+  const handleSuretyNoChange = (value: string) =>
+    setSecurityForm((prev) => ({
+      ...prev,
+      surety_membership_no: value,
+      surety_customer_code: "",
+      surety_name: "",
+      surety_mobile_no: "",
+    }))
+
   const handleMemberBlur = () => {
     if (membershipNo.trim() && !memberInfo && !isSearching) handleMemberSearch()
   }
 
-  const handlePopupSearch = async () => {
-    if (!searchMemberNo && !searchMemberName && !searchFatherName && !searchAadhaar) return
-    setIsPopupSearching(true); setSearchResults([])
-    try {
-      const res = await fetch("/api/savings/member-search", {
-        method: "POST", credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          memberNumber: searchMemberNo, memberName: searchMemberName,
-          fatherName: searchFatherName, aadhaarNumber: searchAadhaar,
-        }),
-      })
-      const data = await res.json()
-      if (data.success) setSearchResults(data.results || [])
-    } catch { /* silent */ }
-    finally { setIsPopupSearching(false) }
-  }
-
   const handleSelectMember = (member: MemberInfo) => {
     setMemberInfo(member); setMembershipNo(member.membership_no)
-    setMemberError(""); setSearchDialogOpen(false)
-    setSearchMemberNo(""); setSearchMemberName(""); setSearchFatherName(""); setSearchAadhaar("")
-    setSearchResults([])
+    setMemberError("")
   }
 
   // ── Submit ─────────────────────────────────────────────────────────────────
 
   const handleSubmit = async () => {
-    if (!memberInfo || !selectedSchemeId || !applicationDate || !loanAmount || !tenureMonths) return
+    if (!memberInfo || !selectedSchemeId || !applicationDate || !loanAmount) return
+    if (schemeAgeError) {
+      popup.warning(schemeAgeError)
+      return
+    }
+    // Several security types offered for the scheme → user must pick one (a single type is auto-selected)
+    if (securities.length > 0 && !selectedSecurityId) {
+      setSecurityTypeError("Please select a security type.")
+      popup.warning("Please select a security type.")
+      return
+    }
+    if (Number(selectedSecurityId) === 6 && goldItems.some(hasNegativeGoldValue)) return
+    if (Number(selectedSecurityId) === 6 && goldItems.some(isDisallowedWeightInvalid)) {
+      popup.warning(DISALLOWED_WEIGHT_MSG)
+      return
+    }
+    if (isGoldSecurity && !selectedAppraiser) {
+      setAppraiserPopup(availableAppraisers.length === 0 ? "create" : "select")
+      return
+    }
+    if (isGoldSecurity && goldGuidelineStatus !== "loaded") {
+      popup.warning(goldGuidelineStatus === "loading"
+        ? "The gold guidelines value is still loading. Please try again in a moment."
+        : "Could not load the gold guidelines value. Please reload the page and try again.")
+      return
+    }
+    if (isGoldSecurity && !goldGuidelineValue) {
+      popup.warning("The Gold Guidelines Value per Gram is not set. Please set it in Settings → Management → Gold Guidelines Value.")
+      return
+    }
+    if (Number(selectedSecurityId) === 13) {
+      const income = Number(securityForm.surety_annual_income)
+      const eligible = Number(securityForm.surety_eligible_security_amount)
+      let suretyMsg = ""
+      if (!securityForm.surety_customer_code) suretyMsg = "Please search and select a valid surety member."
+      else if (securityForm.surety_membership_no.trim() === memberInfo.membership_no) suretyMsg = "Applicant cannot stand as their own surety."
+      else if (!securityForm.surety_annual_income || !(income > 0)) suretyMsg = "Please enter the surety's annual income."
+      else if (!securityForm.surety_eligible_security_amount || !(eligible > 0)) suretyMsg = "Please enter the surety's eligible security amount."
+      if (suretyMsg) {
+        setSuretyError(suretyMsg)
+        popup.warning(suretyMsg)
+        return
+      }
+    }
+    if (Number(selectedSecurityId) === 1) {
+      const landMsg = getEcDateError(securityForm.ec_date_from, securityForm.ec_date_to)
+        || getEcYearsError(securityForm.ec_years_obtained)
+      if (landMsg) {
+        setShowLandErrors(true)
+        popup.warning(landMsg)
+        return
+      }
+    }
+    if (loanSecurityError) {
+      popup.warning(loanSecurityError)
+      return
+    }
     setIsSubmitting(true)
 
     // Build security payload
@@ -607,6 +892,9 @@ export default function LoanApplicationPage() {
           gold_rate_date: securityForm.gold_rate_date || null,
           market_value: securityForm.market_value ? Number(securityForm.market_value) : null,
           storage_location: securityForm.storage_location || null,
+          // Shown to the user; the server recalculates both from its own guidelines value
+          guideline_value_per_gram: goldGuidelineValue,
+          max_sanction_amount: goldMaxSanctionAmount,
           gold_items: goldItems.map((item, idx) => ({
             item_seq: idx + 1,
             ornament_name: item.ornament_name,
@@ -619,28 +907,38 @@ export default function LoanApplicationPage() {
           })),
         })
       } else if ([1, 2].includes(typeId)) {
+        // Land (type 1) does not capture property type, owner, address, sqft areas or document type
+        const land = typeId === 1
         Object.assign(securityPayload, {
-          property_type: securityForm.property_type || null,
+          property_type: land ? null : securityForm.property_type || null,
           ownership_type: securityForm.ownership_type || null,
           survey_no: securityForm.survey_no || null,
-          owner_name: securityForm.owner_name || null,
-          address_line1: securityForm.address_line1 || null,
-          city: securityForm.city || null,
-          district: securityForm.district || null,
-          state_name: securityForm.state_name || null,
-          pincode: securityForm.pincode || null,
-          land_area_sqft: securityForm.land_area_sqft ? Number(securityForm.land_area_sqft) : null,
+          patta_no: securityForm.patta_no.trim() || null,
+          owner_name: land ? null : securityForm.owner_name || null,
+          address_line1: land ? null : securityForm.address_line1 || null,
+          city: land ? null : securityForm.city || null,
+          district: land ? null : securityForm.district || null,
+          state_name: land ? null : securityForm.state_name || null,
+          pincode: land ? null : securityForm.pincode || null,
+          land_area_sqft: !land && securityForm.land_area_sqft ? Number(securityForm.land_area_sqft) : null,
           land_area_acres: securityForm.land_area_acres ? Number(securityForm.land_area_acres) : null,
-          built_up_area_sqft: securityForm.built_up_area_sqft ? Number(securityForm.built_up_area_sqft) : null,
+          built_up_area_sqft: !land && securityForm.built_up_area_sqft ? Number(securityForm.built_up_area_sqft) : null,
           registration_no: securityForm.registration_no || null,
           registration_date: securityForm.registration_date || null,
-          document_type: securityForm.document_type || null,
+          document_type: land ? null : securityForm.document_type || null,
           guideline_value: securityForm.guideline_value ? Number(securityForm.guideline_value) : null,
+          // Shown to the user; the server recalculates it (Land Area (Acres) × Guideline Value per Acre)
+          max_sanction_amount: propertyMaxSanctionAmount || null,
           market_value: securityForm.market_value ? Number(securityForm.market_value) : null,
-          encumbrance_cert_date: securityForm.encumbrance_cert_date || null,
+          encumbrance_cert_date: land ? null : securityForm.encumbrance_cert_date || null,
           title_clear: securityForm.title_clear,
           legal_opinion_by: securityForm.legal_opinion_by || null,
           legal_opinion_date: securityForm.legal_opinion_date || null,
+          ec_date_from: land ? securityForm.ec_date_from || null : null,
+          ec_date_to: land ? securityForm.ec_date_to || null : null,
+          vao_details: land ? securityForm.vao_details.trim() || null : null,
+          revenue_village: land ? securityForm.revenue_village.trim() || null : null,
+          ec_years_obtained: land && securityForm.ec_years_obtained ? Number(securityForm.ec_years_obtained) : null,
         })
       } else if (typeId === 7) {
         Object.assign(securityPayload, {
@@ -687,6 +985,13 @@ export default function LoanApplicationPage() {
           assignment_done: securityForm.assignment_done,
           assignee_name: securityForm.assignment_done ? securityForm.assignee_name : null,
         })
+      } else if (typeId === 13) {
+        Object.assign(securityPayload, {
+          assessed_value: Number(securityForm.surety_eligible_security_amount),
+          surety_membership_no: securityForm.surety_membership_no.trim(),
+          surety_annual_income: Number(securityForm.surety_annual_income),
+          surety_eligible_security_amount: Number(securityForm.surety_eligible_security_amount),
+        })
       }
     }
 
@@ -699,11 +1004,8 @@ export default function LoanApplicationPage() {
           scheme_id: Number(selectedSchemeId),
           application_date: applicationDate,
           loan_amount: Number(loanAmount),
-          tenure_months: Number(tenureMonths),
           interest_rate: Number(interestRate),
           loan_purpose: selectedPurposeId,
-          guarantor_name: guarantorName,
-          guarantor_membership_no: guarantorMembership,
           remarks,
           security: securityPayload,
         }),
@@ -711,6 +1013,32 @@ export default function LoanApplicationPage() {
       const data = await res.json()
       if (!res.ok) throw new Error(data.error)
       setCreatedApplicationNo(data.loan_application_id || data.reference_no)
+      // Land security (type 1) fills the security section of the printed form
+      const isLand = Number(selectedSecurityId) === 1
+      setPrintIsLand(isLand)
+      setPrintApplicationId(data.loan_application_id ?? null)
+      setPrintOpts({
+        loan: {
+          reference_no: data.reference_no,
+          membership_no: memberInfo.membership_no,
+          application_date: applicationDate,
+          applied_loan_amount: Number(loanAmount),
+          loan_purpose: purposes.find((p: any) => String(p.purpose_id) === selectedPurposeId)?.purpose_name,
+          member_name: memberInfo.full_name,
+          mobile_no: memberInfo.mobile_no,
+        },
+        land: isLand
+          ? {
+              survey_no: securityForm.survey_no,
+              revenue_village: securityForm.revenue_village.trim() || null,
+              city: securityForm.city,
+              land_area_acres: securityForm.land_area_acres,
+              guideline_value: securityForm.guideline_value,
+              market_value: securityForm.market_value,
+            }
+          : null,
+        branchName: (user as any)?.branch_name,
+      })
 
       // Upload gold documents if any files were staged
       if (isGold && goldFiles.length > 0 && data.loan_application_id) {
@@ -727,7 +1055,7 @@ export default function LoanApplicationPage() {
 
       setSuccessOpen(true)
     } catch (e: any) {
-      alert("Error: " + e.message)
+      popup.error("Error: " + e.message)
     } finally {
       setIsSubmitting(false)
     }
@@ -735,32 +1063,52 @@ export default function LoanApplicationPage() {
 
   const handleReset = () => {
     setMembershipNo(""); setMemberInfo(null); setMemberError("")
-    setSelectedSchemeId(""); setLoanAmount(""); setTenureMonths(""); setInterestRate("")
-    setSelectedPurposeId(""); setSelectedSecurityId(""); setSecurityForm(emptySecurityForm)
-    setGoldItems([]); setGoldItemDraft(emptyGoldItem)
-    setGuarantorName(""); setGuarantorMembership(""); setRemarks("")
-    setEmiAmount(null); setTotalInterest(null); setTotalPayment(null); setEmiSchedule([])
+    setSelectedLoanType(""); setSelectedSchemeId(""); setLoanAmount(""); setInterestRate("")
+    setSelectedPurposeId(""); setSelectedSecurityId(""); setSecurityTypeError(""); setSecurityForm(emptySecurityForm)
+    setGoldItems([]); setGoldItemDraft(emptyGoldItem); setSuretyError("")
+    setRemarks("")
   }
-
-  const formatCurrency = (amount: number) =>
-    new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(amount)
 
   // ── Security type classification ───────────────────────────────────────────
 
   const secTypeId = Number(selectedSecurityId)
   const isGold = secTypeId === 6
   const isProperty = [1, 2].includes(secTypeId)
+  const isLand = secTypeId === 1
+  // Show the order error as soon as both dates are filled; the "enter both" error only after a submit attempt
+  const ecDateRaw = isLand ? getEcDateError(securityForm.ec_date_from, securityForm.ec_date_to) : ""
+  const ecDateError = ecDateRaw && (showLandErrors || (securityForm.ec_date_from && securityForm.ec_date_to)) ? ecDateRaw : ""
+  const ecYearsError = isLand ? getEcYearsError(securityForm.ec_years_obtained) : ""
   const isVehicle = secTypeId === 7
   const isDeposit = [8, 12].includes(secTypeId)
   const isInsurance = secTypeId === 10
-  const isGeneral = secTypeId > 0 && !isGold && !isProperty && !isVehicle && !isDeposit && !isInsurance
+  const isSurety = secTypeId === 13
+  const isGeneral = secTypeId > 0 && !isGold && !isProperty && !isVehicle && !isDeposit && !isInsurance && !isSurety
+
+  // Loan amount applied must be less than the security amount (same rule as the API)
+  const securityValueSource = secTypeId
+    ? {
+        security_type_id: secTypeId,
+        market_value: securityForm.market_value,
+        guideline_value: securityForm.guideline_value,
+        current_market_value: securityForm.current_market_value,
+        deposit_amount: securityForm.deposit_amount,
+        lien_amount: securityForm.lien_amount,
+        surrender_value: securityForm.surrender_value,
+        surety_eligible_security_amount: securityForm.surety_eligible_security_amount,
+      }
+    : null
+  const securityValue = getSecurityValue(securityValueSource)
+  const loanSecurityError = getLoanSecurityError(loanAmount, securityValueSource)
+  // Shown live once a security amount is entered; "enter the security value" only blocks submit
+  const showLoanSecurityError = !!loanSecurityError && (securityValue?.amount ?? 0) > 0
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="">
+        <div className="">
           <main className="flex-1 overflow-y-auto bg-background p-6">
             {/* Header */}
             <div className="mb-6 flex items-center gap-4">
@@ -808,31 +1156,6 @@ export default function LoanApplicationPage() {
                       {isSearching && <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" />Loading member details...</div>}
                       {memberError && <p className="text-sm text-red-500">{memberError}</p>}
                     </div>
-
-                    {memberInfo && (
-                      <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-4">
-                        <div className="mb-3 flex items-center gap-2">
-                          <CheckCircle2 className="h-5 w-5 text-blue-600" />
-                          <span className="font-medium text-blue-700">Member Found</span>
-                          <Badge variant="outline" className="ml-auto border-blue-300 text-blue-700">{memberInfo.member_type}</Badge>
-                        </div>
-                        <div className="grid grid-cols-2 gap-x-6 gap-y-3">
-                          {[
-                            ["Full Name", memberInfo.full_name],
-                            ["Father Name", memberInfo.father_name || "---"],
-                            ["Mobile", memberInfo.mobile_no || "---"],
-                            ["Date of Birth", memberInfo.date_of_birth || "---"],
-                            ["Gender", memberInfo.gender || "---"],
-                            ["Customer Code", memberInfo.customer_code?.trim()],
-                          ].map(([label, value]) => (
-                            <div key={label}>
-                              <p className="text-xs text-muted-foreground">{label}</p>
-                              <p className="text-sm font-medium">{value}</p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
                   </CardContent>
                 </Card>
 
@@ -848,14 +1171,24 @@ export default function LoanApplicationPage() {
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-4">
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-3 gap-4">
+                      <div className="space-y-2">
+                        <Label>Loan Type *</Label>
+                        <Select value={selectedLoanType} disabled={loadingSchemes || !loanTypes.length} onValueChange={handleLoanTypeChange}>
+                          <SelectTrigger><SelectValue placeholder={loadingSchemes ? "Loading..." : loanTypes.length ? "Select loan type" : "No loan types available"} /></SelectTrigger>
+                          <SelectContent>
+                            {loanTypes.map((t) => <SelectItem key={t} value={t}>{t.replace(/_/g, " ")}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
                       <div className="space-y-2">
                         <Label>Loan Scheme *</Label>
-                        <Select value={selectedSchemeId} disabled={loadingSchemes}
-                          onValueChange={(v) => { setSelectedSchemeId(v); loadpurpose(v); loadSecurity(v); setSelectedSecurityId(""); setSecurityForm(emptySecurityForm) }}>
-                          <SelectTrigger><SelectValue placeholder={loadingSchemes ? "Loading..." : "Select a loan scheme"} /></SelectTrigger>
+                        <Select value={selectedSchemeId} disabled={loadingSchemes || !selectedLoanType}
+                          onValueChange={(v) => { setSelectedSchemeId(v); loadpurpose(v); loadSecurity(v); setSelectedSecurityId(""); setSecurityTypeError(""); setSecurityForm(emptySecurityForm) }}>
+                          <SelectTrigger><SelectValue placeholder={loadingSchemes ? "Loading..." : !selectedLoanType ? "Select loan type first" : "Select a loan scheme"} /></SelectTrigger>
                           <SelectContent>
-                            {schemes.map((s) => <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>{s.scheme_name} ({s.interest_rate}%)</SelectItem>)}
+                            {filteredSchemes.map((s) => <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>{s.scheme_name} </SelectItem>)}
+                            {/* {filteredSchemes.map((s) => <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>{s.scheme_name} ({s.interest_rate}%)</SelectItem>)} */}
                           </SelectContent>
                         </Select>
                       </div>
@@ -865,7 +1198,14 @@ export default function LoanApplicationPage() {
                       </div>
                     </div>
 
-                    {selectedScheme && (
+                    {schemeAgeError && (
+                      <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{schemeAgeError}</span>
+                      </div>
+                    )}
+
+                    {/* {selectedScheme && (
                       <div className="rounded-lg border border-muted bg-muted/30 p-3">
                         <div className="grid grid-cols-4 gap-4 text-sm">
                           {[
@@ -878,20 +1218,30 @@ export default function LoanApplicationPage() {
                           ))}
                         </div>
                       </div>
-                    )}
+                    )} */}
 
-                    <div className="grid grid-cols-3 gap-4">
+                    {/* Loan tenure is entered by the sanctioning officer at Loan Sanction */}
+                    <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2">
-                        <Label>Loan Amount *</Label>
-                        <Input type="number" placeholder="Enter amount" value={loanAmount} onChange={(e) => setLoanAmount(e.target.value)} />
-                      </div>
-                      <div className="space-y-2">
-                        <Label>Tenure (Months) *</Label>
-                        <Input type="number" placeholder="Enter months" value={tenureMonths} onChange={(e) => setTenureMonths(e.target.value)} />
+                        <Label>Loan Amount Applied *</Label>
+                        <Input
+                          type="amount"
+                          placeholder="Enter amount"
+                          value={loanAmount}
+                          onChange={(e) => setLoanAmount(e.target.value)}
+                          aria-invalid={showLoanSecurityError || undefined}
+                        />
+                        {showLoanSecurityError ? (
+                          <p className="text-xs text-destructive">{loanSecurityError}</p>
+                        ) : securityValue && securityValue.amount > 0 ? (
+                          <p className="text-xs text-muted-foreground">
+                            Must be less than the security amount ({formatCurrency(securityValue.amount)})
+                          </p>
+                        ) : null}
                       </div>
                       <div className="space-y-2">
                         <Label>Interest Rate (% p.a.)</Label>
-                        <Input type="number" step="0.01" placeholder="Rate" value={interestRate} onChange={(e) => setInterestRate(e.target.value)} />
+                        <Input type="number" step="0.01" placeholder="Rate" readOnly value={interestRate} onChange={(e) => setInterestRate(e.target.value)} />
                       </div>
                     </div>
 
@@ -913,8 +1263,8 @@ export default function LoanApplicationPage() {
                     <div className="flex items-center gap-3">
                       <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">3</div>
                       <div>
-                        <CardTitle className="text-lg">Security & Guarantor</CardTitle>
-                        <CardDescription>Add collateral security details and guarantor information</CardDescription>
+                        <CardTitle className="text-lg">Security Details</CardTitle>
+                        <CardDescription>Add collateral security details</CardDescription>
                       </div>
                     </div>
                   </CardHeader>
@@ -923,13 +1273,14 @@ export default function LoanApplicationPage() {
                     {/* Security type + primary flag */}
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2">
-                        <Label>Security Type</Label>
-                        <Select value={selectedSecurityId} onValueChange={(v) => { setSelectedSecurityId(v); setSecurityForm(emptySecurityForm); setGoldItems([]); setGoldItemDraft(emptyGoldItem) }} disabled={!securities.length}>
-                          <SelectTrigger><SelectValue placeholder={securities.length ? "Select security type" : "No securities for this scheme"} /></SelectTrigger>
+                        <Label>Security Type{securities.length > 0 && " *"}</Label>
+                        <Select value={selectedSecurityId} onValueChange={handleSecurityTypeChange} disabled={!securities.length}>
+                          <SelectTrigger className={securityTypeError ? "border-red-500" : ""}><SelectValue placeholder={securities.length ? "Select security type" : "No securities for this scheme"} /></SelectTrigger>
                           <SelectContent>
                             {securities.map((s: any) => <SelectItem key={s.security_id} value={String(s.security_id)}>{s.security_name}</SelectItem>)}
                           </SelectContent>
                         </Select>
+                        {securityTypeError && <p className="text-xs text-red-500">{securityTypeError}</p>}
                       </div>
                       {selectedSecurityId && (
                         <div className="space-y-2">
@@ -960,7 +1311,7 @@ export default function LoanApplicationPage() {
                                 onChange={(e) => sfDraft("ornament_name", e.target.value)}
                                 onKeyDown={(e) => e.key === "Enter" && handleAddGoldItem()} />
                             </div>
-                            <div className="space-y-1">
+                            <div className="hidden  space-y-1">
                               <Label className="text-xs">Gold Form</Label>
                               <Select value={goldItemDraft.gold_form} onValueChange={(v) => sfDraft("gold_form", v)}>
                                 <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
@@ -981,25 +1332,29 @@ export default function LoanApplicationPage() {
                           </div>
                           <div className="grid grid-cols-4 gap-2">
                             <div className="space-y-1">
-                              <Label className="text-xs">Pieces</Label>
-                              <Input className="h-8 text-xs" type="number" min="1" placeholder="1"
+                              <Label className="text-xs">Quantity</Label>
+                              <Input className="h-8 text-xs" type="number" min="0" step="1" placeholder="1"
                                 value={goldItemDraft.number_of_pieces}
-                                onChange={(e) => sfDraft("number_of_pieces", e.target.value)} />
+                                onKeyDown={blockNonNumericKeys(true)}
+                                onChange={(e) => sfDraft("number_of_pieces", toNonNegative(e.target.value, true))} />
                             </div>
                             <div className="space-y-1">
-                              <Label className="text-xs">Gross Wt (g) *</Label>
-                              <Input className="h-8 text-xs" type="number" step="0.001" placeholder="0.000"
+                              <Label className="text-xs">Gross Weight (g) *</Label>
+                              <Input className="h-8 text-xs" type="number" min="0" step="0.001" placeholder="0.000"
                                 value={goldItemDraft.gross_weight_grams}
-                                onChange={(e) => sfDraft("gross_weight_grams", e.target.value)} />
+                                onKeyDown={blockNonNumericKeys(false)}
+                                onChange={(e) => sfDraft("gross_weight_grams", toNonNegative(e.target.value))} />
                             </div>
                             <div className="space-y-1">
-                              <Label className="text-xs">Stone Wt (g)</Label>
-                              <Input className="h-8 text-xs" type="number" step="0.001" placeholder="0.000"
+                              <Label className="text-xs">Disallowed Weight (g)</Label>
+                              <Input className={`h-8 text-xs ${isDisallowedWeightInvalid(goldItemDraft) ? "border-red-500 focus-visible:ring-red-500" : ""}`}
+                                type="number" min="0" step="0.001" placeholder="0.000"
                                 value={goldItemDraft.stone_weight_grams}
-                                onChange={(e) => sfDraft("stone_weight_grams", e.target.value)} />
+                                onKeyDown={blockNonNumericKeys(false)}
+                                onChange={(e) => sfDraft("stone_weight_grams", toNonNegative(e.target.value))} />
                             </div>
                             <div className="space-y-1">
-                              <Label className="text-xs">Net Wt (g)</Label>
+                              <Label className="text-xs">Net Weight (g)</Label>
                               <Input className="h-8 text-xs bg-muted" readOnly placeholder="Auto"
                                 value={(() => {
                                   const g = parseFloat(goldItemDraft.gross_weight_grams) || 0
@@ -1008,9 +1363,12 @@ export default function LoanApplicationPage() {
                                 })()} />
                             </div>
                           </div>
+                          {isDisallowedWeightInvalid(goldItemDraft) && (
+                            <p className="text-xs text-red-500">{DISALLOWED_WEIGHT_MSG}</p>
+                          )}
                           <div className="flex justify-end">
                             <Button size="sm"
-                              disabled={!goldItemDraft.ornament_name.trim() || !goldItemDraft.gross_weight_grams}
+                              disabled={!goldItemDraft.ornament_name.trim() || !goldItemDraft.gross_weight_grams || hasNegativeGoldValue(goldItemDraft) || isDisallowedWeightInvalid(goldItemDraft)}
                               onClick={handleAddGoldItem}
                               className="h-7 text-xs bg-yellow-600 hover:bg-yellow-700 text-white">
                               + Add Item
@@ -1028,10 +1386,11 @@ export default function LoanApplicationPage() {
                                   <TableRow className="bg-yellow-50 h-7">
                                     <TableHead className="text-xs py-1 w-8">#</TableHead>
                                     <TableHead className="text-xs py-1">Ornament</TableHead>
-                                    <TableHead className="text-xs py-1">Form</TableHead>
+                                    {/* <TableHead className="text-xs py-1">Form</TableHead> */}
                                     <TableHead className="text-xs py-1">Karat</TableHead>
-                                    <TableHead className="text-xs py-1 text-right">Pcs</TableHead>
+                                    <TableHead className="text-xs py-1 text-right">Quantity</TableHead>
                                     <TableHead className="text-xs py-1 text-right">Gross (g)</TableHead>
+                                    <TableHead className="text-xs py-1 text-right">Disallowed (g)</TableHead>
                                     <TableHead className="text-xs py-1 text-right">Net (g)</TableHead>
                                     <TableHead className="w-6"></TableHead>
                                   </TableRow>
@@ -1041,10 +1400,11 @@ export default function LoanApplicationPage() {
                                     <TableRow key={idx} className="h-7">
                                       <TableCell className="text-xs py-1">{idx + 1}</TableCell>
                                       <TableCell className="text-xs py-1 font-medium">{item.ornament_name}</TableCell>
-                                      <TableCell className="text-xs py-1">{item.gold_form}</TableCell>
+                                      {/* <TableCell className="text-xs py-1">{item.gold_form}</TableCell> */}
                                       <TableCell className="text-xs py-1">{item.purity_karat}K</TableCell>
                                       <TableCell className="text-xs py-1 text-right">{item.number_of_pieces}</TableCell>
                                       <TableCell className="text-xs py-1 text-right">{parseFloat(item.gross_weight_grams).toFixed(3)}</TableCell>
+                                      <TableCell className="text-xs py-1 text-right">{parseFloat(item.stone_weight_grams).toFixed(3)}</TableCell>
                                       <TableCell className="text-xs py-1 text-right">{item.net_weight_grams}</TableCell>
                                       <TableCell className="py-1 text-center">
                                         <button onClick={() => handleRemoveGoldItem(idx)}
@@ -1053,12 +1413,15 @@ export default function LoanApplicationPage() {
                                     </TableRow>
                                   ))}
                                   <TableRow className="bg-yellow-50/80 font-semibold h-7">
-                                    <TableCell className="text-xs py-1" colSpan={4}>Totals</TableCell>
+                                    <TableCell className="text-xs py-1" colSpan={3}>Totals</TableCell>
                                     <TableCell className="text-xs py-1 text-right">
                                       {goldItems.reduce((s, i) => s + (parseInt(i.number_of_pieces) || 1), 0)}
                                     </TableCell>
                                     <TableCell className="text-xs py-1 text-right">
                                       {goldItems.reduce((s, i) => s + (parseFloat(i.gross_weight_grams) || 0), 0).toFixed(3)}
+                                    </TableCell>
+                                    <TableCell className="text-xs py-1 text-right">
+                                      {goldItems.reduce((s, i) => s + (parseFloat(i.stone_weight_grams) || 0), 0).toFixed(3)}
                                     </TableCell>
                                     <TableCell className="text-xs py-1 text-right">
                                       {goldItems.reduce((s, i) => s + (parseFloat(i.net_weight_grams) || 0), 0).toFixed(3)}
@@ -1075,17 +1438,51 @@ export default function LoanApplicationPage() {
                         <div className="grid grid-cols-3 gap-3">
                           <div className="space-y-1">
                             <Label className="text-xs">Gold Rate / Gram (₹)</Label>
-                            <Input className="h-8 text-xs" type="number" step="0.01" placeholder="0.00" value={securityForm.gold_rate_per_gram} onChange={(e) => sf("gold_rate_per_gram", e.target.value)} />
+                            <Input className="h-8 text-xs" type="amount" step="0.01" placeholder="0.00" value={securityForm.gold_rate_per_gram} onChange={(e) => sf("gold_rate_per_gram", e.target.value)} />
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">Rate Date</Label>
-                            <Input className="h-8 text-xs" type="date" value={securityForm.gold_rate_date} onChange={(e) => sf("gold_rate_date", e.target.value)} />
+                            <Input className="h-8 text-xs" type="date" value={applicationDate} disabled onChange={(e) => sf("gold_rate_date", e.target.value)} />
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">Market Value (₹)</Label>
-                            <Input className="h-8 text-xs bg-muted" readOnly value={securityForm.market_value} placeholder="Auto-calculated" />
+                            <Input className="h-8 text-xs bg-muted" type="amount" readOnly value={securityForm.market_value} placeholder="Auto-calculated" />
                           </div>
                         </div>
+
+                        {/* Guidelines value (from Settings) and the maximum sanction it allows — not editable */}
+                        <div className="grid grid-cols-3 gap-3">
+                          <div className="space-y-1">
+                            <Label className="text-xs">Guidelines Value per Gram (₹)</Label>
+                            <Input className="h-8 text-xs bg-muted" readOnly tabIndex={-1}
+                              type="amount"
+                              value={goldGuidelineValue ? goldGuidelineValue.toFixed(2) : ""}
+                              placeholder={goldGuidelineStatus === "loading" ? "Loading…" : "Not configured"} />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">Net Weight (g)</Label>
+                            <Input className="h-8 text-xs bg-muted" readOnly tabIndex={-1}
+                              value={goldNetWeight > 0 ? goldNetWeight.toFixed(3) : ""} placeholder="Add items" />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">Maximum Sanction Amount (₹)</Label>
+                            <Input className="h-8 text-xs bg-muted font-semibold" readOnly tabIndex={-1}
+                              type="amount"
+                              value={goldMaxSanctionAmount > 0 ? goldMaxSanctionAmount.toFixed(2) : ""}
+                              placeholder="Auto-calculated" />
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          Maximum Sanction Amount = Guidelines Value per Gram × Net Weight. The sanctioned loan cannot exceed it.
+                        </p>
+                        {goldGuidelineStatus === "loaded" && !goldGuidelineValue && (
+                          <p className="text-xs text-red-500">
+                            Gold Guidelines Value per Gram is not set. Set it in Settings → Management → Gold Guidelines Value before submitting.
+                          </p>
+                        )}
+                        {goldGuidelineStatus === "error" && (
+                          <p className="text-xs text-red-500">Could not load the gold guidelines value. Please reload the page.</p>
+                        )}
 
                         <div className="grid grid-cols-3 gap-3">
                           <div className="space-y-1">
@@ -1094,19 +1491,41 @@ export default function LoanApplicationPage() {
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">Appraiser Name</Label>
-                            <Input className="h-8 text-xs" placeholder="Appraiser name" value={securityForm.appraiser_name} onChange={(e) => sf("appraiser_name", e.target.value)} />
+                            <Select
+                              value={selectedAppraiser ? String(selectedAppraiser.appraiser_id) : ""}
+                              onValueChange={(v) => {
+                                const a = availableAppraisers.find((x) => String(x.appraiser_id) === v)
+                                setSecurityForm((prev) => ({
+                                  ...prev,
+                                  appraiser_name: a?.appraiser_name ?? "",
+                                  appraiser_license_no: a?.license_no ?? "",
+                                }))
+                              }}
+                              disabled={loadingAppraisers || !availableAppraisers.length}
+                            >
+                              <SelectTrigger className="h-8 text-xs">
+                                <SelectValue placeholder={loadingAppraisers ? "Loading..." : availableAppraisers.length ? "Select appraiser" : "No active appraisers"} />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {availableAppraisers.map((a) => (
+                                  <SelectItem key={a.appraiser_id} value={String(a.appraiser_id)}>
+                                    {a.appraiser_name} ({a.appraiser_code})
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">Appraiser License No</Label>
-                            <Input className="h-8 text-xs" placeholder="License no" value={securityForm.appraiser_license_no} onChange={(e) => sf("appraiser_license_no", e.target.value)} />
+                            <Input className="h-8 text-xs bg-muted" readOnly placeholder="Auto-filled" value={securityForm.appraiser_license_no} />
                           </div>
                         </div>
 
                         <div className="grid grid-cols-2 gap-3">
-                          <div className="space-y-1">
+                          {/* <div className="space-y-1">
                             <Label className="text-xs">Appraisal Date</Label>
-                            <Input className="h-8 text-xs" type="date" value={securityForm.appraisal_date} onChange={(e) => sf("appraisal_date", e.target.value)} />
-                          </div>
+                            <Input className="h-8 text-xs" type="date" value={applicationDate} disabled onChange={(e) => sf("appraisal_date", e.target.value)} />
+                          </div> */}
                           <div className="space-y-1">
                             <Label className="text-xs">Storage Location</Label>
                             <Input className="h-8 text-xs" placeholder="Vault / locker reference" value={securityForm.storage_location} onChange={(e) => sf("storage_location", e.target.value)} />
@@ -1256,16 +1675,19 @@ export default function LoanApplicationPage() {
                       <div className="rounded-lg border border-green-200 bg-green-50/30 p-4 space-y-4">
                         <p className="text-sm font-semibold text-green-800">Property Details</p>
 
+                        {/* All fields in one 3-column grid: every row holds 3 fields */}
                         <div className="grid grid-cols-3 gap-3">
-                          <div className="space-y-1">
-                            <Label className="text-xs">Property Type *</Label>
-                            <Select value={securityForm.property_type} onValueChange={(v) => sf("property_type", v)}>
-                              <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select type" /></SelectTrigger>
-                              <SelectContent>
-                                {["RESIDENTIAL", "COMMERCIAL", "AGRICULTURAL", "INDUSTRIAL", "PLOT"].map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
-                              </SelectContent>
-                            </Select>
-                          </div>
+                          {!isLand && (
+                            <div className="space-y-1">
+                              <Label className="text-xs">Property Type *</Label>
+                              <Select value={securityForm.property_type} onValueChange={(v) => sf("property_type", v)}>
+                                <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select type" /></SelectTrigger>
+                                <SelectContent>
+                                  {["RESIDENTIAL", "COMMERCIAL", "AGRICULTURAL", "INDUSTRIAL", "PLOT"].map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                          )}
                           <div className="space-y-1">
                             <Label className="text-xs">Ownership Type</Label>
                             <Select value={securityForm.ownership_type} onValueChange={(v) => sf("ownership_type", v)}>
@@ -1279,9 +1701,15 @@ export default function LoanApplicationPage() {
                             <Label className="text-xs">Survey No</Label>
                             <Input className="h-8 text-xs" placeholder="Survey / plot number" value={securityForm.survey_no} onChange={(e) => sf("survey_no", e.target.value)} />
                           </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
+                          <div className="space-y-1">
+                            <Label className="text-xs">Patta No</Label>
+                            <Input className="h-8 text-xs" maxLength={PATTA_NO_MAX_LENGTH} placeholder="Patta number" value={securityForm.patta_no} onChange={(e) => sf("patta_no", e.target.value)} />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">Land Area (Acres)</Label>
+                            <Input className="h-8 text-xs" type="number" step="0.0001" value={securityForm.land_area_acres} onChange={(e) => sf("land_area_acres", e.target.value)} />
+                          </div>
+                        {!isLand && (<>
                           <div className="space-y-1">
                             <Label className="text-xs">Owner Name</Label>
                             <Input className="h-8 text-xs" placeholder="Property owner name" value={securityForm.owner_name} onChange={(e) => sf("owner_name", e.target.value)} />
@@ -1290,9 +1718,6 @@ export default function LoanApplicationPage() {
                             <Label className="text-xs">Address</Label>
                             <Input className="h-8 text-xs" placeholder="Street / door no" value={securityForm.address_line1} onChange={(e) => sf("address_line1", e.target.value)} />
                           </div>
-                        </div>
-
-                        <div className="grid grid-cols-4 gap-3">
                           <div className="space-y-1">
                             <Label className="text-xs">City</Label>
                             <Input className="h-8 text-xs" value={securityForm.city} onChange={(e) => sf("city", e.target.value)} />
@@ -1309,24 +1734,19 @@ export default function LoanApplicationPage() {
                             <Label className="text-xs">Pincode</Label>
                             <Input className="h-8 text-xs" maxLength={6} value={securityForm.pincode} onChange={(e) => sf("pincode", e.target.value)} />
                           </div>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-3">
-                          <div className="space-y-1">
-                            <Label className="text-xs">Land Area (Sqft)</Label>
-                            <Input className="h-8 text-xs" type="number" value={securityForm.land_area_sqft} onChange={(e) => sf("land_area_sqft", e.target.value)} />
-                          </div>
-                          <div className="space-y-1">
-                            <Label className="text-xs">Land Area (Acres)</Label>
-                            <Input className="h-8 text-xs" type="number" step="0.0001" value={securityForm.land_area_acres} onChange={(e) => sf("land_area_acres", e.target.value)} />
-                          </div>
-                          <div className="space-y-1">
-                            <Label className="text-xs">Built-up Area (Sqft)</Label>
-                            <Input className="h-8 text-xs" type="number" value={securityForm.built_up_area_sqft} onChange={(e) => sf("built_up_area_sqft", e.target.value)} />
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-3">
+                        </>)}
+                          {!isLand && (
+                            <div className="space-y-1">
+                              <Label className="text-xs">Land Area (Sqft)</Label>
+                              <Input className="h-8 text-xs" type="number" value={securityForm.land_area_sqft} onChange={(e) => sf("land_area_sqft", e.target.value)} />
+                            </div>
+                          )}
+                          {!isLand && (
+                            <div className="space-y-1">
+                              <Label className="text-xs">Built-up Area (Sqft)</Label>
+                              <Input className="h-8 text-xs" type="number" value={securityForm.built_up_area_sqft} onChange={(e) => sf("built_up_area_sqft", e.target.value)} />
+                            </div>
+                          )}
                           <div className="space-y-1">
                             <Label className="text-xs">Registration No</Label>
                             <Input className="h-8 text-xs" placeholder="Deed / doc number" value={securityForm.registration_no} onChange={(e) => sf("registration_no", e.target.value)} />
@@ -1335,31 +1755,78 @@ export default function LoanApplicationPage() {
                             <Label className="text-xs">Registration Date</Label>
                             <Input className="h-8 text-xs" type="date" value={securityForm.registration_date} onChange={(e) => sf("registration_date", e.target.value)} />
                           </div>
+                          {!isLand && (
+                            <div className="space-y-1">
+                              <Label className="text-xs">Document Type</Label>
+                              <Select value={securityForm.document_type} onValueChange={(v) => sf("document_type", v)}>
+                                <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select" /></SelectTrigger>
+                                <SelectContent>
+                                  {["SALE_DEED", "GIFT_DEED", "PARTITION_DEED", "LEASE_DEED"].map((t) => <SelectItem key={t} value={t}>{t.replace(/_/g, " ")}</SelectItem>)}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                          )}
                           <div className="space-y-1">
-                            <Label className="text-xs">Document Type</Label>
-                            <Select value={securityForm.document_type} onValueChange={(v) => sf("document_type", v)}>
-                              <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select" /></SelectTrigger>
-                              <SelectContent>
-                                {["SALE_DEED", "GIFT_DEED", "PARTITION_DEED", "LEASE_DEED"].map((t) => <SelectItem key={t} value={t}>{t.replace(/_/g, " ")}</SelectItem>)}
-                              </SelectContent>
-                            </Select>
+                            <Label className="text-xs">Guideline Value per Acre (₹)</Label>
+                            <Input className="h-8 text-xs" type="amount" value={securityForm.guideline_value} onChange={(e) => sf("guideline_value", e.target.value)} />
                           </div>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-3">
+                          {/* Land Area (Acres) × Guideline Value per Acre — calculated, not editable */}
                           <div className="space-y-1">
-                            <Label className="text-xs">Guideline Value (₹)</Label>
-                            <Input className="h-8 text-xs" type="number" value={securityForm.guideline_value} onChange={(e) => sf("guideline_value", e.target.value)} />
+                            <Label className="text-xs">Maximum Sanction Amount (₹)</Label>
+                            <Input
+                              className="h-8 text-xs bg-muted font-semibold"
+                              readOnly
+                              tabIndex={-1}
+                              placeholder="Auto-calculated"
+                              title="Land Area (Acres) × Guideline Value per Acre"
+                              value={propertyMaxSanctionAmount > 0 ? formatCurrency(propertyMaxSanctionAmount) : ""}
+                            />
                           </div>
-                          <div className="space-y-1">
-                            <Label className="text-xs">EC Date</Label>
-                            <Input className="h-8 text-xs" type="date" value={securityForm.encumbrance_cert_date} onChange={(e) => sf("encumbrance_cert_date", e.target.value)} />
-                          </div>
+                          {!isLand && (
+                            <div className="space-y-1">
+                              <Label className="text-xs">EC Date</Label>
+                              <Input className="h-8 text-xs" type="date" value={securityForm.encumbrance_cert_date} onChange={(e) => sf("encumbrance_cert_date", e.target.value)} />
+                            </div>
+                          )}
+                        {isLand && (<>
+                            <div className="space-y-1">
+                              <Label className="text-xs">EC Date From</Label>
+                              <Input className="h-8 text-xs" type="date" aria-invalid={!!ecDateError || undefined} value={securityForm.ec_date_from} onChange={(e) => sf("ec_date_from", e.target.value)} />
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-xs">EC Date To</Label>
+                              <Input className="h-8 text-xs" type="date" aria-invalid={!!ecDateError || undefined} value={securityForm.ec_date_to} onChange={(e) => sf("ec_date_to", e.target.value)} />
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-xs">No. of Years EC Obtained</Label>
+                              <Input
+                                className="h-8 text-xs bg-muted/50"
+                                readOnly
+                                tabIndex={-1}
+                                placeholder="Auto from EC dates"
+                                title="Calculated from EC Date From and EC Date To"
+                                aria-invalid={!!ecYearsError || undefined}
+                                value={securityForm.ec_years_obtained}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-xs">VAO Details</Label>
+                              <Input className="h-8 text-xs" maxLength={255} placeholder="VAO name / office" value={securityForm.vao_details} onChange={(e) => sf("vao_details", e.target.value)} />
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-xs">Revenue Village</Label>
+                              <Input className="h-8 text-xs" maxLength={150} placeholder="Revenue village" value={securityForm.revenue_village} onChange={(e) => sf("revenue_village", e.target.value)} />
+                            </div>
+                        </>)}
+                        
                           <div className="space-y-1">
                             <Label className="text-xs">Legal Opinion By</Label>
                             <Input className="h-8 text-xs" placeholder="Advocate name" value={securityForm.legal_opinion_by} onChange={(e) => sf("legal_opinion_by", e.target.value)} />
                           </div>
                         </div>
+
+                        {isLand && ecDateError && <p className="text-xs text-destructive">{ecDateError}</p>}
+                        {isLand && ecYearsError && <p className="text-xs text-destructive">{ecYearsError}</p>}
 
                         <label className="flex items-center gap-2 cursor-pointer">
                           <input type="checkbox" className="h-4 w-4 rounded border-gray-300"
@@ -1431,14 +1898,14 @@ export default function LoanApplicationPage() {
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">Purchase Price (₹)</Label>
-                            <Input className="h-8 text-xs" type="number" value={securityForm.purchase_price} onChange={(e) => sf("purchase_price", e.target.value)} />
+                            <Input className="h-8 text-xs" type="amount" value={securityForm.purchase_price} onChange={(e) => sf("purchase_price", e.target.value)} />
                           </div>
                         </div>
 
                         <div className="grid grid-cols-2 gap-3">
                           <div className="space-y-1">
                             <Label className="text-xs">Current Market Value (₹)</Label>
-                            <Input className="h-8 text-xs" type="number" value={securityForm.current_market_value} onChange={(e) => { sf("current_market_value", e.target.value); sf("assessed_value", e.target.value) }} />
+                            <Input className="h-8 text-xs" type="amount" value={securityForm.current_market_value} onChange={(e) => { sf("current_market_value", e.target.value); sf("assessed_value", e.target.value) }} />
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">&nbsp;</Label>
@@ -1494,8 +1961,8 @@ export default function LoanApplicationPage() {
                                       <SelectItem key={acc.accountNumber} value={acc.accountNumber}>
                                         <span className="font-mono">{acc.accountNumber}</span>
                                         <span className="ml-2 text-muted-foreground">
-                                          {acc.depositTypeLabel} · {acc.schemeName} · ₹{acc.depositAmount.toLocaleString("en-IN")}
-                                          {acc.maturityDate ? ` · Matures ${acc.maturityDate}` : ""}
+                                          {acc.depositTypeLabel} · {acc.schemeName} · {formatCurrency(acc.depositAmount)}
+                                          {acc.maturityDate ? ` · Matures ${formatDate(acc.maturityDate)}` : ""}
                                         </span>
                                       </SelectItem>
                                     ))}
@@ -1544,7 +2011,7 @@ export default function LoanApplicationPage() {
                           <div className="space-y-1">
                             <Label className="text-xs">Deposit Amount (₹) *</Label>
                             <Input className={`h-8 text-xs ${secTypeId === 8 && securityForm.deposit_account_no ? "bg-muted" : ""}`}
-                              type="number" value={securityForm.deposit_amount}
+                              type="amount" value={securityForm.deposit_amount}
                               readOnly={secTypeId === 8 && !!securityForm.deposit_account_no}
                               onChange={(e) => { sf("deposit_amount", e.target.value); sf("assessed_value", e.target.value) }} />
                           </div>
@@ -1575,13 +2042,13 @@ export default function LoanApplicationPage() {
                           <div className="space-y-1">
                             <Label className="text-xs">Maturity Amount (₹)</Label>
                             <Input className={`h-8 text-xs ${secTypeId === 8 && securityForm.deposit_account_no ? "bg-muted" : ""}`}
-                              type="number" value={securityForm.maturity_amount}
+                              type="amount" value={securityForm.maturity_amount}
                               readOnly={secTypeId === 8 && !!securityForm.deposit_account_no}
                               onChange={(e) => sf("maturity_amount", e.target.value)} />
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">Lien Amount (₹)</Label>
-                            <Input className="h-8 text-xs" type="number" placeholder="Amount under lien"
+                            <Input className="h-8 text-xs" type="amount" placeholder="Amount under lien"
                               value={securityForm.lien_amount}
                               onChange={(e) => sf("lien_amount", e.target.value)} />
                           </div>
@@ -1633,11 +2100,11 @@ export default function LoanApplicationPage() {
                         <div className="grid grid-cols-3 gap-3">
                           <div className="space-y-1">
                             <Label className="text-xs">Sum Assured (₹)</Label>
-                            <Input className="h-8 text-xs" type="number" value={securityForm.sum_assured} onChange={(e) => sf("sum_assured", e.target.value)} />
+                            <Input className="h-8 text-xs" type="amount" value={securityForm.sum_assured} onChange={(e) => sf("sum_assured", e.target.value)} />
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">Surrender Value (₹)</Label>
-                            <Input className="h-8 text-xs" type="number" value={securityForm.surrender_value} onChange={(e) => { sf("surrender_value", e.target.value); sf("assessed_value", e.target.value) }} />
+                            <Input className="h-8 text-xs" type="amount" value={securityForm.surrender_value} onChange={(e) => { sf("surrender_value", e.target.value); sf("assessed_value", e.target.value) }} />
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">Surrender Value Date</Label>
@@ -1656,7 +2123,7 @@ export default function LoanApplicationPage() {
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">Premium Amount (₹)</Label>
-                            <Input className="h-8 text-xs" type="number" value={securityForm.premium_amount} onChange={(e) => sf("premium_amount", e.target.value)} />
+                            <Input className="h-8 text-xs" type="amount" value={securityForm.premium_amount} onChange={(e) => sf("premium_amount", e.target.value)} />
                           </div>
                         </div>
 
@@ -1676,6 +2143,64 @@ export default function LoanApplicationPage() {
                       </div>
                     )}
 
+                    {/* ── Personal Surety ────────────────────────────────────── */}
+                    {isSurety && (
+                      <div className="rounded-lg border border-teal-200 bg-teal-50/30 p-4 space-y-4">
+                        <p className="text-sm font-semibold text-teal-800">Personal Surety Details</p>
+
+                        <div className="grid grid-cols-3 gap-3">
+                          <div className="space-y-1">
+                            <Label className="text-xs">Surety Membership No *</Label>
+                            <div className="flex gap-2">
+                              <Input className="h-8 text-xs" placeholder="Enter membership no"
+                                value={securityForm.surety_membership_no}
+                                onChange={(e) => {
+                                  handleSuretyNoChange(e.target.value)
+                                  setSuretyError(memberInfo && e.target.value.trim() === memberInfo.membership_no
+                                    ? "Applicant cannot stand as their own surety." : "")
+                                }}
+                                onBlur={() => { if (securityForm.surety_membership_no.trim() && !securityForm.surety_customer_code && !isSuretySearching) handleSuretySearch() }}
+                                onKeyDown={(e) => { if (e.key === "Enter") handleSuretySearch() }} />
+                              <Button type="button" variant="outline" size="sm" className="h-8 gap-1 bg-transparent text-xs"
+                                onClick={() => setSuretySearchOpen(true)} title="Search member">
+                                <Search className="h-3 w-3" /> Search
+                              </Button>
+                            </div>
+                            {isSuretySearching && (
+                              <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                                <Loader2 className="h-3 w-3 animate-spin" />Loading member details...
+                              </div>
+                            )}
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">Surety Name</Label>
+                            <Input className="h-8 text-xs bg-muted" readOnly placeholder="Auto-filled" value={securityForm.surety_name} />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">Mobile No</Label>
+                            <Input className="h-8 text-xs bg-muted" readOnly placeholder="Auto-filled" value={securityForm.surety_mobile_no} />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="space-y-1">
+                            <Label className="text-xs">Annual Income (₹) *</Label>
+                            <Input className="h-8 text-xs" type="amount" min={0} placeholder="Surety's annual income"
+                              value={securityForm.surety_annual_income}
+                              onChange={(e) => sf("surety_annual_income", e.target.value)} />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">Eligible Security Amount (₹) *</Label>
+                            <Input className="h-8 text-xs" type="amount" min={0} placeholder="Amount the surety can guarantee"
+                              value={securityForm.surety_eligible_security_amount}
+                              onChange={(e) => { sf("surety_eligible_security_amount", e.target.value); sf("assessed_value", e.target.value) }} />
+                          </div>
+                        </div>
+
+                        {suretyError && <p className="text-xs text-destructive">{suretyError}</p>}
+                      </div>
+                    )}
+
                     {/* ── General Security (Machinery / Inventory / Shares etc.) ── */}
                     {isGeneral && (
                       <div className="rounded-lg border border-gray-200 bg-gray-50/30 p-4 space-y-3">
@@ -1690,16 +2215,16 @@ export default function LoanApplicationPage() {
                     {/* ── Common fields shown for all security types ──────────── */}
                     {selectedSecurityId && (
                       <>
-                        <div className="grid grid-cols-3 gap-3">
+                        {/* <div className="grid grid-cols-3 gap-3">
                           <div className="space-y-1 col-span-2">
                             <Label className="text-xs">Assessed Value (₹)</Label>
-                            <Input className="h-8 text-xs" type="number" placeholder="Current assessed value" value={securityForm.assessed_value} onChange={(e) => sf("assessed_value", e.target.value)} />
+                            <Input className="h-8 text-xs" type="amount" placeholder="Current assessed value" value={securityForm.assessed_value} onChange={(e) => sf("assessed_value", e.target.value)} />
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs">Valuation Date</Label>
-                            <Input className="h-8 text-xs" type="date" value={securityForm.valuation_date} onChange={(e) => sf("valuation_date", e.target.value)} />
+                            <Input className="h-8 text-xs" type="date" value={applicationDate} disabled onChange={(e) => sf("valuation_date", e.target.value)} />
                           </div>
-                        </div>
+                        </div> */}
 
                         {!isGeneral && (
                           <div className="space-y-1">
@@ -1710,19 +2235,7 @@ export default function LoanApplicationPage() {
                       </>
                     )}
 
-                    {/* ── Guarantor ──────────────────────────────────────────── */}
                     <div className="border-t pt-4 space-y-3">
-                      <p className="text-sm font-semibold text-muted-foreground">Guarantor (Optional)</p>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div className="space-y-1">
-                          <Label className="text-xs">Guarantor Name</Label>
-                          <Input className="h-8 text-xs" placeholder="Enter guarantor name" value={guarantorName} onChange={(e) => setGuarantorName(e.target.value)} />
-                        </div>
-                        <div className="space-y-1">
-                          <Label className="text-xs">Guarantor Membership No</Label>
-                          <Input className="h-8 text-xs" placeholder="Enter membership no" value={guarantorMembership} onChange={(e) => setGuarantorMembership(e.target.value)} />
-                        </div>
-                      </div>
                       <div className="space-y-1">
                         <Label className="text-xs">Remarks</Label>
                         <Textarea className="text-xs" rows={2} placeholder="Any additional remarks" value={remarks} onChange={(e) => setRemarks(e.target.value)} />
@@ -1737,7 +2250,7 @@ export default function LoanApplicationPage() {
                   <Button variant="outline" onClick={() => router.push("/loans")} className="bg-transparent">Cancel</Button>
                   <Button
                     onClick={handleSubmit}
-                    disabled={!memberInfo || !selectedSchemeId || !applicationDate || !loanAmount || !tenureMonths || isSubmitting}
+                    disabled={!memberInfo || !selectedSchemeId || !applicationDate || !loanAmount || !!schemeAgeError || isSubmitting}
                     className="bg-blue-600 hover:bg-blue-700 text-white"
                   >
                     {isSubmitting ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Submitting...</> : "Submit Application"}
@@ -1747,8 +2260,14 @@ export default function LoanApplicationPage() {
 
               {/* ── Right Column ─────────────────────────────────────────────── */}
               <div className="space-y-6">
+                {/* Member Summary */}
+                <MemberSummaryCard memberInfo={memberInfo} />
+
+                {/* Scheme Details */}
+                <LoanSchemeDetailsCard scheme={selectedScheme as LoanSchemeDetails | undefined} />
+
                 {/* EMI Calculator */}
-                <Card>
+                {/* <Card>
                   <CardHeader className="pb-3">
                     <CardTitle className="flex items-center gap-2 text-lg">
                       <Calculator className="h-5 w-5 text-blue-600" />EMI Calculator
@@ -1785,10 +2304,10 @@ export default function LoanApplicationPage() {
                       </div>
                     )}
                   </CardContent>
-                </Card>
+                </Card> */}
 
-                {/* Application Summary */}
-                <Card>
+                {/* Application Summary for future use*/}
+                {/* <Card>
                   <CardHeader className="pb-3">
                     <CardTitle className="flex items-center gap-2 text-lg">
                       <FileText className="h-5 w-5 text-blue-600" />Application Summary
@@ -1799,7 +2318,6 @@ export default function LoanApplicationPage() {
                       ["Member", memberInfo?.full_name || "---"],
                       ["Scheme", selectedScheme?.scheme_name || "---"],
                       ["Loan Amount", loanAmount ? formatCurrency(Number(loanAmount)) : "---"],
-                      ["Tenure", tenureMonths ? `${tenureMonths} months` : "---"],
                       ["Interest Rate", interestRate ? `${interestRate}% p.a.` : "---"],
                       ["Security", selectedSecurityId ? securities.find((s: any) => String(s.security_id) === selectedSecurityId)?.security_name || "---" : "None"],
                     ].map(([label, value], i, arr) => (
@@ -1809,43 +2327,8 @@ export default function LoanApplicationPage() {
                       </div>
                     ))}
                   </CardContent>
-                </Card>
+                </Card> */}
 
-                {/* EMI Schedule Preview */}
-                {emiSchedule.length > 0 && (
-                  <Card>
-                    <CardHeader className="pb-3">
-                      <CardTitle className="flex items-center gap-2 text-lg">
-                        <Clock className="h-5 w-5 text-blue-600" />EMI Schedule (First 6)
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <div className="max-h-60 overflow-y-auto">
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead className="text-xs">#</TableHead>
-                              <TableHead className="text-xs">Due Date</TableHead>
-                              <TableHead className="text-xs text-right">EMI</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {emiSchedule.slice(0, 6).map((item) => (
-                              <TableRow key={item.installment_no}>
-                                <TableCell className="text-xs">{item.installment_no}</TableCell>
-                                <TableCell className="text-xs">{item.due_date}</TableCell>
-                                <TableCell className="text-xs text-right">{formatCurrency(item.emi_amount)}</TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                        {emiSchedule.length > 6 && (
-                          <p className="mt-2 text-center text-xs text-muted-foreground">+ {emiSchedule.length - 6} more installments</p>
-                        )}
-                      </div>
-                    </CardContent>
-                  </Card>
-                )}
               </div>
             </div>
           </main>
@@ -1853,87 +2336,83 @@ export default function LoanApplicationPage() {
       </div>
 
       {/* Member Search Dialog */}
-      <Dialog open={searchDialogOpen} onOpenChange={setSearchDialogOpen}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Users className="h-5 w-5" />Search Member</DialogTitle>
-            <DialogDescription>Search by membership number, name, father name, or Aadhaar</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-              {[
-                ["Membership No", searchMemberNo, setSearchMemberNo, "Enter membership no"],
-                ["Member Name", searchMemberName, setSearchMemberName, "Enter name"],
-                ["Father Name", searchFatherName, setSearchFatherName, "Enter father name"],
-                ["Aadhaar Number", searchAadhaar, setSearchAadhaar, "Enter Aadhaar"],
-              ].map(([label, value, setter, ph]: any) => (
-                <div key={label} className="space-y-2">
-                  <Label>{label}</Label>
-                  <Input placeholder={ph} value={value} onChange={(e) => setter(e.target.value)} />
-                </div>
-              ))}
-            </div>
-            <Button onClick={handlePopupSearch} disabled={isPopupSearching} className="w-full bg-blue-600 hover:bg-blue-700 text-white">
-              {isPopupSearching ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Searching...</> : <><Search className="mr-2 h-4 w-4" />Search</>}
-            </Button>
+      <MemberSearchDialog<MemberInfo>
+        open={searchDialogOpen}
+        onOpenChange={setSearchDialogOpen}
+        onSelect={handleSelectMember}
+      />
 
-            {searchResults.length > 0 && (
-              <div className="max-h-64 overflow-y-auto rounded-lg border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Membership No</TableHead><TableHead>Name</TableHead>
-                      <TableHead>Father Name</TableHead><TableHead>Mobile</TableHead><TableHead></TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {searchResults.map((m) => (
-                      <TableRow key={m.membership_no}>
-                        <TableCell className="font-mono">{m.membership_no}</TableCell>
-                        <TableCell>{m.full_name}</TableCell>
-                        <TableCell>{m.father_name || "---"}</TableCell>
-                        <TableCell>{m.mobile_no || "---"}</TableCell>
-                        <TableCell>
-                          <Button size="sm" variant="outline" onClick={() => handleSelectMember(m)} className="bg-transparent">Select</Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
-            {searchResults.length === 0 && !isPopupSearching && (searchMemberNo || searchMemberName || searchFatherName || searchAadhaar) && (
-              <p className="text-center text-sm text-muted-foreground">No members found. Try different search criteria.</p>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* Surety Member Search Dialog (Personal Surety) */}
+      <MemberSearchDialog<MemberInfo>
+        open={suretySearchOpen}
+        onOpenChange={setSuretySearchOpen}
+        onSelect={handleSelectSurety}
+        excludeMembershipNo={memberInfo?.membership_no}
+      />
 
       {/* Success Dialog */}
       <AlertDialog open={successOpen} onOpenChange={setSuccessOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-green-700">
-              <CheckCircle2 className="h-6 w-6" />Application Submitted Successfully!
+        <AlertDialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+          <AlertDialogHeader className="items-center text-center sm:text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-green-100">
+              <CheckCircle2 className="h-7 w-7 text-green-600" />
+            </div>
+            <AlertDialogTitle className="text-xl text-green-700">
+              Application Submitted Successfully!
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
-              <div className="space-y-2">
+              <div className="w-full space-y-3 text-center">
                 <p>Loan application has been created successfully.</p>
-                <div className="mt-4 rounded-lg bg-green-50 p-4 text-center">
+                <div className="rounded-lg border border-green-200 bg-green-50 px-4 py-3">
                   <p className="text-sm text-muted-foreground">Application Number</p>
-                  <p className="text-2xl font-bold text-green-700">{createdApplicationNo}</p>
+                  <p className="break-all text-2xl font-bold text-green-700">{createdApplicationNo}</p>
                 </div>
-                <p className="mt-4 text-sm">The application is now pending for sanction approval.</p>
+                <p className="text-sm">The application is now pending for sanction approval.</p>
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter className="flex-col gap-2 sm:flex-row">
-            <AlertDialogAction onClick={() => { setSuccessOpen(false); router.push("/loans") }} className="bg-muted text-foreground hover:bg-muted/80">
+          <AlertDialogFooter className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:justify-stretch">
+            {/* Plain Button (not AlertDialogAction) so the popup stays open while printing */}
+            <Button variant="outline" className="w-full sm:col-span-2" onClick={handlePrintApplicationForm} disabled={isPrinting || !printOpts}>
+              {isPrinting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Printer className="mr-2 h-4 w-4" />}
+              Print Application Form
+            </Button>
+            <AlertDialogAction onClick={() => { setSuccessOpen(false); router.push("/loans") }} className="w-full bg-muted text-foreground hover:bg-muted/80">
               Go to Loans
             </AlertDialogAction>
-            <AlertDialogAction onClick={() => { setSuccessOpen(false); router.push(`/loans/sanction?appId=${createdApplicationNo}`) }} className="bg-blue-600 hover:bg-blue-700 text-white">
+            <AlertDialogAction onClick={() => { setSuccessOpen(false); router.push(`/loans/sanction?appId=${createdApplicationNo}`) }} className="w-full bg-blue-600 text-white hover:bg-blue-700">
               Proceed to Sanction <ChevronRight className="ml-1 h-4 w-4" />
             </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Appraiser validation popup (gold security) */}
+      <AlertDialog open={!!appraiserPopup} onOpenChange={(open) => !open && setAppraiserPopup(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-amber-700">
+              <AlertCircle className="h-5 w-5" />
+              {appraiserPopup === "create" ? "No Appraiser Available" : "Appraiser Required"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {appraiserPopup === "create" ? "Please create appraiser." : "Please select appraiser"}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            {appraiserPopup === "create" ? (
+              <>
+                <AlertDialogCancel>Close</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={() => router.push("/settings/management/appraisers")}
+                  className="bg-blue-600 hover:bg-blue-700 text-white"
+                >
+                  Go to Manage Appraisers <ChevronRight className="ml-1 h-4 w-4" />
+                </AlertDialogAction>
+              </>
+            ) : (
+              <AlertDialogAction>OK</AlertDialogAction>
+            )}
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

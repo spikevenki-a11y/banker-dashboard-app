@@ -1,5 +1,6 @@
 "use client"
 
+import { formatDate } from "@/lib/date-format"
 import { useState, useCallback, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
@@ -44,6 +45,9 @@ import {
   ChevronRight,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { formatAmount as fmt } from "@/lib/number-format"
+import { useAuth } from "@/lib/auth-context"
+import { canAccessPage, canApproveVouchers, getHomePath } from "@/lib/auth/role-access"
 
 interface PendingVoucher {
   id: string
@@ -80,6 +84,11 @@ interface BulkResult {
 
 export default function VerifyVouchersPage() {
   const router = useRouter()
+  const { user } = useAuth()
+  // Review-only roles (Auditor) can list and open vouchers but not approve or
+  // reject them; the API refuses those calls for them as well.
+  const canApprove = canApproveVouchers(user?.role)
+  const backHref = canAccessPage(user?.role, "/fas") ? "/fas" : getHomePath(user?.role)
 
   const [vouchers, setVouchers] = useState<PendingVoucher[]>([])
   const [loading, setLoading] = useState(false)
@@ -253,21 +262,18 @@ export default function VerifyVouchersPage() {
 
   const noneSelected = selectedIds.size === 0
 
-  const fmt = (n: number) =>
-    new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2 }).format(n)
-
   const fmtDate = (d: string) =>
-    new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
+    formatDate(d)
 
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="">
+        <div className="">
           <main className="flex-1 overflow-y-auto bg-background p-6">
 
             {/* Header */}
             <div className="mb-6 flex items-center gap-4">
-              <Button variant="ghost" size="icon" onClick={() => router.push("/fas")}>
+              <Button variant="ghost" size="icon" onClick={() => router.push(backHref)}>
                 <ArrowLeft className="h-5 w-5" />
               </Button>
               <div className="flex-1">
@@ -276,7 +282,9 @@ export default function VerifyVouchersPage() {
                   Verify Vouchers
                 </h1>
                 <p className="text-muted-foreground">
-                  Review, select and verify pending vouchers. Balanced vouchers can be approved individually or in bulk.
+                  {canApprove
+                    ? "Review, select and verify pending vouchers. Balanced vouchers can be approved individually or in bulk."
+                    : "Review pending vouchers (read-only)."}
                 </p>
               </div>
               <Button variant="outline" className="gap-2" onClick={fetchPendingVouchers} disabled={loading}>
@@ -511,7 +519,7 @@ export default function VerifyVouchersPage() {
                   </CardContent>
                 </Card>
 
-                {lines.length > 0 && (
+                {canApprove && lines.length > 0 && (
                   <Card className="border-border">
                     <CardContent className="p-4">
                       <div className="flex items-center gap-3">
@@ -548,7 +556,7 @@ export default function VerifyVouchersPage() {
               <div className="space-y-3">
 
                 {/* ── Bulk Action Bar ── */}
-                {vouchers.length > 0 && (
+                {canApprove && vouchers.length > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-3">
 
                     {/* Left: selection shortcuts (current page only) */}
@@ -682,6 +690,7 @@ export default function VerifyVouchersPage() {
                               <TableHeader>
                                 <TableRow>
                                   {/* Select-all checkbox — current page only */}
+                                  {canApprove && (
                                   <TableHead className="w-10 pl-4">
                                     <Checkbox
                                       checked={allPageSelected}
@@ -691,6 +700,7 @@ export default function VerifyVouchersPage() {
                                       data-state={somePageSelected ? "indeterminate" : allPageSelected ? "checked" : "unchecked"}
                                     />
                                   </TableHead>
+                                  )}
                                   <TableHead className="text-xs">Batch #</TableHead>
                                   <TableHead className="text-xs">Voucher #</TableHead>
                                   <TableHead className="text-xs">Business Date</TableHead>
@@ -711,6 +721,7 @@ export default function VerifyVouchersPage() {
                                       key={v.id}
                                       className={`hover:bg-muted/50 ${isSelected ? "bg-blue-50/60" : ""}`}
                                     >
+                                      {canApprove && (
                                       <TableCell className="pl-4">
                                         <Checkbox
                                           checked={isSelected}
@@ -718,6 +729,7 @@ export default function VerifyVouchersPage() {
                                           aria-label={`Select batch ${v.batchId}`}
                                         />
                                       </TableCell>
+                                      )}
                                       <TableCell className="font-mono text-xs font-semibold">{v.batchId}</TableCell>
                                       <TableCell className="font-mono text-xs">{v.voucherId}</TableCell>
                                       <TableCell className="text-xs">{fmtDate(v.businessDate)}</TableCell>

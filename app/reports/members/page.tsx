@@ -1,6 +1,7 @@
 "use client"
 
-import { useState, useRef, Suspense } from "react"
+import { formatDate } from "@/lib/date-format"
+import { useState, useRef, useEffect, Suspense } from "react"
 import { useSearchParams, useRouter } from "next/navigation"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -9,13 +10,16 @@ import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ArrowLeft, Printer, Loader2, Search, Users } from "lucide-react"
+import { ArrowLeft, Printer, Loader2, Search, Users, FileDown } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { useBranchInfo } from "../_components/use-branch-info"
+import { openPrintWindow } from "../_components/open-print-window"
+import { downloadPdf } from "../_components/download-pdf"
+import { formatAmount as fmt } from "@/lib/number-format"
+import { reportBackHref } from "../_components/report-origin"
 
-const fmt = (n: number | string | null | undefined) =>
-  new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n || 0))
 const fmtDate = (d: string | null) =>
-  d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—"
+  d ? formatDate(d) : "—"
 
 const TABS = [
   { value: "all",      label: "All Members" },
@@ -34,8 +38,12 @@ function MembersReportContent() {
   const [error, setError] = useState("")
   const [fetched, setFetched] = useState(false)
   const printRef = useRef<HTMLDivElement>(null)
+  const branchInfo = useBranchInfo()
+  const openTabRef = useRef(false)
+  const [pdfLoading, setPdfLoading] = useState(false)
 
   async function fetchReport(tab = activeTab) {
+    openTabRef.current = false
     setLoading(true); setError(""); setRows([]); setFetched(false)
     try {
       const p = new URLSearchParams({ type: tab })
@@ -45,37 +53,47 @@ function MembersReportContent() {
       const data = await res.json()
       if (!res.ok) { setError(data.error || "Failed to load report"); return }
       setRows(data.rows || [])
+      openTabRef.current = true
       setFetched(true)
     } catch { setError("Network error. Please try again.") }
     finally { setLoading(false) }
   }
 
   function handleTabChange(val: string) {
+    openTabRef.current = false
     setActiveTab(val); setRows([]); setFetched(false); setError("")
   }
 
   function handlePrint() {
     if (!printRef.current) return
-    const win = window.open("", "_blank", "width=1100,height=700")
-    if (!win) return
     const title = TABS.find(t => t.value === activeTab)?.label || "Member Report"
-    win.document.write(`<!DOCTYPE html><html><head><title>${title}</title><style>
-      *{box-sizing:border-box;margin:0;padding:0}
-      body{font-family:Arial,sans-serif;padding:20px;font-size:12px;color:#111}
-      h1{font-size:16px;font-weight:bold}h2{font-size:12px;color:#555;margin:4px 0 12px}
-      table{width:100%;border-collapse:collapse;margin-top:8px}
-      th,td{border:1px solid #ccc;padding:5px 8px;font-size:11px}
-      th{background:#f0f0f0;font-weight:600}
-      tfoot td{font-weight:bold;background:#f0f0f0}
-    </style></head><body>${printRef.current.innerHTML}</body></html>`)
-    win.document.close(); win.focus(); setTimeout(() => win.print(), 400)
+    const dateRange = [fromDate && fmtDate(fromDate), toDate && fmtDate(toDate)].filter(Boolean).join(" to ")
+    openPrintWindow(title, dateRange, branchInfo, printRef.current.innerHTML)
   }
+
+  async function handleDownloadPdf() {
+    if (!printRef.current) return
+    setPdfLoading(true)
+    try {
+      const title = TABS.find(t => t.value === activeTab)?.label || "Member Report"
+      const dateRange = [fromDate && fmtDate(fromDate), toDate && fmtDate(toDate)].filter(Boolean).join(" to ")
+      await downloadPdf(title, dateRange, branchInfo, printRef.current.innerHTML)
+    } finally { setPdfLoading(false) }
+  }
+
+  useEffect(() => {
+    if (!openTabRef.current || !fetched || !printRef.current || rows.length === 0) return
+    openTabRef.current = false
+    const title = TABS.find(t => t.value === activeTab)?.label || "Member Report"
+    const dateRange = [fromDate && fmtDate(fromDate), toDate && fmtDate(toDate)].filter(Boolean).join(" to ")
+    openPrintWindow(title, dateRange, branchInfo, printRef.current.innerHTML, false)
+  }, [fetched, rows]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <DashboardWrapper>
       <div className="space-y-6 p-6">
         <div className="flex items-center gap-4">
-          <Button variant="outline" size="icon" onClick={() => router.push("/reports")} className="h-10 w-10 bg-transparent">
+          <Button variant="outline" size="icon" onClick={() => router.push(reportBackHref(searchParams.get("from")))} className="h-10 w-10 bg-transparent">
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <div>
@@ -110,9 +128,15 @@ function MembersReportContent() {
                   Generate Report
                 </Button>
                 {fetched && rows.length > 0 && (
-                  <Button variant="outline" onClick={handlePrint} className="gap-2 bg-transparent ml-auto">
-                    <Printer className="h-4 w-4" /> Print
-                  </Button>
+                  <div className="ml-auto flex gap-2">
+                    <Button variant="outline" onClick={handlePrint} className="gap-2 bg-transparent">
+                      <Printer className="h-4 w-4" /> Print
+                    </Button>
+                    <Button variant="outline" onClick={handleDownloadPdf} disabled={pdfLoading} className="gap-2 bg-transparent">
+                      {pdfLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+                      {pdfLoading ? "Generating..." : "Download PDF"}
+                    </Button>
+                  </div>
                 )}
               </div>
               {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
@@ -142,11 +166,13 @@ function MembersReportContent() {
                         <TableHeader>
                           <TableRow>
                             <TableHead className="text-xs">Membership No</TableHead>
+                            <TableHead className="text-xs">Ledger Folio Number</TableHead>
                             <TableHead className="text-xs">Full Name</TableHead>
                             <TableHead className="text-xs">Father Name</TableHead>
                             <TableHead className="text-xs">Mobile</TableHead>
                             <TableHead className="text-xs">Type</TableHead>
                             <TableHead className="text-xs">Class</TableHead>
+                            <TableHead className="text-xs">Balance</TableHead>
                             <TableHead className="text-xs">Status</TableHead>
                             <TableHead className="text-xs">Join Date</TableHead>
                             {activeTab === "inactive" && <TableHead className="text-xs">Close Date</TableHead>}
@@ -156,11 +182,13 @@ function MembersReportContent() {
                           {rows.map((r, i) => (
                             <TableRow key={i}>
                               <TableCell className="font-mono text-xs">{r.membership_no}</TableCell>
+                              <TableCell className="text-xs font-medium">{r.ledger_folio_number}</TableCell>
                               <TableCell className="text-xs font-medium">{r.full_name}</TableCell>
                               <TableCell className="text-xs text-muted-foreground">{r.father_name || "—"}</TableCell>
                               <TableCell className="text-xs">{r.mobile_no || "—"}</TableCell>
                               <TableCell className="text-xs">{r.member_type}</TableCell>
                               <TableCell className="text-xs">{r.membership_class}</TableCell>
+                              <TableCell className="text-xs">{fmt(r.share_balance)}</TableCell>
                               <TableCell>
                                 <Badge variant="outline" className={`text-[10px] ${r.status === "ACTIVE" ? "border-teal-300 text-teal-700" : "border-red-300 text-red-700"}`}>
                                   {r.status}

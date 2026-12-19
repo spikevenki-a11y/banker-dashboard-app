@@ -1,15 +1,13 @@
 import { NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
+import { getSession } from "@/lib/auth/session"
 
 export async function POST(req: Request) {
-    
-  const c = (await cookies()).get("banker_session")
-  if (!c) {
+  const session = await getSession()
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
   try {
-    const session = JSON.parse(c.value)
     const branchId = session.branch
     console.log(branchId)
     const { membership_no } = await req.json()
@@ -19,11 +17,14 @@ export async function POST(req: Request) {
     }
 
     const { rows } = await pool.query(
-      `SELECT m.membership_no, m.member_type, m.status, m.membership_class,
-              c.full_name, c.father_name, c.date_of_birth, 
-              c.customer_code, c.gender
+      `SELECT m.membership_no, m.member_type, m.status, m.membership_class, m.ledger_folio_number,
+              c.full_name, c.father_name, c.date_of_birth, c.mobile_no,
+              c.customer_code, c.gender, ck.aadhaar_no,
+              -- Read through JSON so the lookup keeps working before migration 079 adds the column
+              to_jsonb(c) ->> 'religion' AS religion
        FROM memberships m
        JOIN customers c ON m.customer_code = c.customer_code
+       LEFT JOIN customer_kycdetails ck ON ck.customer_code = m.customer_code
        WHERE m.membership_no = $1 AND m.branch_id = $2 AND m.status = 'ACTIVE'`,
       [membership_no, branchId]
     )

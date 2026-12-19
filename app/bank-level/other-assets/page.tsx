@@ -30,12 +30,12 @@ export default function OtherAssetsPage() {
 
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="">
+        <div className="">
           <main className="flex-1 overflow-y-auto bg-background p-6">
             {/* Header */}
             <div className="mb-6 flex items-center gap-4">
-              <Button variant="ghost" size="icon" onClick={() => router.push("/bank-level")}>
+              <Button variant="ghost" size="icon" onClick={() => router.push("/fas")}>
                 <ArrowLeft className="h-5 w-5" />
               </Button>
               <div className="flex-1">

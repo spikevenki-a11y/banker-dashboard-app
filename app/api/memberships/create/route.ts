@@ -1,15 +1,46 @@
-import { cookies } from "next/headers"
+import { getSession } from "@/lib/auth/session"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { cleanNominees, MAX_SAVINGS_NOMINEES, saveSavingsNominees } from "@/lib/savings-nominees"
+import { getMemberTypeError, loadBranchEnrollmentRules } from "@/lib/membership-enrollment-rules"
 
 export async function POST(req: Request) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) {
+  const u = await getSession()
+  if (!u) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
+  const {
+    customer_code,
+    member_type,
+    board_resolution_number,
+    board_resolution_date,
+    ledger_folio_number,
+    nominees,
+    nominee_provided,
+  } = await req.json()
 
-  const u = JSON.parse(c.value)
-  const { customer_code, member_type } = await req.json()
+  /* -------------------- NOMINEE PROVIDED? -------------------- */
+  // Enroll Member sends the answer to "Nominee provided?" (YES / NO); with it the
+  // enrollment nominee rules apply (lib/member-nominee-rules.ts). Requests without the
+  // field (the quick-enroll dialogs) keep the earlier rules: nominees optional.
+  const askedNominee = nominee_provided !== undefined
+  const nomineeAnswer = String(nominee_provided ?? "").toUpperCase()
+  if (askedNominee && nomineeAnswer !== "YES" && nomineeAnswer !== "NO") {
+    return NextResponse.json({ error: "Select whether a nominee is provided." }, { status: 400 })
+  }
+  const nomineeInput = askedNominee && nomineeAnswer === "NO" ? [] : nominees
+  if (nomineeAnswer === "YES") {
+    const list = cleanNominees(nominees)
+    if (list.length === 0) {
+      return NextResponse.json({ error: "Add at least one nominee, or select No for \"Nominee provided?\"." }, { status: 400 })
+    }
+    if (Array.isArray(nominees) && nominees.length > MAX_SAVINGS_NOMINEES) {
+      return NextResponse.json({ error: `At most ${MAX_SAVINGS_NOMINEES} nominees can be added.` }, { status: 400 })
+    }
+    if (Array.isArray(nominees) && list.length !== nominees.length) {
+      return NextResponse.json({ error: "Every nominee needs a relationship and a name (or, for a member nominee, a Membership ID)." }, { status: 400 })
+    }
+  }
 
   /* -------------------- PERMISSION CHECK -------------------- */
   const { rowCount: perm } = await pool.query(
@@ -26,6 +57,14 @@ export async function POST(req: Request) {
 
   if (!perm) {
     return NextResponse.json({ error: "No permission" }, { status: 403 })
+  }
+
+  /* -------------------- BRANCH MEMBERSHIP TYPE RULE -------------------- */
+  // Hierarchy level 2 branches may enroll Nominal Members only
+  const rules = await loadBranchEnrollmentRules(pool, u.branch)
+  const memberTypeError = getMemberTypeError(rules, member_type)
+  if (memberTypeError) {
+    return NextResponse.json({ error: memberTypeError }, { status: 400 })
   }
 
   /* -------------------- CUSTOMER CHECK -------------------- */
@@ -106,20 +145,48 @@ export async function POST(req: Request) {
         member_type,
         membership_no,
         join_date,
-        status
+        status,
+        board_resolution_number,
+        board_resolution_date,
+        ledger_folio_number
       )
-      VALUES ($1,$2,$3,'INDIVIDUAL',$4,now(),'ACTIVE')
+      VALUES ($1,$2,$3,'INDIVIDUAL',$4,now(),'ACTIVE',$5,$6,$7)
       RETURNING id
       `,
       [
         customer_code,
         u.branch,
         membershipClass,
-        membershipNo
+        membershipNo,
+        board_resolution_number || null,
+        board_resolution_date || null,
+        ledger_folio_number || null,
       ]
     )
 
     const membershipId = membership.id
+
+    /* -------------------- NOMINEES (optional) -------------------- */
+    // Stored in nominee_details, linked by (branch_id, account_number = membership_no).
+    // Same rules as savings accounts: member nominees must be active members of this
+    // branch, every nominee needs a percentage, and the total must be exactly 100%.
+    const nomineeList = cleanNominees(nomineeInput)
+    if (nomineeList.length > 0) {
+      const nomineeError = await saveSavingsNominees(client, {
+        branchId: u.branch,
+        accountNumber: membershipNo,
+        holderMembershipNo: membershipNo,
+        businessDate: u.businessDate,
+        nominees: nomineeList,
+        requirePercentage: true,
+        requireTotal100: true,
+        enrollRules: nomineeAnswer === "YES",
+      })
+      if (nomineeError) {
+        await client.query("ROLLBACK")
+        return NextResponse.json({ error: nomineeError }, { status: 400 })
+      }
+    }
 
     /* -------------------- CREATE SHARE MASTER (NO MONEY) -------------------- */
     await client.query(

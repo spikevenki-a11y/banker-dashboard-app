@@ -1,11 +1,13 @@
 "use client"
 
+import { formatDate } from "@/lib/date-format"
 import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Loader2, ArrowLeft } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import { formatCurrency } from "@/lib/number-format"
 
 interface OtherAssetAccount {
   uuid: string
@@ -65,9 +67,6 @@ export default function ViewAccount({
       default: return "bg-gray-100 text-gray-800"
     }
   }
-
-  const formatCurrency = (val: number | string) =>
-    `₹${Number(val || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
   if (loading) {
     return (
@@ -138,9 +137,7 @@ export default function ViewAccount({
               <p className="text-sm font-medium text-muted-foreground">Account Opened Date</p>
               <p className="text-lg font-semibold">
                 {account.account_opened_date
-                  ? new Date(account.account_opened_date).toLocaleDateString("en-IN", {
-                      day: "2-digit", month: "short", year: "numeric",
-                    })
+                  ? formatDate(account.account_opened_date)
                   : "—"}
               </p>
             </div>
@@ -155,7 +152,7 @@ export default function ViewAccount({
 
           <div className="space-y-2 border-t pt-4">
             <p className="text-xs text-muted-foreground">
-              Created on {new Date(account.created_at).toLocaleDateString()}
+              Created on {formatDate(account.created_at)}
             </p>
             <p className="text-xs text-muted-foreground">Branch ID: {account.branch_id}</p>
           </div>

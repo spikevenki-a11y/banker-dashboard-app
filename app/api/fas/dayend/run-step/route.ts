@@ -1,6 +1,6 @@
-import { cookies } from "next/headers"
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { requireRole } from "@/lib/auth/require-role"
 
 const STEP_ORDER = [
   "SAVINGS_ACCRUAL",
@@ -14,10 +14,9 @@ const STEP_ORDER = [
 ]
 
 export async function POST(req: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-  const u = JSON.parse(c.value)
+  const auth = await requireRole("MANAGER")
+  if (auth instanceof NextResponse) return auth
+  const u = auth.session
   const branchId = u.branch
   const businessDate: string = u.businessDate
 
@@ -155,7 +154,7 @@ export async function POST(req: NextRequest) {
            $1::date,
            la.loan_outstanding,
            la.interest_rate,
-           ROUND(la.loan_outstanding * la.interest_rate / 100.0 / 365.0, 4),
+           ROUND( CAST(la.loan_outstanding  * la.interest_rate / 36500 AS NUMERIC),2),
            la.overdue_days,
            la.npa_flag,
            $2::uuid

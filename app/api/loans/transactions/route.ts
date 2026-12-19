@@ -1,14 +1,15 @@
+import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
+// Rejected loan transactions are kept for audit but not listed
+import { loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
 
 // GET: Fetch loan transactions
 export async function GET(request: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const session = JSON.parse(c.value)
     const branchId = session.branch
 
     const { searchParams } = new URL(request.url)
@@ -18,8 +19,9 @@ export async function GET(request: NextRequest) {
     const offset = parseInt(searchParams.get("offset") || "0")
 
     let query = `
-      SELECT * FROM loan_transaction_details 
+      SELECT * FROM loan_transaction_details t
       WHERE branch_id = $1
+        AND ${loanTxnNotRejectedSql("t")}
     `
     const params: any[] = [branchId]
 
@@ -39,7 +41,7 @@ export async function GET(request: NextRequest) {
     const { rows: transactions } = await pool.query(query, params)
 
     // Get total count
-    let countQuery = `SELECT COUNT(*) as total FROM loan_transaction_details WHERE branch_id = $1`
+    let countQuery = `SELECT COUNT(*) as total FROM loan_transaction_details t WHERE branch_id = $1 AND ${loanTxnNotRejectedSql("t")}`
     const countParams: any[] = [branchId]
     
     if (loanAccountNo) {

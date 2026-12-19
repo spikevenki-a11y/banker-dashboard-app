@@ -1,26 +1,28 @@
+import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
+import { loanTxnInBalanceSql } from "@/lib/loan-transaction-status"
 
 // GET: Fetch active loan accounts
 export async function GET(request: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const session = JSON.parse(c.value)
     const branchId = session.branch
 
     const { searchParams } = new URL(request.url)
     const status = searchParams.get("status")
     const membershipNo = searchParams.get("membershipNo")
     const loanAccountNo = searchParams.get("loanAccountNo")
+    const applicationId = searchParams.get("applicationId")
 
     let query = `
       SELECT 
         la.*,
         ls.sanctioned_amount,
         ls.interest_rate,
+        la.interest_rate AS application_interest_rate,
         ls.loan_tenure_months,
         ls.payment_amount as emi_amount,
         ls.sanction_date AS sanction_date,
@@ -30,13 +32,15 @@ export async function GET(request: NextRequest) {
         c.full_name as member_name,
         c.mobile_no,
         ltd.loan_account_no,
-        (SELECT COALESCE(SUM(credit_amount), 0) FROM loan_transaction_details WHERE loan_account_no = ltd.loan_account_no AND transaction_type = 'REPAYMENT') as total_paid,
-        (SELECT balance_after_transaction FROM loan_transaction_details WHERE loan_account_no = ltd.loan_account_no ORDER BY created_at DESC LIMIT 1) as outstanding_balance,
+        -- collections count once applied to the loan (verified); rejected ones never count
+        (SELECT COALESCE(SUM(t.credit_principal_amount + t.credit_interest_amount), 0) FROM loan_transaction_details t WHERE t.loan_account_no = ltd.loan_account_no AND t.transaction_type = 'REPAYMENT' AND ${loanTxnInBalanceSql("t")}) as total_paid,
+        (SELECT t.balance_after_transaction FROM loan_transaction_details t WHERE t.loan_account_no = ltd.loan_account_no AND ${loanTxnInBalanceSql("t")} ORDER BY t.created_at DESC LIMIT 1) as outstanding_balance,
         (SELECT COUNT(*) FROM loan_repayment_schedule_details WHERE loan_account_no = ltd.loan_account_no AND payment_status = 'PAID') as paid_installments,
         (SELECT COUNT(*) FROM loan_repayment_schedule_details WHERE loan_account_no = ltd.loan_account_no) as total_installments,
         (SELECT COUNT(*) FROM loan_repayment_schedule_details WHERE loan_account_no = ltd.loan_account_no AND payment_status = 'OVERDUE') as overdue_installments
       FROM loan_applications la
       JOIN loan_sanction_details ls ON la.loan_application_id = ls.loan_application_id
+        and ls.branch_id = la.branch_id
       JOIN loan_schemes lscheme ON la.scheme_id = lscheme.scheme_id
       JOIN memberships m ON la.membership_no = CAST(m.membership_no AS VARCHAR)
       JOIN customers c ON m.customer_code = c.customer_code
@@ -60,6 +64,11 @@ export async function GET(request: NextRequest) {
     if (loanAccountNo) {
       params.push(loanAccountNo)
       query += ` AND ltd.loan_account_no = $${params.length}`
+    }
+
+    if (applicationId) {
+      params.push(applicationId)
+      query += ` AND la.loan_application_id = $${params.length}`
     }
 
     query += ` ORDER BY la.updated_at DESC`

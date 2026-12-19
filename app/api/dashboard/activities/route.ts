@@ -1,10 +1,17 @@
+import { getSession } from "@/lib/auth/session"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
+import { formatCurrency } from "@/lib/number-format"
 
 export async function GET(request: Request) {
   try {
+    const session = await getSession()
+    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    const branchId = session.branch
+
     const { searchParams } = new URL(request.url)
-    const branchId = searchParams.get("branchId") || "1"
+    const branch_Id = searchParams.get("branchId") || "1"
     const limit = searchParams.get("limit") || "10"
 
     // Get recent activities from multiple transaction tables
@@ -66,7 +73,7 @@ export async function GET(request: Request) {
             WHEN ltd.transaction_type = 'EMI' THEN 'EMI Payment'
             ELSE ltd.transaction_type
           END as action,
-          COALESCE(ltd.debit_amount, 0) + COALESCE(ltd.credit_amount, 0) as amount,
+          COALESCE(ltd.debit_amount, 0) + COALESCE(ltd.credit_principal_amount, 0) as amount,
           'completed' as status,
           'loans' as module
         FROM loan_transaction_details ltd
@@ -74,6 +81,7 @@ export async function GET(request: Request) {
         LEFT JOIN memberships m ON la.membership_no = m.membership_no::text
         LEFT JOIN customers c ON m.customer_code = c.customer_code
         WHERE ltd.branch_id = $1
+          AND ${loanTxnNotRejectedSql("ltd")}
 
         UNION ALL
 
@@ -133,7 +141,7 @@ export async function GET(request: Request) {
         id: activity.id,
         member: activity.member_name,
         action: activity.action,
-        amount: activity.amount > 0 ? `₹${Number(activity.amount).toLocaleString("en-IN")}` : "-",
+        amount: activity.amount > 0 ? `${formatCurrency(activity.amount)}` : "-",
         time: timeAgo,
         status: activity.status?.toLowerCase() || "completed",
         module: activity.module,

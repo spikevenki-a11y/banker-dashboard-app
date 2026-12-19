@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
+import { getSession } from "@/lib/auth/session"
 
 export async function GET(req: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const session = JSON.parse(c.value)
     const branchId = session.branch
     const typeId = new URL(req.url).searchParams.get("type_id")
 
@@ -19,7 +18,7 @@ export async function GET(req: NextRequest) {
     }
 
     const { rows } = await pool.query(
-      `SELECT l.id, l.locker_no, l.location, l.status,
+      `SELECT l.id, l.locker_no, l.status,
               lt.locker_type_id AS type_id, lt.type_name, lt.dimensions, lt.annual_rent
        FROM lockers l
        JOIN locker_types lt ON lt.locker_type_id = l.locker_type_id

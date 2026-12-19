@@ -11,6 +11,7 @@ import { DashboardWrapper } from "@/app/_components/dashboard-wrapper";
 import { Button } from "@/components/ui/button";
 import { ArrowLeft, Landmark } from "lucide-react";
 import { useRouter } from "next/navigation"
+import { formatCurrency } from "@/lib/number-format"
 
 export default function SundryDebtorsPage() {
   
@@ -29,18 +30,14 @@ export default function SundryDebtorsPage() {
     setActiveTab("view");
   };
 
-  function formatCurrency(val: number | string) {
-    return `₹${Number(val || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-  }
-
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="">
+        <div className="">
           <main className="flex-1 overflow-y-auto bg-background p-6">
             {/* Header */}
             <div className="mb-6 flex items-center gap-4">
-              <Button variant="ghost" size="icon" onClick={() => router.push("/bank-level")}>
+              <Button variant="ghost" size="icon" onClick={() => router.push("/fas")}>
                 <ArrowLeft className="h-5 w-5" />
               </Button>
               <div className="flex-1">

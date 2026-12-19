@@ -10,7 +10,7 @@ export function AuthProvider({ children } : { children: React.ReactNode }) {
   const loadUser = async () => {
     try {
       const res = await fetch("/api/auth/me", { credentials: "include" })
-      const data = await res.json()
+      const data = res.ok ? await res.json() : null
       setUser(data || null)
     } catch {
       setUser(null)
@@ -35,7 +35,7 @@ export function AuthProvider({ children } : { children: React.ReactNode }) {
     }
   }
   return (
-    <AuthContext.Provider value={{ user, isLoading, logout }}>
+    <AuthContext.Provider value={{ user, isAuthenticated: !!user, isLoading, logout }}>
       {children}
     </AuthContext.Provider>
   )

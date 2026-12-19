@@ -1,18 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
-
-function getSession() {
-  return cookies().then((c) => {
-    const raw = c.get("banker_session")
-    if (!raw) return null
-    try {
-      return JSON.parse(raw.value)
-    } catch {
-      return null
-    }
-  })
-}
+import { getSession } from "@/lib/auth/session"
+import { requireRole } from "@/lib/auth/require-role"
 
 // GET: Fetch all chart of accounts for the branch
 export async function GET(req: NextRequest) {
@@ -23,13 +12,11 @@ export async function GET(req: NextRequest) {
 
   try {
     const { rows } = await pool.query(
-      `SELECT branch_id, accountcode, accountname, accounttypecode,
+      `SELECT accountcode, accountname, accounttypecode,
               isledger, parentaccountcode, accountbalance, isactive,
               createddate, modifieddate
-       FROM chart_of_accounts
-       WHERE branch_id = $1
-       ORDER BY accountcode ASC`,
-      [branchId]
+       FROM chart_of_accounts_master
+       ORDER BY accountcode ASC`
     )
 
     // Map account type codes to labels
@@ -64,8 +51,9 @@ export async function GET(req: NextRequest) {
 
 // POST: Create a new account
 export async function POST(req: NextRequest) {
-  const session = await getSession()
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const auth = await requireRole("admin")
+  if (auth instanceof NextResponse) return auth
+  const session = auth.session
 
   const branchId = session.branch
 
@@ -110,8 +98,9 @@ export async function POST(req: NextRequest) {
 
 // PUT: Update an existing account
 export async function PUT(req: NextRequest) {
-  const session = await getSession()
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const auth = await requireRole("admin")
+  if (auth instanceof NextResponse) return auth
+  const session = auth.session
 
   const branchId = session.branch
 

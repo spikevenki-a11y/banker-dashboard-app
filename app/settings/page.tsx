@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Settings, Users, BookOpen, Percent, FileSpreadsheet, ShieldCheck } from "lucide-react"
+import { Settings, Users, BookOpen, Percent, FileSpreadsheet, ShieldCheck, Terminal, Landmark, ArrowLeftRight } from "lucide-react"
 import { DashboardWrapper } from "../_components/dashboard-wrapper"
 
 const settingsCards = [
@@ -44,6 +44,15 @@ const settingsCards = [
     href: "/settings/interest-maintenance",
   },
   {
+    id: "fd-interest-policy",
+    title: "Interest Policy Configuration",
+    description: "Interest policies by deposit category (Locker, Term Deposit Non-Cumulative / Cumulative): rates by tenure and age, compounding, interest rounding, premature rules",
+    icon: Landmark,
+    color: "text-teal-600",
+    bgColor: "bg-teal-50",
+    href: "/settings/fd-interest-policy",
+  },
+  {
     id: "chart-of-accounts",
     title: "Chart of Accounts",
     description: "View and manage your general ledger chart of accounts hierarchy",
@@ -60,6 +69,24 @@ const settingsCards = [
     color: "text-violet-600",
     bgColor: "bg-violet-50",
     href: "/settings/security",
+  },
+  {
+    id: "admin-console",
+    title: "Admin Console",
+    description: "Access advanced administrative tools, system diagnostics, and backend controls",
+    icon: Terminal,
+    color: "text-slate-600",
+    bgColor: "bg-slate-100",
+    href: "/settings/admin-console",
+  },
+  {
+    id: "porting-utilities",
+    title: "Porting Utilities",
+    description: "Tools for porting data from the previous system, such as updating opening balances",
+    icon: ArrowLeftRight,
+    color: "text-orange-600",
+    bgColor: "bg-orange-50",
+    href: "/settings/porting-utilities",
   },
 ]
 

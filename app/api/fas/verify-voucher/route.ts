@@ -1,12 +1,14 @@
-import { cookies } from "next/headers"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { activatePendingDepositAccount } from "@/lib/deposit-account-status"
+import { getSession } from "@/lib/auth/session"
+import { applyApprovedShareTransactions } from "@/lib/share-balance"
+import { closeSavingsAccountsForApprovedBatch } from "@/lib/savings-closure"
+import { postLoanCollectionsForBatch, rejectLoanCollectionsForBatch } from "@/lib/loan-collection-posting"
 
 export async function POST(req: Request) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-  const u = JSON.parse(c.value)
+  const u = await getSession()
+  if (!u) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   const { batchId, action } = await req.json()
 
   if (!batchId || !action) {
@@ -90,6 +92,8 @@ export async function POST(req: Request) {
           [txn.running_balance, txn.account_number, u.branch]
         )
       }
+      // Accounts closed by this voucher: zero out, mark CLOSED, stamp the close date
+      await closeSavingsAccountsForApprovedBatch(client, batchId, u.branch)
 
       // ── 3. Share transactions: PENDING → COMPLETED + update share balances ──
       await client.query(
@@ -99,21 +103,8 @@ export async function POST(req: Request) {
         [batchId, u.branch]
       )
 
-      const { rows: shareTxns } = await client.query(
-        `SELECT membership_no, credit_amount, debit_amount
-         FROM member_share_transactions
-         WHERE gl_batch_id = $1 AND branch_id = $2 AND status = 'COMPLETED'`,
-        [batchId, u.branch]
-      )
-      for (const st of shareTxns) {
-        const netShare = parseFloat(st.credit_amount || "0") - parseFloat(st.debit_amount || "0")
-        await client.query(
-          `UPDATE member_shares
-           SET share_balance = COALESCE(share_balance, 0) + $1, updated_at = NOW()
-           WHERE membership_no = $2 AND branch_id = $3 AND status = 'ACTIVE'`,
-          [netShare, st.membership_no, u.branch]
-        )
-      }
+      // Re-checks each member's balance: a withdrawal can't take it below zero.
+      await applyApprovedShareTransactions(client, batchId, u.branch)
 
       // ── 4. Bank-level modules with batch_id (borrowings, investments, bank_accounts) ──
       // These modules set status = 'COMPLETED' and update master balances at transaction
@@ -121,6 +112,48 @@ export async function POST(req: Request) {
 
       // ── 5. Bank-level modules with reference_no (other-liabilities, provisions, etc.) ──
       // Same reasoning — master balances are already current. COA handled above.
+
+      // ── 6. Deposit transactions: PENDING → COMPLETED + update deposit account ──
+      await client.query(
+        `UPDATE deposit_transactions
+         SET status = 'COMPLETED', updated_at = NOW()
+         WHERE gl_batch_id = $1 AND branch_id = $2 AND status = 'PENDING'`,
+        [batchId, u.branch]
+      )
+
+      const { rows: depTxns } = await client.query(
+        `SELECT accountnumber, transaction_type, transaction_date, running_balance
+         FROM deposit_transactions
+         WHERE gl_batch_id = $1 AND branch_id = $2 AND status = 'COMPLETED'`,
+        [batchId, u.branch]
+      )
+      for (const txn of depTxns) {
+        if (txn.transaction_type === "CLOSURE") {
+          // Closure: zero out balances, mark account Closed, stamp close date
+          await client.query(
+            `UPDATE deposit_account
+             SET clearbalance = 0, unclearbalance = 0, accountstatus = 3, accountclosedate = $1
+             WHERE accountnumber = $2 AND branch_id = $3`,
+            [txn.transaction_date, txn.accountnumber, u.branch]
+          )
+        } else {
+          // DEPOSIT / INTEREST_PAYOUT: set the balance recorded at posting time
+          await client.query(
+            `UPDATE deposit_account
+             SET clearbalance = $1
+             WHERE accountnumber = $2 AND branch_id = $3`,
+            [txn.running_balance, txn.accountnumber, u.branch]
+          )
+          // Initial deposit completed: Pending → Active (no-op for any other status)
+          if (txn.transaction_type === "DEPOSIT") {
+            await activatePendingDepositAccount(client, { accountNumber: txn.accountnumber, branchId: u.branch })
+          }
+        }
+      }
+
+      // ── 7. Loan collections: PENDING → POSTED, applied to the repayment schedule and
+      //       the loan application now (not when they were saved). Throws → rollback.
+      await postLoanCollectionsForBatch(client, batch.batch_id, u.branch)
 
     // ═══════════════════════════════════════════════════════════════
     // REJECT
@@ -278,6 +311,60 @@ export async function POST(req: Request) {
           [batchId, u.branch]
         )
       }
+
+      // ── 7. Deposit transactions: PENDING → REJECTED, reverse eager side-effects ──
+      // deposit_account balance/status changes (DEPOSIT credit, CLOSURE) are deferred
+      // until APPROVE, so nothing to reverse there. RD installment marking and
+      // interest due/paid tracking, however, are applied at posting time — undo them.
+      const { rows: depTxnsToReject } = await client.query(
+        `SELECT accountnumber, transaction_type, voucher_no, debit_amount
+         FROM deposit_transactions
+         WHERE gl_batch_id = $1 AND branch_id = $2 AND status = 'PENDING'`,
+        [batchId, u.branch]
+      )
+
+      await client.query(
+        `UPDATE deposit_transactions
+         SET status = 'REJECTED', updated_at = NOW()
+         WHERE gl_batch_id = $1 AND branch_id = $2 AND status = 'PENDING'`,
+        [batchId, u.branch]
+      )
+
+      for (const txn of depTxnsToReject) {
+        if (txn.transaction_type === "DEPOSIT") {
+          // Undo any RD installments this voucher marked as paid
+          const { rows: reversedInstallments } = await client.query(
+            `UPDATE rd_installment_details
+             SET installment_paid_date = NULL, installment_voucher_no = NULL, penalty_collected = 0, updated_at = NOW()
+             WHERE accountnumber = $1 AND branch_id = $2 AND installment_voucher_no = $3
+             RETURNING id`,
+            [txn.accountnumber, u.branch, txn.voucher_no]
+          )
+          if (reversedInstallments.length > 0) {
+            await client.query(
+              `UPDATE recurring_deposit_details
+               SET numberofinstalmentspaid = GREATEST(COALESCE(numberofinstalmentspaid, 0) - $1, 0),
+                   nextinstalmentdate = nextinstalmentdate - ($2 || ' months')::INTERVAL
+               WHERE accountnumber = $3`,
+              [reversedInstallments.length, String(reversedInstallments.length), txn.accountnumber]
+            )
+          }
+        } else if (txn.transaction_type === "INTEREST_PAYOUT") {
+          // Restore the interest due/paid amounts this voucher moved
+          await client.query(
+            `UPDATE deposit_account
+             SET interestdueforpayment = COALESCE(interestdueforpayment, 0) + $1,
+                 interestpaidamount = GREATEST(COALESCE(interestpaidamount, 0) - $1, 0)
+             WHERE accountnumber = $2 AND branch_id = $3`,
+            [txn.debit_amount, txn.accountnumber, u.branch]
+          )
+        }
+        // CLOSURE: deposit_account was never touched at posting time — nothing to reverse.
+      }
+
+      // ── 8. Loan collections: PENDING → REJECTED. They never touched the repayment
+      //       schedule or the loan application, so there is nothing to reverse.
+      await rejectLoanCollectionsForBatch(client, batch.batch_id, u.branch)
     }
 
     await client.query("COMMIT")

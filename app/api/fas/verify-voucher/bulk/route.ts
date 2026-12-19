@@ -1,7 +1,10 @@
-import { cookies } from "next/headers"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { activatePendingDepositAccount } from "@/lib/deposit-account-status"
 import { PoolClient } from "pg"
+import { getSession } from "@/lib/auth/session"
+import { applyApprovedShareTransactions } from "@/lib/share-balance"
+import { closeSavingsAccountsForApprovedBatch } from "@/lib/savings-closure"
 
 // ── Core logic extracted so it can run per-batch ─────────────────────────
 async function processBatch(
@@ -76,6 +79,8 @@ async function processBatch(
         [txn.running_balance, txn.account_number, branchId]
       )
     }
+    // Accounts closed by this voucher: zero out, mark CLOSED, stamp the close date
+    await closeSavingsAccountsForApprovedBatch(client, batchId, branchId)
 
     // 3. Share transactions → COMPLETED + update share balances
     await client.query(
@@ -83,19 +88,42 @@ async function processBatch(
        WHERE gl_batch_id = $1 AND branch_id = $2 AND status = 'PENDING'`,
       [batchId, branchId]
     )
-    const { rows: shareTxns } = await client.query(
-      `SELECT membership_no, credit_amount, debit_amount FROM member_share_transactions
+    // Re-checks each member's balance: a withdrawal can't take it below zero.
+    await applyApprovedShareTransactions(client, batchId, branchId)
+
+    // 4. Deposit transactions → COMPLETED + update deposit account
+    await client.query(
+      `UPDATE deposit_transactions
+       SET status = 'COMPLETED', updated_at = NOW()
+       WHERE gl_batch_id = $1 AND branch_id = $2 AND status = 'PENDING'`,
+      [batchId, branchId]
+    )
+    const { rows: depTxns } = await client.query(
+      `SELECT accountnumber, transaction_type, transaction_date, running_balance
+       FROM deposit_transactions
        WHERE gl_batch_id = $1 AND branch_id = $2 AND status = 'COMPLETED'`,
       [batchId, branchId]
     )
-    for (const st of shareTxns) {
-      const net = parseFloat(st.credit_amount || "0") - parseFloat(st.debit_amount || "0")
-      await client.query(
-        `UPDATE member_shares
-         SET share_balance = COALESCE(share_balance, 0) + $1, updated_at = NOW()
-         WHERE membership_no = $2 AND branch_id = $3 AND status = 'ACTIVE'`,
-        [net, st.membership_no, branchId]
-      )
+    for (const txn of depTxns) {
+      if (txn.transaction_type === "CLOSURE") {
+        await client.query(
+          `UPDATE deposit_account
+           SET clearbalance = 0, unclearbalance = 0, accountstatus = 3, accountclosedate = $1
+           WHERE accountnumber = $2 AND branch_id = $3`,
+          [txn.transaction_date, txn.accountnumber, branchId]
+        )
+      } else {
+        await client.query(
+          `UPDATE deposit_account
+           SET clearbalance = $1
+           WHERE accountnumber = $2 AND branch_id = $3`,
+          [txn.running_balance, txn.accountnumber, branchId]
+        )
+        // Initial deposit completed: Pending → Active (no-op for any other status)
+        if (txn.transaction_type === "DEPOSIT") {
+          await activatePendingDepositAccount(client, { accountNumber: txn.accountnumber, branchId: branchId })
+        }
+      }
     }
 
   // ══════════════════════════════════════════════════════════════════
@@ -219,6 +247,49 @@ async function processBatch(
         [batchId, branchId]
       )
     }
+
+    // 7. Deposit transactions → REJECTED, reverse eager side-effects (RD installments, interest)
+    const { rows: depTxnsToReject } = await client.query(
+      `SELECT accountnumber, transaction_type, voucher_no, debit_amount
+       FROM deposit_transactions
+       WHERE gl_batch_id = $1 AND branch_id = $2 AND status = 'PENDING'`,
+      [batchId, branchId]
+    )
+    await client.query(
+      `UPDATE deposit_transactions
+       SET status = 'REJECTED', updated_at = NOW()
+       WHERE gl_batch_id = $1 AND branch_id = $2 AND status = 'PENDING'`,
+      [batchId, branchId]
+    )
+    for (const txn of depTxnsToReject) {
+      if (txn.transaction_type === "DEPOSIT") {
+        const { rows: reversedInstallments } = await client.query(
+          `UPDATE rd_installment_details
+           SET installment_paid_date = NULL, installment_voucher_no = NULL, penalty_collected = 0, updated_at = NOW()
+           WHERE accountnumber = $1 AND branch_id = $2 AND installment_voucher_no = $3
+           RETURNING id`,
+          [txn.accountnumber, branchId, txn.voucher_no]
+        )
+        if (reversedInstallments.length > 0) {
+          await client.query(
+            `UPDATE recurring_deposit_details
+             SET numberofinstalmentspaid = GREATEST(COALESCE(numberofinstalmentspaid, 0) - $1, 0),
+                 nextinstalmentdate = nextinstalmentdate - ($2 || ' months')::INTERVAL
+             WHERE accountnumber = $3`,
+            [reversedInstallments.length, String(reversedInstallments.length), txn.accountnumber]
+          )
+        }
+      } else if (txn.transaction_type === "INTEREST_PAYOUT") {
+        await client.query(
+          `UPDATE deposit_account
+           SET interestdueforpayment = COALESCE(interestdueforpayment, 0) + $1,
+               interestpaidamount = GREATEST(COALESCE(interestpaidamount, 0) - $1, 0)
+           WHERE accountnumber = $2 AND branch_id = $3`,
+          [txn.debit_amount, txn.accountnumber, branchId]
+        )
+      }
+      // CLOSURE: deposit_account was never touched at posting time — nothing to reverse.
+    }
   }
 
   await client.query("COMMIT")
@@ -228,11 +299,9 @@ async function processBatch(
 // ── Route handler ─────────────────────────────────────────────────────────
 
 export async function POST(req: Request) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-  const u = JSON.parse(c.value)
-  const branchId: number = u.branch
+  const u = await getSession()
+  if (!u) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const branchId: number = Number(u.branch)
   const userId: string   = u.userId
 
   let body: { batchIds: number[]; action: "APPROVE" | "REJECT" }

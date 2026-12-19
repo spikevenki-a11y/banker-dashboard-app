@@ -1,5 +1,7 @@
 "use client"
 
+import { popup } from "@/lib/popup"
+import { formatDate as formatDisplayDate } from "@/lib/date-format"
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -19,9 +21,17 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Switch } from "@/components/ui/switch"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ArrowLeft, Search, Loader2, CheckCircle2, User, Banknote, Calendar, Wallet, TrendingUp, Shield, RefreshCw, Info, Users, X } from "lucide-react"
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart"
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, XAxis, YAxis } from "recharts"
+import { ArrowLeft, Search, Loader2, CheckCircle2, User, Banknote, Calendar, Wallet, TrendingUp, Shield, ShieldCheck, RefreshCw, Info, Users, X, MapPin, BarChart3, Printer } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { NomineeEditor, nomineeTotals, type NomineeEntry } from "@/components/nominee-editor"
+import { MemberSummaryCard } from "@/components/member-summary-card"
+import { DEPOSIT_SCHEME_CATEGORIES, findCategory } from "@/lib/deposit-scheme-categories"
+import { computeTermMaturity, periodInterest, labelOf, COMPOUNDING_FREQUENCIES, INTEREST_ROUNDING, type AppliedPolicy } from "@/lib/fd-interest-policy"
+import { formatCurrency } from "@/lib/number-format"
+import { reportLogoImgHtml } from "@/lib/print/report-logo"
 
 type MemberInfo = {
   membership_no: string
@@ -35,6 +45,7 @@ type MemberInfo = {
   aadhaar_no: string
   customer_code: string
   gender: string
+  ledger_folio_number: string
 }
 
 type Scheme = {
@@ -42,12 +53,16 @@ type Scheme = {
   scheme_name: string
   scheme_description: string
   deposit_type: string
+  category_id: number
+  category_code: string
+  category_name: string
   minimum_deposit: number
   maximum_deposit: number
   minimum_period_months: number
   maximum_period_months: number
   minimum_period_days: number
   maximum_period_days: number
+  period_unit: string
   interest_rate: number
   interest_frequency: string
   interest_calculation_method: string
@@ -78,12 +93,21 @@ export default function CreateDepositPage() {
   const [memberSearch, setMemberSearch] = useState("")
   const [isSearching, setIsSearching] = useState(false)
   const [memberInfo, setMemberInfo] = useState<MemberInfo | null>(null)
+  // A different depositor starts with an empty nominee list
+  useEffect(() => {
+    setNominees([])
+  }, [memberInfo?.membership_no])
   const [memberError, setMemberError] = useState("")
   const [savingsAccounts, setSavingsAccounts] = useState<SavingsAccount[]>([])
   const [isFetchingSavings, setIsFetchingSavings] = useState(false)
 
+
   const [schemes, setSchemes] = useState<Scheme[]>([])
   const [selectedScheme, setSelectedScheme] = useState<Scheme | null>(null)
+  // Deposit category the account is opened under; only that category's schemes are offered.
+  // A link with ?category=LOCKER (or TD_NON_CUMULATIVE, TD_CUMULATIVE, RECURRING) presets it.
+  const [schemeCategory, setSchemeCategory] = useState("")
+  const categorySchemes = schemes.filter((s) => String(s.category_id) === schemeCategory)
 
   const [depositType, setDepositType] = useState("")
   const [depositAmount, setDepositAmount] = useState("")
@@ -96,12 +120,17 @@ export default function CreateDepositPage() {
   const [renewalPeriodDays, setRenewalPeriodDays] = useState("")
   const [renewalWithInterest, setRenewalWithInterest] = useState(false)
   const [interestPayoutFrequency, setInterestPayoutFrequency] = useState("ON_MATURITY")
+  // Interest policy for this scheme, tenure and member (Settings → Interest Policy Configuration)
+  const [appliedPolicy, setAppliedPolicy] = useState<AppliedPolicy | null>(null)
+  const [policyStatus, setPolicyStatus] = useState<"idle" | "loading" | "done" | "error">("idle")
+  // Member's date of birth and age on the opening date (decides Regular / Senior Citizen)
+  const [policyMember, setPolicyMember] = useState<{ date_of_birth: string | null; age: number | null } | null>(null)
   const [interestCalcMethod, setInterestCalcMethod] = useState("SIMPLE")
   const [prematureClosureAllowed, setPrematureClosureAllowed] = useState(true)
   const [prematurePenalRate, setPrematurePenalRate] = useState("")
   const [tdsApplicable, setTdsApplicable] = useState(false)
-  const [nomineeFullName, setNomineeFullName] = useState("")
-  const [nomineeRelation, setNomineeRelation] = useState("")
+  // Nominees (up to 4) — same behaviour as Savings → Open Savings Account
+  const [nominees, setNominees] = useState<NomineeEntry[]>([])
 
   // RD specific
   const [installmentAmount, setInstallmentAmount] = useState("")
@@ -110,7 +139,14 @@ export default function CreateDepositPage() {
   const [rdPenalRate, setRdPenalRate] = useState("")
 
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [successInfo, setSuccessInfo] = useState<{ account_number: string; maturity_date?: string; maturity_amount?: number } | null>(null)
+  const [successInfo, setSuccessInfo] = useState<{
+    account_number: string
+    maturity_date?: string
+    maturity_amount?: number
+    deposit_amount?: number
+    installment_amount?: number | null
+  } | null>(null)
+  const [interestChartOpen, setInterestChartOpen] = useState(false)
 
   // Member search popup state
   const [searchDialogOpen, setSearchDialogOpen] = useState(false)
@@ -126,6 +162,8 @@ export default function CreateDepositPage() {
   useEffect(() => {
   fetchSchemes()
   getLogindate()
+  const preset = findCategory(new URLSearchParams(window.location.search).get("category"))
+  if (preset) setSchemeCategory(String(preset.id))
 }, [])
 
 const getLogindate = async () => {
@@ -261,8 +299,17 @@ const getLogindate = async () => {
     fetchSavingsAccounts(member.membership_no)
   }
 
+  // Changing the category clears a scheme chosen from another category
+  const handleCategorySelect = (categoryId: string) => {
+    setSchemeCategory(categoryId)
+    if (selectedScheme && String(selectedScheme.category_id) !== categoryId) {
+      setSelectedScheme(null)
+      setDepositType("")
+    }
+  }
+
   const handleSchemeSelect = (schemeId: string) => {
-    const scheme = schemes.find((s) => String(s.scheme_id) === schemeId)
+    const scheme = categorySchemes.find((s) => String(s.scheme_id) === schemeId)
     console.log("the scheme",scheme)
     if (scheme) {
       setSelectedScheme(scheme)
@@ -277,11 +324,75 @@ const getLogindate = async () => {
       setRenewalPeriodMonths("")
       setRenewalPeriodDays("")
       setRenewalWithInterest(false)
+      // Deposit Period is driven by the scheme's period_unit — clear the field that no longer applies
+      setPeriodMonths("")
+      setPeriodDays("")
       if (scheme.deposit_type === "R" && scheme.installment_frequency) {
         setInstallmentFrequency(scheme.installment_frequency)
         setRdPenalRate(String(scheme.penal_rate || 0))
       }
     }
+  }
+
+  // Look up the interest policy whenever the scheme, period or member changes.
+  // No policy: the scheme's rate applies, as before.
+  const policySchemeId = selectedScheme?.scheme_id
+  const policySchemeRate = selectedScheme?.interest_rate
+  const policyMemberNo = memberInfo?.membership_no
+  useEffect(() => {
+    const months = Number(periodMonths) || 0
+    const days = Number(periodDays) || 0
+    if (depositType !== "TERM" || !policySchemeId || (months <= 0 && days <= 0)) {
+      setAppliedPolicy(null)
+      setPolicyMember(null)
+      setPolicyStatus("idle")
+      if (depositType === "TERM" && policySchemeRate != null) setRateOfInterest(String(policySchemeRate))
+      return
+    }
+    let cancelled = false
+    setPolicyStatus("loading")
+    const timer = setTimeout(async () => {
+      try {
+        const qs = new URLSearchParams({
+          scheme_id: String(policySchemeId),
+          period_months: String(months),
+          period_days: String(days),
+          membership_no: policyMemberNo ? String(policyMemberNo) : "",
+        })
+        const res = await fetch(`/api/deposits/interest-policy?${qs}`, { credentials: "include" })
+        const data = await res.json()
+        if (cancelled) return
+        if (!res.ok) throw new Error(data.error)
+        const policy: AppliedPolicy | null = data.policy ?? null
+        setAppliedPolicy(policy)
+        setPolicyMember(data.member ?? null)
+        setRateOfInterest(String(policy ? policy.interest_rate : policySchemeRate ?? ""))
+        if (policy) setPrematurePenalRate(String(policy.premature_penal_rate))
+        setPolicyStatus("done")
+      } catch {
+        if (cancelled) return
+        setAppliedPolicy(null)
+        setPolicyMember(null)
+        setRateOfInterest(String(policySchemeRate ?? ""))
+        setPolicyStatus("error")
+      }
+    }, 300)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [depositType, policySchemeId, policySchemeRate, policyMemberNo, periodMonths, periodDays])
+
+  // Resolve the deposit period against the opening date using real calendar month lengths
+  // (28/29/30/31 days), rather than assuming every month is 30 days.
+  const getPeriodEndInfo = (months: number, days: number) => {
+    const base = openingDate ? new Date(openingDate) : new Date()
+    const start = new Date(base)
+    const end = new Date(base)
+    end.setMonth(end.getMonth() + months)
+    end.setDate(end.getDate() + days)
+    const totalDays = Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
+    return { endDate: end, totalDays }
   }
 
   // Calculate maturity
@@ -293,25 +404,225 @@ const getLogindate = async () => {
 
     if (amt <= 0 || rate <= 0 || (months <= 0 && days <= 0)) return null
 
-    const totalDays = months * 30 + days
-    const interest = (amt * rate * totalDays) / (365 * 100)
-    const maturity = amt + interest
+    // Policy deposits: same calculation the server uses (compounding, interest rounding method)
+    if (appliedPolicy && openingDate) {
+      const r = computeTermMaturity({
+        principal: amt,
+        annualRate: rate,
+        openDate: openingDate,
+        months,
+        days,
+        compounding: appliedPolicy.compounding_frequency,
+        interestRounding: appliedPolicy.interest_rounding,
+        cumulative: interestPayoutFrequency === "ON_MATURITY",
+      })
+      return { interest: r.interest, maturityAmount: r.maturityAmount, maturityDate: r.maturityDate }
+    }
 
-    const matDate = new Date(openingDate)
-    matDate.setMonth(matDate.getMonth() + months)
-    matDate.setDate(matDate.getDate() + days)
+    const { endDate: matDate, totalDays } = getPeriodEndInfo(months, days)
+    const interest = Math.round((amt * rate * totalDays) / (365 * 100))
+    const maturity = amt + interest
 
     return {
       interest: Math.round(interest * 100) / 100,
-      maturityAmount: Math.round(maturity * 100) / 100,
+      // Nearest rounding: round to the nearest whole number (0.50 and above rounds up)
+      maturityAmount: Math.round(maturity),
       maturityDate: matDate.toISOString().split("T")[0],
     }
   }
+  // DD-MM-YYYY (shared helper: plain dates are not shifted by the timezone)
+  const formatDate = (date) => formatDisplayDate(date, "");
+
+  // Breaks the deposit term into payout intervals (per the selected Payout Frequency)
+  // and computes the simple-interest amount payable at each interval, using real
+  // calendar days per interval rather than a flat 30-day assumption.
+  const getInterestPayableSeries = () => {
+    const amt = Number(depositAmount) || 0
+    const months = Number(periodMonths) || 0
+    const days = Number(periodDays) || 0
+    const rate = Number(rateOfInterest) || 0
+
+    if (amt <= 0 || rate <= 0 || (months <= 0 && days <= 0)) return []
+
+    const base = openingDate ? new Date(openingDate) : new Date()
+    const start = new Date(base)
+    const { endDate: end } = getPeriodEndInfo(months, days)
+
+    const stepMonths: Record<string, number> = { MONTHLY: 1, QUARTERLY: 3, HALF_YEARLY: 6 }
+    const step = stepMonths[interestPayoutFrequency]
+
+    // ON_MATURITY (or an unrecognized value) pays out once, at the end of the term
+    const boundaries: Date[] = [new Date(start)]
+    if (!step) {
+      boundaries.push(new Date(end))
+    } else {
+      let cursor = new Date(start)
+      while (true) {
+        const next = new Date(cursor)
+        next.setMonth(next.getMonth() + step)
+        if (next >= end) {
+          boundaries.push(new Date(end))
+          break
+        }
+        boundaries.push(next)
+        cursor = next
+      }
+    }
+
+    return boundaries.slice(1).map((periodEnd, idx) => {
+      const periodStart = boundaries[idx]
+      const periodDaysCount = Math.round((periodEnd.getTime() - periodStart.getTime()) / (1000 * 60 * 60 * 24))
+      // Policy deposits: paid at maturity, the chart shows the same interest as the maturity
+      // calculation; periodic payouts are rounded by the policy's Interest Rounding Method
+      const interestPayable = appliedPolicy
+        ? (!step && maturityCalc ? maturityCalc.interest : periodInterest(amt, rate, periodDaysCount, appliedPolicy.interest_rounding))
+        : Math.round((amt * rate * periodDaysCount) / (365 * 100))
+      return {
+        period: `Period ${idx + 1}`,
+        date: periodEnd.toISOString().split("T")[0],
+        dateLabel: formatDate(periodEnd),
+        days: periodDaysCount,
+        interestPayable,
+      }
+    })
+  }
 
   const maturityCalc = depositType === "TERM" ? calculateMaturity() : null
+  const interestPayableSeries = depositType === "TERM" && maturityCalc ? getInterestPayableSeries() : []
 
-  // Compute total days for display
-  const totalDays = (Number(periodMonths) || 0) * 30 + (Number(periodDays) || 0)
+  // Prints the Interest Payable Chart as a clean, standalone page (no popup controls).
+  // Rendered into a hidden iframe so the app layout and dialog never appear in print.
+  const handlePrintInterestChart = () => {
+    if (interestPayableSeries.length === 0) return
+    const esc = (v: unknown) =>
+      String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!)
+    const inr = (n: number) => formatCurrency(n)
+    const total = interestPayableSeries.reduce((sum, p) => sum + p.interestPayable, 0)
+    const freqLabel = interestPayoutFrequency.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
+    const period = [
+      Number(periodMonths) > 0 ? `${Number(periodMonths)} month${Number(periodMonths) === 1 ? "" : "s"}` : "",
+      Number(periodDays) > 0 ? `${Number(periodDays)} day${Number(periodDays) === 1 ? "" : "s"}` : "",
+    ].filter(Boolean).join(" ") || "---"
+
+    const details: [string, string][] = [
+      ["Member Name", memberInfo?.full_name || "---"],
+      ["Membership No", memberInfo?.membership_no || "---"],
+      ["Scheme", selectedScheme ? `${selectedScheme.scheme_name} - ${depositTypeLabel(selectedScheme.deposit_type)}` : "---"],
+      ["Deposit Amount", inr(Number(depositAmount))],
+      ["Rate of Interest", `${Number(rateOfInterest) || selectedScheme?.interest_rate || 0}% p.a.`],
+      ["Deposit Period", period],
+      ["Opening Date", openingDate ? formatDisplayDate(openingDate) : "---"],
+      ["Maturity Date", maturityCalc?.maturityDate ? formatDate(maturityCalc.maturityDate) : "---"],
+      ["Payout Frequency", freqLabel],
+      ["Maturity Amount", maturityCalc ? inr(maturityCalc.maturityAmount) : "---"],
+    ]
+
+    const rows =
+      interestPayableSeries.length > 1
+        ? interestPayableSeries
+            .map(
+              (p) =>
+                `<tr><td>${esc(p.period)}</td><td>${esc(p.dateLabel)}</td><td class="num">${esc(p.days)}</td><td class="num">${esc(inr(p.interestPayable))}</td></tr>`
+            )
+            .join("")
+        : `<tr><td>At Maturity</td><td>${esc(interestPayableSeries[0].dateLabel)}</td><td class="num">${esc(interestPayableSeries[0].days ?? "")}</td><td class="num">${esc(inr(interestPayableSeries[0].interestPayable))}</td></tr>`
+
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Interest Payable Chart</title>
+<style>
+  @page { size: A4 portrait; margin: 14mm; }
+  * { box-sizing: border-box; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #111; font-size: 12px; margin: 0; }
+  h1 { font-size: 18px; margin: 0 0 2px; }
+  .sub { color: #555; margin: 0 0 14px; }
+  .rpt-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 4px; }
+  .details { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; border: 1px solid #ccc; border-radius: 6px; padding: 10px 12px; margin-bottom: 14px; }
+  .details div { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dotted #ddd; padding: 3px 0; }
+  .details span:first-child { color: #555; }
+  .details span:last-child { font-weight: 600; text-align: right; }
+  table { width: 100%; border-collapse: collapse; }
+  thead { display: table-header-group; }
+  tr { page-break-inside: avoid; }
+  th, td { border: 1px solid #bbb; padding: 6px 8px; text-align: left; }
+  th { background: #f1f1f1; font-weight: 700; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  tfoot td { font-weight: 700; background: #fafafa; }
+  .foot { margin-top: 12px; color: #777; font-size: 10px; }
+</style></head><body>
+<div class="rpt-head"><div>
+<h1>Interest Payable Chart</h1>
+<p class="sub">${esc(
+      interestPayableSeries.length > 1
+        ? `Interest payable at each ${freqLabel.toLowerCase()} payout across the deposit term.`
+        : "Interest is paid out once, in full, at maturity."
+    )}</p>
+</div>${reportLogoImgHtml()}</div>
+<div class="details">${details.map(([k, v]) => `<div><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join("")}</div>
+<table>
+  <thead><tr><th>Payout Period</th><th>Payout Date</th><th class="num">Days</th><th class="num">Interest Payable</th></tr></thead>
+  <tbody>${rows}</tbody>
+  <tfoot><tr><td colspan="3">Total Interest Payable</td><td class="num">${esc(inr(total))}</td></tr></tfoot>
+</table>
+<p class="foot">Printed on ${esc(formatDate(new Date()))}. Figures are indicative until the deposit is created.</p>
+</body></html>`
+
+    const iframe = document.createElement("iframe")
+    iframe.setAttribute("aria-hidden", "true")
+    iframe.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden"
+    document.body.appendChild(iframe)
+    const doc = iframe.contentDocument
+    const win = iframe.contentWindow
+    if (!doc || !win) {
+      iframe.remove()
+      return
+    }
+    doc.open()
+    doc.write(html)
+    doc.close()
+    const cleanup = () => setTimeout(() => iframe.remove(), 500)
+    win.addEventListener("afterprint", cleanup, { once: true })
+    setTimeout(() => {
+      win.focus()
+      win.print()
+      // Fallback for browsers that don't fire afterprint on iframes
+      setTimeout(() => iframe.isConnected && iframe.remove(), 60000)
+    }, 50)
+  }
+
+  // Compute total days for display using actual calendar days in the selected period
+  const totalDays = getPeriodEndInfo(Number(periodMonths) || 0, Number(periodDays) || 0).totalDays
+
+  // Deposit Period unit as configured on the selected scheme (defaults to MONTHS when no scheme is selected)
+  const periodUnit = selectedScheme?.period_unit || "MONTHS"
+
+  // Payout Frequency options depend on period_unit and, for MONTHS, on the selected term
+  const getPayoutFrequencyOptions = (): { value: string; label: string }[] => {
+    if (periodUnit === "DAYS") {
+      return [{ value: "ON_MATURITY", label: "On Maturity" }]
+    }
+    const months = Number(periodMonths) || 0
+    if (months > 0 && months % 3 === 0) {
+      return [
+        { value: "HALF_YEARLY", label: "Half Yearly" },
+        { value: "QUARTERLY", label: "Quarterly" },
+        { value: "MONTHLY", label: "Monthly" },
+        { value: "ON_MATURITY", label: "On Maturity" },
+      ]
+    }
+    return [
+      { value: "MONTHLY", label: "Monthly" },
+      { value: "ON_MATURITY", label: "On Maturity" },
+    ]
+  }
+  const payoutFrequencyOptions = getPayoutFrequencyOptions()
+
+  // Reset the selected Payout Frequency if it is no longer valid for the current period_unit/term
+  useEffect(() => {
+    const validValues = payoutFrequencyOptions.map((o) => o.value)
+    if (!validValues.includes(interestPayoutFrequency)) {
+      setInterestPayoutFrequency("ON_MATURITY")
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [periodUnit, periodMonths])
 
   // Compute maturity date for RD too
   const rdMaturityDate = (() => {
@@ -327,6 +638,11 @@ const getLogindate = async () => {
 
   const handleSubmit = async () => {
     if (!memberInfo || !selectedScheme) return
+    const totals = nomineeTotals(nominees)
+    if (!totals.ok) {
+      popup.warning(`Nominee percentages must add up to exactly 100% (currently ${totals.total}%).`)
+      return
+    }
     setIsSubmitting(true)
 
     try {
@@ -334,6 +650,8 @@ const getLogindate = async () => {
         membership_no: memberInfo.membership_no,
         scheme_id: selectedScheme.scheme_id,
         deposit_type: depositType,
+        // The server checks the scheme belongs to this category
+        category: selectedScheme.category_id,
         deposit_amount: Number(depositAmount) || 0,
         period_months: Number(periodMonths) || 0,
         period_days: Number(periodDays) || 0,
@@ -347,8 +665,7 @@ const getLogindate = async () => {
         interest_calc_method: interestCalcMethod,
         premature_penal_rate: Number(prematurePenalRate) || 0,
         tds_applicable: tdsApplicable,
-        nominee_name: nomineeFullName,
-        nominee_relation: nomineeRelation,
+        nominees,
       }
 
       if (depositType === "RECURRING") {
@@ -370,12 +687,14 @@ const getLogindate = async () => {
           account_number: data.account_number,
           maturity_date: data.maturity_date,
           maturity_amount: data.maturity_amount,
+          deposit_amount: data.deposit_amount,
+          installment_amount: data.installment_amount,
         })
       } else {
-        alert(data.error || "Failed to create deposit account")
+        popup.error(data.error || "Failed to create deposit account")
       }
     } catch {
-      alert("Network error. Please try again.")
+      popup.error("Network error. Please try again.")
     } finally {
       setIsSubmitting(false)
     }
@@ -392,9 +711,9 @@ const getLogindate = async () => {
 
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
-          <main className="flex-1 overflow-y-auto bg-background p-6">
+      <div className="">
+        <div className="">
+          <main className="flex-1 overflow-y-auto bg-background p-2">
             {/* Header */}
             <div className="mb-6 flex items-center gap-4">
               <Button variant="ghost" size="icon" onClick={() => router.push("/fixed-deposits")}>
@@ -412,11 +731,17 @@ const getLogindate = async () => {
                 {/* Step 1: Member Search */}
                 <Card>
                   <CardHeader>
+                     <div className="flex items-center gap-3">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-teal-100 text-sm font-bold text-teal-700">
+                        1
+                      </div>
+                      <div>
                     <CardTitle className="flex items-center gap-2 text-lg">
-                      <User className="h-5 w-5" />
-                      Step 1: Select Member
+                      Select Member
                     </CardTitle>
                     <CardDescription>Search by membership number</CardDescription>
+                    </div>
+                    </div>
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <div className="flex gap-2">
@@ -461,7 +786,7 @@ const getLogindate = async () => {
                       <p className="text-sm text-destructive">{memberError}</p>
                     )}
 
-                    {memberInfo && (
+                    {/* {memberInfo && (
                       <div className="rounded-lg border border-border bg-muted/50 p-4">
                         <div className="grid grid-cols-2 gap-3 text-sm">
                           <div>
@@ -482,7 +807,7 @@ const getLogindate = async () => {
                           </div>
                           <div>
                             <span className="text-muted-foreground">DOB:</span>
-                            <p className="font-medium">{memberInfo.date_of_birth || "---"}</p>
+                            <p className="font-medium">{formatDisplayDate(memberInfo.date_of_birth, "---")}</p>
                           </div>
                           <div>
                             <span className="text-muted-foreground">Status:</span>
@@ -495,37 +820,74 @@ const getLogindate = async () => {
                           </div>
                         </div>
                       </div>
-                    )}
+                    )} */}
                   </CardContent>
                 </Card>
 
                 {/* Step 2: Select Scheme */}
                 <Card>
                   <CardHeader>
+                     <div className="flex items-center gap-3">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-teal-100 text-sm font-bold text-teal-700">
+                        2
+                      </div>
+                      <div>
                     <CardTitle className="flex items-center gap-2 text-lg">
                       <Banknote className="h-5 w-5" />
-                      Step 2: Select Deposit Scheme
+                      Select Deposit Scheme
                     </CardTitle>
                     <CardDescription>Choose the deposit scheme for this account</CardDescription>
+                    </div>
+                    </div>
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <div className="space-y-2">
-                      <Label>Deposit Scheme</Label>
-                      <Select onValueChange={handleSchemeSelect} disabled={!memberInfo}>
+                      <Label>Deposit Category</Label>
+                      <Select value={schemeCategory} onValueChange={handleCategorySelect} disabled={!memberInfo}>
                         <SelectTrigger>
-                          <SelectValue placeholder={!memberInfo ? "Search a member first" : "Select a deposit scheme"} />
+                          <SelectValue placeholder={!memberInfo ? "Search a member first" : "Select a deposit category"} />
                         </SelectTrigger>
                         <SelectContent>
-                          {schemes.map((s) => (
+                          {DEPOSIT_SCHEME_CATEGORIES.map((c) => (
+                            <SelectItem key={c.id} value={String(c.id)}>
+                              {c.name} ({schemes.filter((s) => Number(s.category_id) === c.id).length})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Deposit Scheme</Label>
+                      <Select
+                        value={selectedScheme ? String(selectedScheme.scheme_id) : ""}
+                        onValueChange={handleSchemeSelect}
+                        disabled={!memberInfo || !schemeCategory}
+                      >
+                        <SelectTrigger>
+                          <SelectValue
+                            placeholder={
+                              !memberInfo
+                                ? "Search a member first"
+                                : !schemeCategory
+                                  ? "Select a deposit category first"
+                                  : categorySchemes.length === 0
+                                    ? "No active schemes in this category"
+                                    : "Select a deposit scheme"
+                            }
+                          />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {categorySchemes.map((s) => (
                             <SelectItem key={s.scheme_id} value={String(s.scheme_id)}>
-                              {s.scheme_name} - {depositTypeLabel(s.deposit_type)} ({s.interest_rate}%)
+                              {s.scheme_name} - {depositTypeLabel(s.deposit_type)}
+                              {/* {s.scheme_name} - {depositTypeLabel(s.deposit_type)} ({s.interest_rate}%) */}
                             </SelectItem>
                           ))}
                         </SelectContent>
                       </Select>
                     </div>
 
-                    {selectedScheme && (
+                    {/* {selectedScheme && (
                       <div className="rounded-lg border border-border bg-muted/50 p-4 text-sm">
                         <div className="mb-2 flex items-center justify-between">
                           <span className="font-semibold">{selectedScheme.scheme_name}</span>
@@ -542,14 +904,14 @@ const getLogindate = async () => {
                           <div>
                             <span className="text-muted-foreground">Min Deposit:</span>
                             <span className="ml-1 font-medium">
-                              {Number(selectedScheme.minimum_deposit).toLocaleString("en-IN", { style: "currency", currency: "INR" })}
+                              {formatCurrency(selectedScheme.minimum_deposit)}
                             </span>
                           </div>
                           {selectedScheme.maximum_deposit > 0 && (
                             <div>
                               <span className="text-muted-foreground">Max Deposit:</span>
                               <span className="ml-1 font-medium">
-                                {Number(selectedScheme.maximum_deposit).toLocaleString("en-IN", { style: "currency", currency: "INR" })}
+                                {formatCurrency(selectedScheme.maximum_deposit)}
                               </span>
                             </div>
                           )}
@@ -559,35 +921,43 @@ const getLogindate = async () => {
                           </div>
                         </div>
                       </div>
-                    )}
+                    )} */}
                   </CardContent>
                 </Card>
 
                 {/* Step 3: Deposit Details */}
                 <Card>
                   <CardHeader>
+                     <div className="flex items-center gap-3">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-teal-100 text-sm font-bold text-teal-700">
+                        3
+                      </div>
+                      <div>
                     <CardTitle className="flex items-center gap-2 text-lg">
                       <Calendar className="h-5 w-5" />
-                      Step 3: Deposit Details
+                      Deposit Details
                     </CardTitle>
                     <CardDescription>Enter the deposit amount, period, and configuration</CardDescription>
+                      </div>
+                      </div>
                   </CardHeader>
                   <CardContent className="space-y-6">
                     {/* Common fields for all deposit types */}
                     <div>
-                      <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Basic Details</h4>
+                      {/* <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Basic Details</h4> */}
                       <div className="grid grid-cols-2 gap-4">
                         <div className="space-y-2">
-                          <Label htmlFor="opening-date">Opening Date</Label>
+                          <Label htmlFor="opening-date">Effective Date</Label>
                           <Input
                             id="opening-date"
                             type="date"
                             value={openingDate}
                             onChange={(e) => setOpeningDate(e.target.value)}
-                            disabled={!selectedScheme}
+                            disabled
+                            // disabled={!selectedScheme}
                           />
                         </div>
-                        <div className="space-y-2">
+                        {/* <div className="space-y-2">
                           <Label htmlFor="interest-rate">Interest Rate (%)</Label>
                           <Input
                             id="interest-rate"
@@ -595,59 +965,138 @@ const getLogindate = async () => {
                             step="0.01"
                             value={rateOfInterest}
                             onChange={(e) => setRateOfInterest(e.target.value)}
-                            disabled={!selectedScheme}
+                            disabled
+                            // disabled={!selectedScheme}
                           />
-                        </div>
+                        </div> */}
                       </div>
                     </div>
 
                     {/* ========= TERM DEPOSIT (FD) ========= */}
                     {depositType === "TERM" && (
                       <>
+                        {/* Interest policy that applies (set in Settings → Interest Policy Configuration) */}
+                        {policyStatus !== "idle" && (
+                          <div
+                            className={`rounded-lg border p-3 text-sm ${
+                              appliedPolicy
+                                ? "border-teal-200 bg-teal-50/60 dark:border-teal-800 dark:bg-teal-950/30"
+                                : "border-border bg-muted/40"
+                            }`}
+                          >
+                            {policyStatus === "loading" ? (
+                              <span className="flex items-center gap-2 text-muted-foreground">
+                                <Loader2 className="h-4 w-4 animate-spin" /> Finding interest policy…
+                              </span>
+                            ) : (
+                              <>
+                              {/* Age on the opening date → interest category → rate */}
+                              <div className="mb-2 grid grid-cols-3 gap-2 rounded-md border bg-background/70 p-2 text-xs">
+                                <div>
+                                  <p className="text-muted-foreground">Member Age (on {formatDisplayDate(openingDate)})</p>
+                                  <p className="font-semibold">
+                                    {policyMember?.age != null ? `${policyMember.age} years` : "Date of birth not on record"}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-muted-foreground">Interest Category</p>
+                                  <p className={`font-semibold ${appliedPolicy?.interest_category === "SENIOR_CITIZEN" ? "text-teal-700" : ""}`}>
+                                    {appliedPolicy?.interest_category === "SENIOR_CITIZEN" ? "Senior Citizen" : "Regular"}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-muted-foreground">Interest Rate</p>
+                                  <p className="font-semibold">
+                                    {Number(rateOfInterest) || 0}% p.a.
+                                    {appliedPolicy?.senior_citizen_applied && appliedPolicy.senior_additional_rate > 0
+                                      ? ` (${appliedPolicy.regular_rate}% + ${appliedPolicy.senior_additional_rate}%)`
+                                      : ""}
+                                  </p>
+                                </div>
+                              </div>
+                              {appliedPolicy ? (
+                              <div className="space-y-1">
+                                <p className="font-medium text-teal-800 dark:text-teal-300">
+                                  Interest policy: {appliedPolicy.policy_name} (v{appliedPolicy.version_no})
+                                </p>
+                                <p className="text-xs text-muted-foreground">
+                                  {appliedPolicy.senior_benefit_enabled
+                                    ? appliedPolicy.senior_citizen_applied
+                                      ? `Senior citizen benefit applied (age ${appliedPolicy.senior_min_age}+)`
+                                      : `Senior citizen benefit from age ${appliedPolicy.senior_min_age}${policyMember?.age == null ? " — date of birth needed" : " — not eligible"}`
+                                    : "No senior citizen benefit in this policy"}
+                                  {" · "}Tenure {appliedPolicy.tenure_days} days
+                                  {" · "}Compounding: {labelOf(COMPOUNDING_FREQUENCIES, appliedPolicy.compounding_frequency)}
+                                  {appliedPolicy.compounding_frequency !== "NONE" && interestPayoutFrequency !== "ON_MATURITY"
+                                    ? " (not applied: interest is paid out periodically)"
+                                    : ""}
+                                  {" · "}Interest rounding: {labelOf(INTEREST_ROUNDING, appliedPolicy.interest_rounding)}
+                                  {" · "}Premature closure:{" "}
+                                  {appliedPolicy.premature_closure_allowed
+                                    ? `allowed${appliedPolicy.premature_lock_in_days ? ` after ${appliedPolicy.premature_lock_in_days} days` : ""}, penal ${appliedPolicy.premature_penal_rate}% of interest`
+                                    : "not allowed"}
+                                </p>
+                              </div>
+                              ) : (
+                              <p className="text-xs text-muted-foreground">
+                                {policyStatus === "error"
+                                  ? "Could not check the interest policy; the scheme rate is shown."
+                                  : "No interest policy covers this scheme and tenure; the scheme rate applies."}
+                              </p>
+                              )}
+                              </>
+                            )}
+                          </div>
+                        )}
                         {/* Amount */}
                         <div>
-                          <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Deposit Amount</h4>
-                          <div className="space-y-2">
+                          {/* <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Deposit Amount</h4> */}
+                          <div className="grid grid-cols-2 gap-4">
+                          <div className="space-y-2 ">
                             <Label htmlFor="deposit-amount">Amount</Label>
                             <Input
                               id="deposit-amount"
-                              type="number"
-                              placeholder={`Min: ${Number(selectedScheme?.minimum_deposit || 0).toLocaleString("en-IN")} | Max: ${Number(selectedScheme?.maximum_deposit || 0).toLocaleString("en-IN")}`}
+                              type="amount"
+                              placeholder={`Min: ${formatCurrency(selectedScheme?.minimum_deposit)} | Max: ${formatCurrency(selectedScheme?.maximum_deposit)}`}
                               value={depositAmount}
                               onChange={(e) => setDepositAmount(e.target.value)}
                             />
                             {selectedScheme && (Number(depositAmount) < Number(selectedScheme.minimum_deposit) || (Number(selectedScheme.maximum_deposit) > 0 && Number(depositAmount) > Number(selectedScheme.maximum_deposit))) && depositAmount && (
                               <p className="text-xs text-destructive">
-                                Amount must be between {Number(selectedScheme.minimum_deposit).toLocaleString("en-IN")} and {Number(selectedScheme.maximum_deposit).toLocaleString("en-IN")}
+                                Amount must be between {formatCurrency(selectedScheme.minimum_deposit)} and {formatCurrency(selectedScheme.maximum_deposit)}
                               </p>
                             )}
+                          </div>
                           </div>
                         </div>
 
                         {/* Period */}
                         <div>
-                          <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Deposit Period</h4>
-                          <div className="grid grid-cols-3 gap-4">
-                            <div className="space-y-2">
-                              <Label htmlFor="period-months">Period (Months)</Label>
-                              <Input
-                                id="period-months"
-                                type="number"
-                                placeholder="0"
-                                value={periodMonths}
-                                onChange={(e) => setPeriodMonths(e.target.value)}
-                              />
-                            </div>
-                            <div className="space-y-2">
-                              <Label htmlFor="period-days">Period (Days)</Label>
-                              <Input
-                                id="period-days"
-                                type="number"
-                                placeholder="0"
-                                value={periodDays}
-                                onChange={(e) => setPeriodDays(e.target.value)}
-                              />
-                            </div>
+                          {/* <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Deposit Period</h4> */}
+                          <div className="grid grid-cols-2 gap-4">
+                            {periodUnit === "DAYS" ? (
+                              <div className="space-y-2">
+                                <Label htmlFor="period-days">Period (Days)</Label>
+                                <Input
+                                  id="period-days"
+                                  type="number"
+                                  placeholder="0"
+                                  value={periodDays}
+                                  onChange={(e) => setPeriodDays(e.target.value)}
+                                />
+                              </div>
+                            ) : (
+                              <div className="space-y-2">
+                                <Label htmlFor="period-months">Period (Months)</Label>
+                                <Input
+                                  id="period-months"
+                                  type="number"
+                                  placeholder="0"
+                                  value={periodMonths}
+                                  onChange={(e) => setPeriodMonths(e.target.value)}
+                                />
+                              </div>
+                            )}
                             <div className="space-y-2">
                               <Label>Total Days</Label>
                               <Input
@@ -660,14 +1109,16 @@ const getLogindate = async () => {
                           </div>
                           {selectedScheme && totalDays > 0 && (
                             <p className="mt-1 text-xs text-muted-foreground">
-                              Scheme period: {selectedScheme.minimum_period_months}m {selectedScheme.minimum_period_days}d to {selectedScheme.maximum_period_months}m {selectedScheme.maximum_period_days}d
+                              Scheme period: {periodUnit === "DAYS"
+                                ? `${selectedScheme.minimum_period_days}d to ${selectedScheme.maximum_period_days}d`
+                                : `${selectedScheme.minimum_period_months}m to ${selectedScheme.maximum_period_months}m`}
                             </p>
                           )}
                           {maturityCalc && (
                             <div className="mt-2 flex items-center gap-2 rounded-md border border-teal-200 bg-teal-50 px-3 py-2 text-sm dark:border-teal-800 dark:bg-teal-950">
                               <Info className="h-4 w-4 text-teal-600" />
                               <span className="text-teal-700 dark:text-teal-300">
-                                Maturity Date: <span className="font-semibold">{maturityCalc.maturityDate}</span>
+                                Maturity Date: <span className="font-semibold">{formatDate(maturityCalc.maturityDate)}</span>
                               </span>
                             </div>
                           )}
@@ -675,22 +1126,26 @@ const getLogindate = async () => {
 
                         {/* Interest Configuration */}
                         <div>
-                          <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Interest Configuration</h4>
+                          {/* <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Interest Configuration</h4> */}
                           <div className="grid grid-cols-2 gap-4">
                             <div className="space-y-2">
                               <Label>Interest Payout Frequency</Label>
-                              <Select value={interestPayoutFrequency} onValueChange={setInterestPayoutFrequency}>
+                              <Select
+                                value={interestPayoutFrequency}
+                                onValueChange={setInterestPayoutFrequency}
+                                disabled={payoutFrequencyOptions.length <= 1}
+                              >
                                 <SelectTrigger>
-                                  <SelectValue />
+                                  <SelectValue placeholder="Select frequency" />
                                 </SelectTrigger>
                                 <SelectContent>
-                                  <SelectItem value="MONTHLY">Monthly</SelectItem>
-                                  <SelectItem value="QUARTERLY">Quarterly</SelectItem>
-                                  <SelectItem value="ON_MATURITY">On Maturity</SelectItem>
+                                  {payoutFrequencyOptions.map((opt) => (
+                                    <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                                  ))}
                                 </SelectContent>
                               </Select>
                             </div>
-                            <div className="space-y-2">
+                            {/* <div className="space-y-2">
                               <Label>Calculation Method</Label>
                               <Select value={interestCalcMethod} onValueChange={setInterestCalcMethod}>
                                 <SelectTrigger>
@@ -702,7 +1157,7 @@ const getLogindate = async () => {
                                   <SelectItem value="DAILY_PRODUCT">Daily Product</SelectItem>
                                 </SelectContent>
                               </Select>
-                            </div>
+                            </div> */}
                           </div>
                         </div>
 
@@ -712,63 +1167,78 @@ const getLogindate = async () => {
                             <RefreshCw className="h-3.5 w-3.5" />
                             Auto Renewal Options
                           </h4>
-                          <div className="rounded-lg border border-border p-4 space-y-4">
-                            <div className="flex items-center justify-between">
-                              <div>
-                                <Label htmlFor="auto-renewal" className="cursor-pointer">Auto Renewal on Maturity</Label>
-                                <p className="text-xs text-muted-foreground">
-                                  {selectedScheme?.auto_renewal_allowed ? "Allowed by scheme" : "Not allowed by scheme"}
-                                </p>
+                          <div className="grid grid-cols-2 gap-4">
+                            <div className="rounded-lg border border-border p-4 space-y-4">
+                              <div className="flex items-center justify-between">
+                                <div>
+                                  <Label htmlFor="auto-renewal" className="cursor-pointer">Auto Renewal on Maturity</Label>
+                                  <p className="text-xs text-muted-foreground">
+                                    {selectedScheme?.auto_renewal_allowed ? "Allowed by scheme" : "Not allowed by scheme"}
+                                  </p>
+                                </div>
+                                <Switch
+                                  id="auto-renewal"
+                                  checked={autoRenewal}
+                                  onCheckedChange={setAutoRenewal}
+                                  disabled={!selectedScheme?.auto_renewal_allowed}
+                                />
                               </div>
-                              <Switch
-                                id="auto-renewal"
-                                checked={autoRenewal}
-                                onCheckedChange={setAutoRenewal}
-                                disabled={!selectedScheme?.auto_renewal_allowed}
-                              />
+                              {autoRenewal && (
+                                <>
+                                  <div className="grid grid-cols-2 gap-4">
+                                    <div className="space-y-2">
+                                      <Label htmlFor="renewal-months">Renewal Period (Months)</Label>
+                                      <Input
+                                        id="renewal-months"
+                                        type="number"
+                                        placeholder="Same as original"
+                                        value={renewalPeriodMonths}
+                                        onChange={(e) => setRenewalPeriodMonths(e.target.value)}
+                                      />
+                                    </div>
+                                    <div className="space-y-2">
+                                      <Label htmlFor="renewal-days">Renewal Period (Days)</Label>
+                                      <Input
+                                        id="renewal-days"
+                                        type="number"
+                                        placeholder="Same as original"
+                                        value={renewalPeriodDays}
+                                        onChange={(e) => setRenewalPeriodDays(e.target.value)}
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center justify-between">
+                                    <div>
+                                      <Label htmlFor="renewal-interest" className="cursor-pointer">Renew with Interest</Label>
+                                      <p className="text-xs text-muted-foreground">Include accrued interest in renewal amount</p>
+                                    </div>
+                                    <Switch
+                                      id="renewal-interest"
+                                      checked={renewalWithInterest}
+                                      onCheckedChange={setRenewalWithInterest}
+                                    />
+                                  </div>
+                                </>
+                              )}
                             </div>
-                            {autoRenewal && (
-                              <>
-                                <div className="grid grid-cols-2 gap-4">
-                                  <div className="space-y-2">
-                                    <Label htmlFor="renewal-months">Renewal Period (Months)</Label>
-                                    <Input
-                                      id="renewal-months"
-                                      type="number"
-                                      placeholder="Same as original"
-                                      value={renewalPeriodMonths}
-                                      onChange={(e) => setRenewalPeriodMonths(e.target.value)}
-                                    />
-                                  </div>
-                                  <div className="space-y-2">
-                                    <Label htmlFor="renewal-days">Renewal Period (Days)</Label>
-                                    <Input
-                                      id="renewal-days"
-                                      type="number"
-                                      placeholder="Same as original"
-                                      value={renewalPeriodDays}
-                                      onChange={(e) => setRenewalPeriodDays(e.target.value)}
-                                    />
-                                  </div>
-                                </div>
-                                <div className="flex items-center justify-between">
-                                  <div>
-                                    <Label htmlFor="renewal-interest" className="cursor-pointer">Renew with Interest</Label>
-                                    <p className="text-xs text-muted-foreground">Include accrued interest in renewal amount</p>
-                                  </div>
-                                  <Switch
-                                    id="renewal-interest"
-                                    checked={renewalWithInterest}
-                                    onCheckedChange={setRenewalWithInterest}
-                                  />
-                                </div>
-                              </>
-                            )}
+                            
+                            <div className="rounded-lg border border-border p-4 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <Label>TDS Applicable</Label>
+                                <Switch
+                                  checked={tdsApplicable}
+                                  onCheckedChange={setTdsApplicable}
+                                />
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                {tdsApplicable ? "TDS will be deducted as per applicable rates" : "No TDS deduction"}
+                              </p>
+                            </div>
                           </div>
                         </div>
 
                         {/* Premature & TDS */}
-                        <div>
+                        {/* <div>
                           <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold text-muted-foreground uppercase tracking-wide">
                             <Shield className="h-3.5 w-3.5" />
                             Closure & Tax
@@ -796,53 +1266,20 @@ const getLogindate = async () => {
                                 </div>
                               )}
                             </div>
-                            <div className="rounded-lg border border-border p-4 space-y-2">
-                              <div className="flex items-center justify-between">
-                                <Label>TDS Applicable</Label>
-                                <Switch
-                                  checked={tdsApplicable}
-                                  onCheckedChange={setTdsApplicable}
-                                />
-                              </div>
-                              <p className="text-xs text-muted-foreground">
-                                {tdsApplicable ? "TDS will be deducted as per applicable rates" : "No TDS deduction"}
-                              </p>
-                            </div>
                           </div>
-                        </div>
+                        </div> */}
 
                         {/* Nominee */}
                         <div>
                           <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Nominee Details (Optional)</h4>
-                          <div className="grid grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                              <Label htmlFor="nominee-name">Nominee Name</Label>
-                              <Input
-                                id="nominee-name"
-                                placeholder="Enter nominee full name"
-                                value={nomineeFullName}
-                                onChange={(e) => setNomineeFullName(e.target.value)}
-                              />
-                            </div>
-                            <div className="space-y-2">
-                              <Label htmlFor="nominee-relation">Relationship</Label>
-                              <Select value={nomineeRelation} onValueChange={setNomineeRelation}>
-                                <SelectTrigger id="nominee-relation">
-                                  <SelectValue placeholder="Select relation" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="SPOUSE">Spouse</SelectItem>
-                                  <SelectItem value="SON">Son</SelectItem>
-                                  <SelectItem value="DAUGHTER">Daughter</SelectItem>
-                                  <SelectItem value="FATHER">Father</SelectItem>
-                                  <SelectItem value="MOTHER">Mother</SelectItem>
-                                  <SelectItem value="BROTHER">Brother</SelectItem>
-                                  <SelectItem value="SISTER">Sister</SelectItem>
-                                  <SelectItem value="OTHER">Other</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </div>
-                          </div>
+                          <NomineeEditor
+                            nominees={nominees}
+                            onChange={setNominees}
+                            asOfDate={openingDate || undefined}
+                            excludeMembershipNo={memberInfo?.membership_no}
+                            excludeMessage="The deposit holder cannot be their own nominee."
+                            showMemberSearch
+                          />
                         </div>
                       </>
                     )}
@@ -857,14 +1294,14 @@ const getLogindate = async () => {
                               <Label htmlFor="installment-amount">Installment Amount</Label>
                               <Input
                                 id="installment-amount"
-                                type="number"
-                                placeholder={`Min: ${Number(selectedScheme?.minimum_installment_amount || 0).toLocaleString("en-IN")}`}
+                                type="amount"
+                                placeholder={`Min: ${formatCurrency(selectedScheme?.minimum_installment_amount)}`}
                                 value={installmentAmount}
                                 onChange={(e) => setInstallmentAmount(e.target.value)}
                               />
                               {selectedScheme && installmentAmount && (Number(installmentAmount) < Number(selectedScheme.minimum_installment_amount) || (Number(selectedScheme.maximum_installment_amount) > 0 && Number(installmentAmount) > Number(selectedScheme.maximum_installment_amount))) && (
                                 <p className="text-xs text-destructive">
-                                  Amount must be between {Number(selectedScheme.minimum_installment_amount).toLocaleString("en-IN")} and {Number(selectedScheme.maximum_installment_amount).toLocaleString("en-IN")}
+                                  Amount must be between {formatCurrency(selectedScheme.minimum_installment_amount)} and {formatCurrency(selectedScheme.maximum_installment_amount)}
                                 </p>
                               )}
                             </div>
@@ -896,28 +1333,31 @@ const getLogindate = async () => {
                                 onChange={(e) => setNumberOfInstallments(e.target.value)}
                               />
                             </div>
-                            <div className="space-y-2">
-                              <Label htmlFor="period-months-rd">Period (Months)</Label>
-                              <Input
-                                id="period-months-rd"
-                                type="number"
-                                placeholder="0"
-                                value={periodMonths}
-                                onChange={(e) => setPeriodMonths(e.target.value)}
-                              />
-                            </div>
+                            {periodUnit === "DAYS" ? (
+                              <div className="space-y-2">
+                                <Label htmlFor="period-days-rd">Period (Days)</Label>
+                                <Input
+                                  id="period-days-rd"
+                                  type="number"
+                                  placeholder="0"
+                                  value={periodDays}
+                                  onChange={(e) => setPeriodDays(e.target.value)}
+                                />
+                              </div>
+                            ) : (
+                              <div className="space-y-2">
+                                <Label htmlFor="period-months-rd">Period (Months)</Label>
+                                <Input
+                                  id="period-months-rd"
+                                  type="number"
+                                  placeholder="0"
+                                  value={periodMonths}
+                                  onChange={(e) => setPeriodMonths(e.target.value)}
+                                />
+                              </div>
+                            )}
                           </div>
                           <div className="mt-4 grid grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                              <Label htmlFor="period-days-rd">Period (Days)</Label>
-                              <Input
-                                id="period-days-rd"
-                                type="number"
-                                placeholder="0"
-                                value={periodDays}
-                                onChange={(e) => setPeriodDays(e.target.value)}
-                              />
-                            </div>
                             <div className="space-y-2">
                               <Label>Total Days</Label>
                               <Input
@@ -932,7 +1372,7 @@ const getLogindate = async () => {
                             <div className="mt-2 flex items-center gap-2 rounded-md border border-teal-200 bg-teal-50 px-3 py-2 text-sm dark:border-teal-800 dark:bg-teal-950">
                               <Info className="h-4 w-4 text-teal-600" />
                               <span className="text-teal-700 dark:text-teal-300">
-                                Maturity Date: <span className="font-semibold">{rdMaturityDate}</span>
+                                Maturity Date: <span className="font-semibold">{formatDisplayDate(rdMaturityDate)}</span>
                               </span>
                             </div>
                           )}
@@ -944,14 +1384,18 @@ const getLogindate = async () => {
                           <div className="grid grid-cols-2 gap-4">
                             <div className="space-y-2">
                               <Label>Interest Payout</Label>
-                              <Select value={interestPayoutFrequency} onValueChange={setInterestPayoutFrequency}>
+                              <Select
+                                value={interestPayoutFrequency}
+                                onValueChange={setInterestPayoutFrequency}
+                                disabled={payoutFrequencyOptions.length <= 1}
+                              >
                                 <SelectTrigger>
                                   <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
-                                  <SelectItem value="MONTHLY">Monthly</SelectItem>
-                                  <SelectItem value="QUARTERLY">Quarterly</SelectItem>
-                                  <SelectItem value="ON_MATURITY">On Maturity</SelectItem>
+                                  {payoutFrequencyOptions.map((opt) => (
+                                    <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                                  ))}
                                 </SelectContent>
                               </Select>
                             </div>
@@ -971,35 +1415,13 @@ const getLogindate = async () => {
                         {/* Nominee for RD */}
                         <div>
                           <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Nominee Details (Optional)</h4>
-                          <div className="grid grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                              <Label htmlFor="nominee-name-rd">Nominee Name</Label>
-                              <Input
-                                id="nominee-name-rd"
-                                placeholder="Enter nominee full name"
-                                value={nomineeFullName}
-                                onChange={(e) => setNomineeFullName(e.target.value)}
-                              />
-                            </div>
-                            <div className="space-y-2">
-                              <Label htmlFor="nominee-relation-rd">Relationship</Label>
-                              <Select value={nomineeRelation} onValueChange={setNomineeRelation}>
-                                <SelectTrigger id="nominee-relation-rd">
-                                  <SelectValue placeholder="Select relation" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="SPOUSE">Spouse</SelectItem>
-                                  <SelectItem value="SON">Son</SelectItem>
-                                  <SelectItem value="DAUGHTER">Daughter</SelectItem>
-                                  <SelectItem value="FATHER">Father</SelectItem>
-                                  <SelectItem value="MOTHER">Mother</SelectItem>
-                                  <SelectItem value="BROTHER">Brother</SelectItem>
-                                  <SelectItem value="SISTER">Sister</SelectItem>
-                                  <SelectItem value="OTHER">Other</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </div>
-                          </div>
+                          <NomineeEditor
+                            nominees={nominees}
+                            onChange={setNominees}
+                            asOfDate={openingDate || undefined}
+                            excludeMembershipNo={memberInfo?.membership_no}
+                            excludeMessage="The deposit holder cannot be their own nominee."
+                          />
                         </div>
                       </>
                     )}
@@ -1013,7 +1435,7 @@ const getLogindate = async () => {
                             <Label htmlFor="daily-amount">Minimum Daily Collection Amount</Label>
                             <Input
                               id="daily-amount"
-                              type="number"
+                              type="amount"
                               placeholder="Enter minimum daily amount"
                               value={depositAmount}
                               onChange={(e) => setDepositAmount(e.target.value)}
@@ -1022,33 +1444,13 @@ const getLogindate = async () => {
                         </div>
                         <div>
                           <h4 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">Nominee Details (Optional)</h4>
-                          <div className="grid grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                              <Label htmlFor="nominee-name-p">Nominee Name</Label>
-                              <Input
-                                id="nominee-name-p"
-                                placeholder="Enter nominee full name"
-                                value={nomineeFullName}
-                                onChange={(e) => setNomineeFullName(e.target.value)}
-                              />
-                            </div>
-                            <div className="space-y-2">
-                              <Label htmlFor="nominee-relation-p">Relationship</Label>
-                              <Select value={nomineeRelation} onValueChange={setNomineeRelation}>
-                                <SelectTrigger id="nominee-relation-p">
-                                  <SelectValue placeholder="Select relation" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="SPOUSE">Spouse</SelectItem>
-                                  <SelectItem value="SON">Son</SelectItem>
-                                  <SelectItem value="DAUGHTER">Daughter</SelectItem>
-                                  <SelectItem value="FATHER">Father</SelectItem>
-                                  <SelectItem value="MOTHER">Mother</SelectItem>
-                                  <SelectItem value="OTHER">Other</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </div>
-                          </div>
+                          <NomineeEditor
+                            nominees={nominees}
+                            onChange={setNominees}
+                            asOfDate={openingDate || undefined}
+                            excludeMembershipNo={memberInfo?.membership_no}
+                            excludeMessage="The deposit holder cannot be their own nominee."
+                          />
                         </div>
                       </>
                     )}
@@ -1077,9 +1479,12 @@ const getLogindate = async () => {
 
               {/* Right Column - Summary */}
               <div className="space-y-6">
-                
+
+                {/* Member Summary — shared card and View Member Details popup (bank's perspective) */}
+                <MemberSummaryCard memberInfo={memberInfo} />
+
                 {/* Quick Info */}
-                <Card>
+                {/* <Card>
                   <CardHeader>
                     <CardTitle className="text-lg">Deposit Types</CardTitle>
                   </CardHeader>
@@ -1097,12 +1502,61 @@ const getLogindate = async () => {
                       <p className="text-muted-foreground">Daily collection based deposit scheme.</p>
                     </div>
                   </CardContent>
-                </Card>
+                </Card> */}
+                {selectedScheme && (
+                  <Card>
+                    <CardHeader className="">
+                      <CardTitle className="flex items-center gap-2 text-lg">
+                        <Wallet className="h-5 w-5" />
+                        {selectedScheme.scheme_name}
+                      </CardTitle>
+                      <CardDescription>
+                        ({depositTypeLabel(selectedScheme.deposit_type)})
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="space-y-3 max-h-[400px] overflow-y-auto">
+                      <div className="rounded-lg border border-border bg-muted/50 p-4 text-sm">
+                        {/* <div className="mb-2 flex items-center justify-between">
+                          <span className="font-semibold">{selectedScheme.scheme_name}</span>
+                          <Badge variant="outline">{depositTypeLabel(selectedScheme.deposit_type)}</Badge>
+                        </div> */}
+                        {selectedScheme.scheme_description && (
+                          <p className="mb-2 text-muted-foreground">{selectedScheme.scheme_description}</p>
+                        )}
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <span className="text-muted-foreground">Interest Rate:</span>
+                            <span className="ml-1 font-medium">{selectedScheme.interest_rate}%</span>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground">Min Deposit:</span>
+                            <span className="ml-1 font-medium">
+                              {formatCurrency(selectedScheme.minimum_deposit)}
+                            </span>
+                          </div>
+                          {selectedScheme.maximum_deposit > 0 && (
+                            <div>
+                              <span className="text-muted-foreground">Max Deposit:</span>
+                              <span className="ml-1 font-medium">
+                                {formatCurrency(selectedScheme.maximum_deposit)}
+                              </span>
+                            </div>
+                          )}
+                          <div>
+                            <span className="text-muted-foreground">Interest Freq:</span>
+                            <span className="ml-1 font-medium">{selectedScheme.interest_frequency}</span>
+                          </div>
+                        </div>
+                      </div>
+                      </CardContent>
+                    </Card>
+                    )
+                    }
                 
 
                 {memberInfo && (
                   <Card>
-                    <CardHeader className="pb-3">
+                    <CardHeader className="">
                       <CardTitle className="flex items-center gap-2 text-lg">
                         <Wallet className="h-5 w-5" />
                         Savings Accounts
@@ -1133,10 +1587,11 @@ const getLogindate = async () => {
                             <div className="flex items-center justify-between">
                               <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Total Balance</span>
                               <span className="text-sm font-semibold text-teal-600">
-                                {savingsAccounts
-                                  .filter((a) => a.account_status === "ACTIVE")
-                                  .reduce((sum, a) => sum + (Number(a.available_balance) || 0), 0)
-                                  .toLocaleString("en-IN", { style: "currency", currency: "INR" })}
+                                {formatCurrency(
+                                  savingsAccounts
+                                    .filter((a) => a.account_status === "ACTIVE")
+                                    .reduce((sum, a) => sum + (Number(a.available_balance) || 0), 0)
+                                )}
                               </span>
                             </div>
                             <p className="mt-1 text-xs text-muted-foreground">
@@ -1163,7 +1618,7 @@ const getLogindate = async () => {
                               <div className="flex items-baseline justify-between">
                                 <span className="text-xs text-muted-foreground">Balance</span>
                                 <span className="text-sm font-semibold text-foreground">
-                                  {Number(acc.available_balance || 0).toLocaleString("en-IN", { style: "currency", currency: "INR" })}
+                                  {formatCurrency(acc.available_balance)}
                                 </span>
                               </div>
                             </div>
@@ -1179,10 +1634,23 @@ const getLogindate = async () => {
                   
                   <Card>
                     <CardHeader>
-                      <CardTitle className="flex items-center gap-2 text-lg">
-                        <TrendingUp className="h-5 w-5" />
-                        {depositType === "TERM" ? "Maturity Calculation" : "RD Summary"}
-                      </CardTitle>
+                      <div className="flex items-center justify-between gap-2">
+                        <CardTitle className="flex items-center gap-2 text-lg">
+                          <TrendingUp className="h-5 w-5" />
+                          {depositType === "TERM" ? "Maturity Calculation" : "RD Summary"}
+                        </CardTitle>
+                        {depositType === "TERM" && maturityCalc && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setInterestChartOpen(true)}
+                            className="h-7 gap-1.5 text-xs bg-transparent"
+                          >
+                            <BarChart3 className="h-3.5 w-3.5" />
+                            Interest Payable Chart
+                          </Button>
+                        )}
+                      </div>
                     </CardHeader>
                     <CardContent className="space-y-3">
                       {depositType === "TERM" && (
@@ -1190,7 +1658,7 @@ const getLogindate = async () => {
                           <div className="flex justify-between text-sm">
                             <span className="text-muted-foreground">Deposit Amount:</span>
                             <span className="font-medium">
-                              {Number(depositAmount || 0).toLocaleString("en-IN", { style: "currency", currency: "INR" })}
+                              {formatCurrency(depositAmount)}
                             </span>
                           </div>
                           <div className="flex justify-between text-sm">
@@ -1223,18 +1691,18 @@ const getLogindate = async () => {
                                 <div className="flex justify-between text-sm">
                                   <span className="text-muted-foreground">Interest Earned:</span>
                                   <span className="font-semibold text-teal-600">
-                                    {maturityCalc.interest.toLocaleString("en-IN", { style: "currency", currency: "INR" })}
+                                    {formatCurrency(maturityCalc.interest)}
                                   </span>
                                 </div>
                               </div>
                               <div className="flex justify-between text-sm">
                                 <span className="text-muted-foreground">Maturity Date:</span>
-                                <span className="font-medium">{maturityCalc.maturityDate}</span>
+                                <span className="font-medium">{formatDisplayDate(maturityCalc.maturityDate)}</span>
                               </div>
                               <div className="flex justify-between border-t border-border pt-3">
                                 <span className="font-semibold">Maturity Amount:</span>
                                 <span className="text-lg font-bold text-teal-600">
-                                  {maturityCalc.maturityAmount.toLocaleString("en-IN", { style: "currency", currency: "INR" })}
+                                  {formatCurrency(maturityCalc.maturityAmount)}
                                 </span>
                               </div>
                             </>
@@ -1251,7 +1719,7 @@ const getLogindate = async () => {
                           <div className="flex justify-between text-sm">
                             <span className="text-muted-foreground">Installment:</span>
                             <span className="font-medium">
-                              {Number(installmentAmount || 0).toLocaleString("en-IN", { style: "currency", currency: "INR" })}
+                              {formatCurrency(installmentAmount)}
                             </span>
                           </div>
                           <div className="flex justify-between text-sm">
@@ -1275,7 +1743,7 @@ const getLogindate = async () => {
                           {rdMaturityDate && (
                             <div className="flex justify-between border-t border-border pt-3 text-sm">
                               <span className="text-muted-foreground">Maturity Date:</span>
-                              <span className="font-semibold text-teal-600">{rdMaturityDate}</span>
+                              <span className="font-semibold text-teal-600">{formatDisplayDate(rdMaturityDate)}</span>
                             </div>
                           )}
                         </>
@@ -1285,6 +1753,136 @@ const getLogindate = async () => {
                 )}
               </div>
             </div>
+
+            {/* Interest Payable Chart Dialog */}
+            <Dialog open={interestChartOpen} onOpenChange={setInterestChartOpen}>
+              <DialogContent className="max-w-2xl max-h-[85vh] overflow-hidden flex flex-col">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-teal-700 text-lg">
+                    <BarChart3 className="h-5 w-5" />
+                    Interest Payable Chart
+                  </DialogTitle>
+                  <DialogDescription>
+                    {interestPayableSeries.length > 1
+                      ? `Interest payable at each ${interestPayoutFrequency.replace("_", " ").toLowerCase()} payout across the deposit term.`
+                      : "Interest is paid out once, in full, at maturity."}
+                  </DialogDescription>
+                </DialogHeader>
+
+                <div className="flex-1 overflow-y-auto space-y-4 py-2">
+                  {interestPayableSeries.length > 1 ? (
+                    <>
+                      {/* <ChartContainer
+                        config={{
+                          interestPayable: {
+                            label: "Interest Payable",
+                            color: "hsl(var(--chart-2))",
+                          },
+                        }}
+                        className="h-[280px] w-full"
+                      >
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={interestPayableSeries} margin={{ left: 8, right: 8 }}>
+                            <CartesianGrid strokeDasharray="3 3" className="stroke-muted" vertical={false} />
+                            <XAxis
+                              dataKey="dateLabel"
+                              className="text-xs text-muted-foreground"
+                              tickLine={false}
+                              axisLine={false}
+                            />
+                            <YAxis
+                              className="text-xs text-muted-foreground"
+                              tickLine={false}
+                              axisLine={false}
+                              width={64}
+                              tickFormatter={(v) => `${formatCurrency(v)}`}
+                            />
+                            <ChartTooltip
+                              content={
+                                <ChartTooltipContent
+                                  labelFormatter={(label) => `Payout on ${label}`}
+                                  formatter={(value) => [
+                                    formatCurrency(value),
+                                    "Interest Payable",
+                                  ]}
+                                />
+                              }
+                            />
+                            <Bar dataKey="interestPayable" fill="hsl(var(--chart-2))" radius={[4, 4, 0, 0]} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </ChartContainer> */}
+
+                      <div className="rounded-lg border overflow-hidden">
+                        <Table>
+                          <TableHeader>
+                            <TableRow className="bg-muted/50">
+                              <TableHead className="text-xs">Payout Period</TableHead>
+                              <TableHead className="text-xs">Payout Date</TableHead>
+                              <TableHead className="text-xs text-right">Days</TableHead>
+                              <TableHead className="text-xs text-right">Interest Payable</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {interestPayableSeries.map((p) => (
+                              <TableRow key={p.period}>
+                                <TableCell className="text-xs">{p.period}</TableCell>
+                                <TableCell className="text-xs">{p.dateLabel}</TableCell>
+                                <TableCell className="text-xs text-right">{p.days}</TableCell>
+                                <TableCell className="text-xs text-right font-semibold text-teal-600">
+                                  {formatCurrency(p.interestPayable)}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                          <TableFooter>
+                            <TableRow>
+                              <TableCell colSpan={3} className="text-xs font-semibold">Total Interest Payable</TableCell>
+                              <TableCell className="text-xs text-right font-bold text-teal-600">
+                                {formatCurrency(interestPayableSeries.reduce((sum, p) => sum + p.interestPayable, 0))}
+                              </TableCell>
+                            </TableRow>
+                          </TableFooter>
+                        </Table>
+                      </div>
+                    </>
+                  ) : interestPayableSeries.length === 1 ? (
+                    <div className="rounded-lg border border-teal-200 bg-teal-50 p-6 text-center dark:border-teal-800 dark:bg-teal-950">
+                      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                        Interest Payable at Maturity
+                      </p>
+                      <p className="mt-2 text-3xl font-bold text-teal-600">
+                        {formatCurrency(interestPayableSeries[0].interestPayable)}
+                      </p>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        Payable on {interestPayableSeries[0].dateLabel}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="py-8 text-center text-sm text-muted-foreground">
+                      Enter deposit amount, interest rate, and period to see the interest payable chart.
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex justify-end gap-2 border-t pt-3">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handlePrintInterestChart}
+                    disabled={interestPayableSeries.length === 0}
+                    className="gap-1.5 bg-transparent"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Print
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setInterestChartOpen(false)} className="bg-transparent">
+                    Close
+                  </Button>
+                </div>
+              </DialogContent>
+            </Dialog>
+
 
             {/* Member Search Dialog */}
             <Dialog open={searchDialogOpen} onOpenChange={setSearchDialogOpen}>
@@ -1348,7 +1946,7 @@ const getLogindate = async () => {
                           <TableHead className="text-xs">Father Name</TableHead>
                           <TableHead className="text-xs">Aadhaar</TableHead>
                           <TableHead className="text-xs">Mobile</TableHead>
-                          <TableHead className="text-xs w-20">Action</TableHead>
+                          {/* <TableHead className="text-xs w-20">Action</TableHead> */}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -1359,11 +1957,11 @@ const getLogindate = async () => {
                             <TableCell className="text-xs text-muted-foreground">{member.father_name || "---"}</TableCell>
                             <TableCell className="font-mono text-xs text-muted-foreground">{member.aadhaar_no || "---"}</TableCell>
                             <TableCell className="text-xs text-muted-foreground">{member.mobile_no || "---"}</TableCell>
-                            <TableCell>
+                            {/* <TableCell>
                               <Button size="sm" variant="ghost" className="h-7 text-xs text-teal-600 hover:text-teal-700 hover:bg-teal-50" onClick={(e) => { e.stopPropagation(); handleSelectMember(member) }}>
                                 Select
                               </Button>
-                            </TableCell>
+                            </TableCell> */}
                           </TableRow>
                         ))}
                       </TableBody>
@@ -1408,17 +2006,32 @@ const getLogindate = async () => {
                           <span className="text-muted-foreground">Member:</span>
                           <span className="font-medium text-foreground">{memberInfo?.full_name}</span>
                         </div>
+                        {successInfo?.installment_amount != null ? (
+                          <div className="flex justify-between">
+                            <span className="text-muted-foreground">Installment Amount:</span>
+                            <span className="font-semibold text-foreground">
+                              {formatCurrency(successInfo.installment_amount)}
+                            </span>
+                          </div>
+                        ) : successInfo?.deposit_amount != null && (
+                          <div className="flex justify-between">
+                            <span className="text-muted-foreground">Deposit Amount:</span>
+                            <span className="font-semibold text-foreground">
+                              {formatCurrency(successInfo.deposit_amount)}
+                            </span>
+                          </div>
+                        )}
                         {successInfo?.maturity_date && (
                           <div className="flex justify-between">
                             <span className="text-muted-foreground">Maturity Date:</span>
-                            <span className="font-medium text-foreground">{successInfo.maturity_date}</span>
+                            <span className="font-medium text-foreground">{formatDisplayDate(successInfo.maturity_date)}</span>
                           </div>
                         )}
                         {successInfo?.maturity_amount && (
                           <div className="flex justify-between">
                             <span className="text-muted-foreground">Maturity Amount:</span>
                             <span className="font-semibold text-teal-600">
-                              {Number(successInfo.maturity_amount).toLocaleString("en-IN", { style: "currency", currency: "INR" })}
+                              {formatCurrency(successInfo.maturity_amount)}
                             </span>
                           </div>
                         )}

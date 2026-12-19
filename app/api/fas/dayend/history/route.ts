@@ -1,12 +1,11 @@
-import { cookies } from "next/headers"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { requireRole } from "@/lib/auth/require-role"
 
 export async function GET() {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-  const u = JSON.parse(c.value)
+  const auth = await requireRole("MANAGER")
+  if (auth instanceof NextResponse) return auth
+  const u = auth.session
   const branchId = u.branch
 
   try {

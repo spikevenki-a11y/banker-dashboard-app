@@ -22,6 +22,7 @@ import {
 } from "lucide-react"
 import { DashboardWrapper } from "../../_components/dashboard-wrapper"
 import { iconMap } from "@/lib/iconMap"
+import { CUSTOMER_AGE_SECTION, CustomerAgeSettings } from "./_components/customer-age-settings"
 
 export default function ConfigurationsPage() {
   const router = useRouter()
@@ -31,21 +32,21 @@ export default function ConfigurationsPage() {
   const [isLoading, setIsLoading] = useState(true)
 
   const transformConfigResponse = (apiData: any[]) => {
-  return apiData.map((section) => ({
-    id: section.id,
-    title: section.title,
-    description: section.description,
-    icon: iconMap[section.icon] ?? Users, // fallback
-    color: section.color,
-    bgColor: section.bgColor,
-    settings: section.settings.map((s: any) => ({
-      settingId: s.settingId,   // 🔑 REQUIRED
-      label: s.label,
-      value: s.value,
-      type: s.type,
-    })),
-  }))
-}
+    return apiData.map((section) => ({
+      id: section.id,
+      title: section.title,
+      description: section.description,
+      icon: iconMap[section.icon] ?? Users, // fallback
+      color: section.color,
+      bgColor: section.bgColor,
+      settings: section.settings.map((s: any) => ({
+        settingId: s.settingId,   // 🔑 REQUIRED
+        label: s.label,
+        value: s.value,
+        type: s.type,
+      })),
+    }))
+  }
   
   const filteredSections = configSections.filter((section) => {
     const searchLower = searchQuery.toLowerCase()
@@ -62,13 +63,15 @@ useEffect(() => {
     setIsLoading(true)
 
     try {
-      const [uiRes, shareRes] = await Promise.all([
+      const [uiRes, shareRes, assetsRes] = await Promise.all([
         fetch("/api/configs", { credentials: "include" }),
         fetch("/api/configs/share", { credentials: "include" }),
+        fetch("/api/configs/assets", { credentials: "include" }),
       ])
 
       const uiData = await uiRes.json()
       const shareJson = await shareRes.json()
+      const assetsJson = await assetsRes.json()
 
       let sections = transformConfigResponse(uiData)
 
@@ -88,6 +91,30 @@ useEffect(() => {
             })),
           }
         })
+      }
+
+      // Merge asset config values into UI settings
+      if (assetsJson?.success) {
+        sections = sections.map((section) => {
+          if (section.id !== "assets") return section
+
+          return {
+            ...section,
+            settings: section.settings.map((s: any) => ({
+              ...s,
+              value:
+                assetsJson.data[s.settingId] !== undefined
+                  ? assetsJson.data[s.settingId]
+                  : s.value,
+            })),
+          }
+        })
+      }
+
+      // Customer Age Validation is always offered: saving it creates its rows
+      // when scripts/105_customer_age_limits.sql has not been run yet.
+      if (!sections.some((sec) => sec.id === CUSTOMER_AGE_SECTION.id)) {
+        sections.push({ ...CUSTOMER_AGE_SECTION, icon: iconMap.UserCog, color: "text-amber-600", bgColor: "bg-amber-100", settings: [] })
       }
 
       setConfigSections(sections)
@@ -207,6 +234,10 @@ useEffect(() => {
               </div>
             </div>
 
+            {selectedConfig === CUSTOMER_AGE_SECTION.id ? (
+              <CustomerAgeSettings onDone={() => setSelectedConfig(null)} />
+            ) : (
+            <>
             {/* Configuration Table */}
             <Card>
               <CardHeader>
@@ -256,6 +287,8 @@ useEffect(() => {
               </Button>
               <Button onClick={() => setSelectedConfig(null)}>Save Changes</Button>
             </div>
+            </>
+            )}
           </>
         )}
       </div>

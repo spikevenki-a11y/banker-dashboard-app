@@ -1,5 +1,6 @@
 "use client"
 
+import { formatDate } from "@/lib/date-format"
 import { useState, useEffect, useCallback } from "react"
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -49,9 +50,13 @@ import {
   BarChart3,
   Wrench,
   Tag,
+  Save,
 } from "lucide-react"
+import { GlBatchPickerDialog } from "@/components/gl-batch-picker-dialog"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { SearchableSelect } from "@/components/ui/searchable-select"
+import { formatCurrency as fmt } from "@/lib/number-format"
+import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -104,9 +109,15 @@ type Purchase = {
   batch_id: number | null
   voucher_no: string | null
   remarks: string
+  /** CASH / TRANSFER chosen on the New Purchase form (scripts/092); null on older purchases */
+  voucher_type?: string | null
+  /** Transfer: GL batch chosen on the New Purchase form (0 = new batch) */
+  selected_batch?: number | string | null
 }
 
 type PurchaseLineItem = {
+  /** Asset Master category; only used to filter the Asset Name dropdown (and checked by the API) */
+  category_id: string
   asset_id: string
   asset_name: string
   quantity: string
@@ -145,6 +156,7 @@ type VoucherDetails = {
   title: string
   voucherNo: string | number | null
   batchId: string | number | null
+  voucherType?: string
   date: string
   description: string
   amount: number
@@ -153,13 +165,9 @@ type VoucherDetails = {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function fmt(val: number | string) {
-  return `₹${Number(val || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-}
-
 function fmtDate(d: string) {
   if (!d) return "—"
-  return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
+  return formatDate(d)
 }
 
 function statusBadge(status: string) {
@@ -177,7 +185,7 @@ function statusBadge(status: string) {
 }
 
 const emptyLine = (): PurchaseLineItem => ({
-  asset_id: "", asset_name: "", quantity: "1", unit_cost: "", sgst: "0", cgst: "0",
+  category_id: "", asset_id: "", asset_name: "", quantity: "1", unit_cost: "", sgst: "0", cgst: "0",
 })
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
@@ -215,6 +223,7 @@ export default function FixedAssetsPage() {
   const [pInvoiceNo,     setPInvoiceNo]     = useState("")
   const [pPurchaseDate,  setPPurchaseDate]  = useState("")
   const [pVoucherType,   setPVoucherType]   = useState("CASH")
+  const [pBatch,         setPBatch]         = useState(0)   // Transfer: GL batch (0 = new batch)
   const [pRemarks,       setPRemarks]       = useState("")
   const [pLines, setPLines] = useState<PurchaseLineItem[]>([emptyLine()])
 
@@ -234,6 +243,7 @@ export default function FixedAssetsPage() {
   const [depHistAsset,  setDepHistAsset]  = useState<AssetDetail | null>(null)
 
   // ── Sale/Disposal form ────────────────────────────────────────────────────
+  const [saleCategory,    setSaleCategory]    = useState("")
   const [saleAsset,       setSaleAsset]       = useState("")
   const [saleDisposalType, setSaleDisposalType] = useState("SALE")
   const [saleDate,        setSaleDate]        = useState("")
@@ -241,6 +251,14 @@ export default function FixedAssetsPage() {
   const [saleBuyer,       setSaleBuyer]       = useState("")
   const [saleRemarks,     setSaleRemarks]     = useState("")
   const [saleVoucherType, setSaleVoucherType] = useState("CASH")
+  const [saleBatch,       setSaleBatch]       = useState(0)   // Transfer: GL batch (0 = new batch)
+
+  // Purchase confirmation (posting): voucher type + GL batch for Transfer
+  const [confirmTarget, setConfirmTarget] = useState<Purchase | null>(null)
+  const [confirmVType,  setConfirmVType]  = useState("CASH")
+  const [confirmBatch,  setConfirmBatch]  = useState(0)
+  // Which form the "Select Incomplete GL Batch" popup is choosing for
+  const [batchPickerFor, setBatchPickerFor] = useState<"purchase" | "confirm" | "sale" | null>(null)
 
   // ── Purchase detail dialog ────────────────────────────────────────────────
   const [purchaseDialog,      setPurchaseDialog]      = useState(false)
@@ -302,8 +320,11 @@ export default function FixedAssetsPage() {
     return sum + base + sgst + cgst
   }, 0)
 
-  const assetOptions = assetItems.map(a => ({ value: String(a.asset_id), label: a.asset_name }))
-  const activeAssetOptions = activeAssets.map(a => ({
+  // New Purchase line items: Category, then the Asset Names mapped to it (both from Asset Master)
+  const categoryOptions = categories.map(c => ({ value: String(c.category_id), label: c.category_name }))
+  // Sale / Disposal: Category first, then the active (saleable) assets in it
+  const saleCategoryAssets = saleCategory ? activeAssets.filter(a => String(a.category_id) === saleCategory) : []
+  const activeAssetOptions = saleCategoryAssets.map(a => ({
     value: a.id,
     label: `${a.asset_name} — ${a.serial_number} (${fmt(a.net_book_value)})`,
   }))
@@ -328,8 +349,12 @@ export default function FixedAssetsPage() {
   }
 
   async function submitPurchase() {
-    if (!pPurchaseDate || pLines.some(l => !l.asset_name || !l.unit_cost)) {
+    if (!pPurchaseDate || pLines.some(l => !l.unit_cost)) {
       setErrorMsg("Fill purchase date and all line item fields"); return
+    }
+    const missingAsset = pLines.findIndex(l => !l.category_id || !l.asset_id)
+    if (missingAsset >= 0) {
+      setErrorMsg(`Line ${missingAsset + 1}: select a Category and an Asset Name`); return
     }
     setIsSubmitting(true)
     try {
@@ -341,34 +366,51 @@ export default function FixedAssetsPage() {
           vendor_contact: pVendorContact, vendor_address: pVendorAddress,
           invoice_no: pInvoiceNo, purchase_date: pPurchaseDate,
           remarks: pRemarks, items: pLines,
+          voucher_type: pVoucherType,
+          selected_batch: pVoucherType === "TRANSFER" ? pBatch : 0,
         }),
       })
       const data = await res.json()
       if (!data.success) { setErrorMsg(data.error); return }
       setPVendorName(""); setPVendorGstin(""); setPVendorContact(""); setPVendorAddress("")
-      setPInvoiceNo(""); setPPurchaseDate(""); setPRemarks(""); setPLines([emptyLine()])
+      setPInvoiceNo(""); setPPurchaseDate(""); setPRemarks(""); setPLines([emptyLine()]); setPVoucherType("CASH"); setPBatch(0)
       await loadAll()
       setActiveTab("purchases")
     } finally { setIsSubmitting(false) }
   }
 
-  async function confirmPurchase(purchaseId: number, vType = "CASH") {
+  function openConfirmPurchase(p: Purchase) {
+    setConfirmTarget(p)
+    const isTransfer = p.voucher_type === "TRANSFER"
+    setConfirmVType(isTransfer ? "TRANSFER" : "CASH")
+    // The batch chosen on the New Purchase form (still checked again when confirming)
+    setConfirmBatch(isTransfer ? Number(p.selected_batch) || 0 : 0)
+  }
+
+  async function confirmPurchase(purchaseId: number, vType = "CASH", batchId = 0) {
     setConfirmingPurchaseId(purchaseId)
     try {
       const res  = await fetch("/api/fixed-assets/purchase", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ purchase_id: purchaseId, voucher_type: vType }),
+        body: JSON.stringify({
+          purchase_id: purchaseId,
+          voucher_type: vType,
+          selected_batch: vType === "TRANSFER" ? batchId : 0,
+        }),
       })
       const data = await res.json()
-      if (!data.success) { setErrorMsg(data.error); return }
+      if (!data.success) { setErrorMsg(data.error || "Failed to confirm purchase"); return }
+      setConfirmTarget(null)
       setVoucherDetails({
         type: "purchase_confirm",
         title: "Purchase Confirmed",
         voucherNo: data.voucher_no,
         batchId: data.batch_id,
+        voucherType: vType,
         date: new Date().toISOString().split("T")[0],
-        description: `${data.assets_created} individual asset record(s) created`,
+        description: `${data.assets_created} individual asset record(s) created`
+          + (vType === "TRANSFER" ? `. Enter the other side of this transfer in batch ${data.batch_id} before approval.` : ""),
         amount: 0,
       })
       await loadAll()
@@ -466,6 +508,12 @@ export default function FixedAssetsPage() {
   }
 
   async function submitSale() {
+    if (!saleCategory || !saleAsset) {
+      setErrorMsg("Select an Asset Category and an Asset"); return
+    }
+    if (!saleCategoryAssets.some(a => a.id === saleAsset)) {
+      setErrorMsg("The selected asset does not belong to the selected category"); return
+    }
     if (!saleAsset || !saleDisposalType || !saleDate) {
       setErrorMsg("Fill all required fields"); return
     }
@@ -480,12 +528,14 @@ export default function FixedAssetsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           asset_detail_id: saleAsset,
+          category_id: saleCategory,
           disposal_type: saleDisposalType,
           sale_date: saleDate,
           sale_amount: parseFloat(saleAmount || "0"),
           buyer_name: saleBuyer,
           remarks: saleRemarks,
           voucher_type: saleVoucherType,
+          selected_batch: saleVoucherType === "TRANSFER" ? saleBatch : 0,
         }),
       })
       const data = await res.json()
@@ -496,13 +546,14 @@ export default function FixedAssetsPage() {
         title: saleDisposalType === "SALE" ? "Asset Sale Recorded" : "Asset Scrapped",
         voucherNo: data.voucher_no,
         batchId: data.batch_id,
+        voucherType: saleVoucherType,
         date: saleDate,
         description: `${asset?.asset_name} (${asset?.serial_number})`,
         amount: parseFloat(saleAmount || "0"),
         extra: pl >= 0 ? `Profit: ${fmt(pl)}` : `Loss: ${fmt(Math.abs(pl))}`,
       })
-      setSaleAsset(""); setSaleDisposalType("SALE"); setSaleDate("")
-      setSaleAmount(""); setSaleBuyer(""); setSaleRemarks(""); setSaleVoucherType("CASH")
+      setSaleCategory(""); setSaleAsset(""); setSaleDisposalType("SALE"); setSaleDate("")
+      setSaleAmount(""); setSaleBuyer(""); setSaleRemarks(""); setSaleVoucherType("CASH"); setSaleBatch(0)
       await loadAll()
     } finally { setIsSubmitting(false) }
   }
@@ -547,9 +598,12 @@ export default function FixedAssetsPage() {
             <h1 className="text-3xl font-bold">Fixed Assets</h1>
             <p className="text-muted-foreground">Asset Management &amp; Depreciation</p>
           </div>
-          <Button variant="outline" size="icon" className="ml-auto" onClick={loadAll}>
-            <RefreshCw className="h-4 w-4" />
-          </Button>
+          <div className="ml-auto flex gap-2">
+            <ModuleReportsButton href="/bank-level/fixed-assets/reports" />
+            <Button variant="outline" size="icon" onClick={loadAll}>
+              <RefreshCw className="h-4 w-4" />
+            </Button>
+          </div>
         </div>
 
         {/* Stats */}
@@ -603,7 +657,7 @@ export default function FixedAssetsPage() {
               <Building2 className="h-3.5 w-3.5" /> Asset Records
             </TabsTrigger>
             <TabsTrigger value="asset-types" className="flex items-center gap-1">
-              <Tag className="h-3.5 w-3.5" /> Asset Types
+              <Tag className="h-3.5 w-3.5" /> Asset Master
             </TabsTrigger>
             <TabsTrigger value="purchases" className="flex items-center gap-1">
               <ShoppingCart className="h-3.5 w-3.5" /> Purchases
@@ -744,10 +798,12 @@ export default function FixedAssetsPage() {
                     />
                   </div>
                 </div>
-                <Button onClick={submitAssetType} disabled={isSubmitting}>
-                  {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Plus className="h-4 w-4 mr-2" />}
-                  Add Asset Type
-                </Button>
+                <div className="flex justify-end">
+                  <Button onClick={submitAssetType} disabled={isSubmitting}>
+                    {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
+                    Save
+                  </Button>
+                </div>
               </CardContent>
             </Card>
 
@@ -755,10 +811,10 @@ export default function FixedAssetsPage() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Asset Name</TableHead>
                     <TableHead>Category</TableHead>
-                    <TableHead>Asset GL</TableHead>
-                    <TableHead>Dep. GL</TableHead>
+                    <TableHead>Asset Name</TableHead>
+                    {/* <TableHead>Asset GL</TableHead>
+                    <TableHead>Dep. GL</TableHead> */}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -770,10 +826,10 @@ export default function FixedAssetsPage() {
                     </TableRow>
                   ) : assetItems.map(a => (
                     <TableRow key={a.id}>
-                      <TableCell className="font-medium">{a.asset_name}</TableCell>
                       <TableCell>{a.category_name}</TableCell>
-                      <TableCell className="font-mono text-xs">{a.gl_account_code}</TableCell>
-                      <TableCell className="font-mono text-xs">{a.depreciation_gl_account_code || "—"}</TableCell>
+                      <TableCell className="font-medium">{a.asset_name}</TableCell>
+                      {/* <TableCell className="font-mono text-xs">{a.gl_account_code}</TableCell> */}
+                      {/* <TableCell className="font-mono text-xs">{a.depreciation_gl_account_code || "—"}</TableCell> */}
                     </TableRow>
                   ))}
                 </TableBody>
@@ -833,7 +889,7 @@ export default function FixedAssetsPage() {
                                 variant="ghost" size="sm" title="Confirm Purchase"
                                 className="text-green-600 hover:text-green-700"
                                 disabled={confirmingPurchaseId === p.purchase_id || cancellingPurchaseId === p.purchase_id}
-                                onClick={() => confirmPurchase(p.purchase_id, "CASH")}
+                                onClick={() => openConfirmPurchase(p)}
                               >
                                 {confirmingPurchaseId === p.purchase_id
                                   ? <Loader2 className="h-4 w-4 animate-spin" />
@@ -880,15 +936,38 @@ export default function FixedAssetsPage() {
                   </div>
                   <div className="space-y-1.5">
                     <Label>Voucher Type</Label>
-                    <Select value={pVoucherType} onValueChange={setPVoucherType}>
+                    <Select
+                      value={pVoucherType}
+                      onValueChange={v => {
+                        setPVoucherType(v)
+                        if (v !== "TRANSFER") setPBatch(0)
+                      }}
+                    >
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="CASH">Cash</SelectItem>
-                        <SelectItem value="TRANSFER">Bank Transfer</SelectItem>
-                        <SelectItem value="CHEQUE">Cheque</SelectItem>
+                        <SelectItem value="TRANSFER">Transfer</SelectItem>
                       </SelectContent>
                     </Select>
+                    <p className="text-xs text-muted-foreground">Posted when the purchase is confirmed.</p>
                   </div>
+                  {/* GL Batch Selection - only for TRANSFER (same as the Sales tab) */}
+                  {pVoucherType === "TRANSFER" && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="purchase-gl-batch-id">GL Batch ID</Label>
+                      <div className="flex gap-2">
+                        <Input
+                          id="purchase-gl-batch-id"
+                          value={pBatch ? pBatch : "New Batch"}
+                          readOnly
+                          placeholder="Select or create batch"
+                        />
+                        <Button type="button" variant="outline" className="bg-transparent" onClick={() => setBatchPickerFor("purchase")}>
+                          Select
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid md:grid-cols-2 gap-4">
@@ -928,7 +1007,8 @@ export default function FixedAssetsPage() {
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b">
-                        <th className="text-left py-2 pr-2 font-medium text-muted-foreground">Asset Type</th>
+                        <th className="text-left py-2 pr-2 font-medium text-muted-foreground">Category</th>
+                        <th className="text-left py-2 pr-2 font-medium text-muted-foreground">Asset Name</th>
                         <th className="text-left py-2 pr-2 font-medium text-muted-foreground w-16">Qty</th>
                         <th className="text-left py-2 pr-2 font-medium text-muted-foreground w-28">Unit Cost</th>
                         <th className="text-left py-2 pr-2 font-medium text-muted-foreground w-16">SGST%</th>
@@ -940,29 +1020,59 @@ export default function FixedAssetsPage() {
                     <tbody>
                       {pLines.map((line, idx) => (
                         <tr key={idx} className="border-b last:border-0">
-                          <td className="py-2 pr-2">
-                            <div className="flex gap-2">
-                              <SearchableSelect
-                                options={assetOptions}
-                                value={line.asset_id}
-                                placeholder="Select type"
-                                onValueChange={val => {
-                                  const item = assetItems.find(a => String(a.asset_id) === val)
-                                  updateLine(idx, "asset_id", val)
-                                  if (item) updateLine(idx, "asset_name", item.asset_name)
-                                }}
-                                className="w-48"
-                              />
-                              {!line.asset_id && (
-                                <Input
-                                  placeholder="Or type name"
-                                  value={line.asset_name}
-                                  onChange={e => updateLine(idx, "asset_name", e.target.value)}
-                                  className="w-40"
-                                />
-                              )}
-                            </div>
-                          </td>
+                          {(() => {
+                            // Asset Names mapped to this line's Category (Asset Master)
+                            const namesInCategory = line.category_id
+                              ? assetItems.filter(a => String(a.category_id) === line.category_id)
+                              : []
+                            const noNames = !!line.category_id && namesInCategory.length === 0
+                            return (
+                              <>
+                                <td className="py-2 pr-2 align-top">
+                                  <SearchableSelect
+                                    options={categoryOptions}
+                                    value={line.category_id}
+                                    placeholder="Select category"
+                                    searchPlaceholder="Search category..."
+                                    onValueChange={val => {
+                                      // A new category clears the previously chosen Asset Name
+                                      if (val === line.category_id) return
+                                      setPLines(prev => prev.map((l, i) =>
+                                        i === idx ? { ...l, category_id: val, asset_id: "", asset_name: "" } : l))
+                                    }}
+                                    className="w-80"
+                                    // Menu: at least the field's width, grows to fit long category names (up to 32rem / the screen)
+                                    contentClassName="w-max min-w-[max(var(--radix-popover-trigger-width),20rem)] max-w-[min(32rem,var(--radix-popover-content-available-width))]"
+                                  />
+                                </td>
+                                <td className="py-2 pr-2 align-top">
+                                  <SearchableSelect
+                                    options={namesInCategory.map(a => ({ value: String(a.asset_id), label: a.asset_name }))}
+                                    value={line.asset_id}
+                                    placeholder={
+                                      !line.category_id ? "Select a category first"
+                                        : noNames ? "No asset names" : "Select asset name"
+                                    }
+                                    searchPlaceholder="Search asset name..."
+                                    disabled={!line.category_id || noNames}
+                                    onValueChange={val => {
+                                      const item = namesInCategory.find(a => String(a.asset_id) === val)
+                                      setPLines(prev => prev.map((l, i) =>
+                                        i === idx ? { ...l, asset_id: val, asset_name: item?.asset_name ?? "" } : l))
+                                    }}
+                                    className="w-80"
+                                    // Menu: at least the field's width, grows to fit long asset names (up to 32rem / the screen)
+                                    contentClassName="w-max min-w-[max(var(--radix-popover-trigger-width),20rem)] max-w-[min(32rem,var(--radix-popover-content-available-width))]"
+                                  />
+                                  {noNames && (
+                                    <p className="mt-1 w-80 text-xs text-muted-foreground">
+                                      No asset names in this category. Add one in Asset Master.
+                                    </p>
+                                  )}
+                                </td>
+                              </>
+                            )
+                          })()}
                           <td className="py-2 pr-2">
                             <Input
                               type="number" min="1" value={line.quantity}
@@ -972,7 +1082,7 @@ export default function FixedAssetsPage() {
                           </td>
                           <td className="py-2 pr-2">
                             <Input
-                              type="number" placeholder="0.00" value={line.unit_cost}
+                              type="amount" placeholder="0.00" value={line.unit_cost}
                               onChange={e => updateLine(idx, "unit_cost", e.target.value)}
                               className="w-28"
                             />
@@ -1009,7 +1119,7 @@ export default function FixedAssetsPage() {
                     </tbody>
                     <tfoot>
                       <tr>
-                        <td colSpan={5} className="pt-3 text-right font-semibold">Grand Total:</td>
+                        <td colSpan={6} className="pt-3 text-right font-semibold">Grand Total:</td>
                         <td className="pt-3 text-right font-bold text-lg">{fmt(pLineTotal)}</td>
                         <td></td>
                       </tr>
@@ -1135,13 +1245,38 @@ export default function FixedAssetsPage() {
               <CardContent className="space-y-4">
                 <div className="grid md:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
-                    <Label>Select Asset *</Label>
+                    <Label>Asset Category *</Label>
+                    <SearchableSelect
+                      options={categoryOptions}
+                      value={saleCategory}
+                      placeholder="Select category"
+                      searchPlaceholder="Search category..."
+                      onValueChange={val => {
+                        // A new category clears the previously chosen asset
+                        if (val === saleCategory) return
+                        setSaleCategory(val)
+                        setSaleAsset("")
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Asset *</Label>
                     <SearchableSelect
                       options={activeAssetOptions}
                       value={saleAsset}
-                      placeholder="Select active asset"
+                      placeholder={
+                        !saleCategory ? "Select a category first"
+                          : activeAssetOptions.length === 0 ? "No assets available" : "Select active asset"
+                      }
+                      searchPlaceholder="Search asset..."
+                      disabled={!saleCategory || activeAssetOptions.length === 0}
                       onValueChange={setSaleAsset}
                     />
+                    {saleCategory && activeAssetOptions.length === 0 && (
+                      <p className="text-xs text-muted-foreground">
+                        No active assets in this category are available for sale or disposal.
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-1.5">
                     <Label>Disposal Type *</Label>
@@ -1161,7 +1296,7 @@ export default function FixedAssetsPage() {
                     <div className="space-y-1.5">
                       <Label>Sale Amount *</Label>
                       <Input
-                        type="number" placeholder="0.00" value={saleAmount}
+                        type="amount" placeholder="0.00" value={saleAmount}
                         onChange={e => setSaleAmount(e.target.value)}
                       />
                     </div>
@@ -1174,14 +1309,37 @@ export default function FixedAssetsPage() {
                   )}
                   <div className="space-y-1.5">
                     <Label>Voucher Type</Label>
-                    <Select value={saleVoucherType} onValueChange={setSaleVoucherType}>
+                    <Select
+                      value={saleVoucherType}
+                      onValueChange={v => {
+                        setSaleVoucherType(v)
+                        if (v !== "TRANSFER") setSaleBatch(0)
+                      }}
+                    >
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="CASH">Cash</SelectItem>
-                        <SelectItem value="TRANSFER">Bank Transfer</SelectItem>
+                        <SelectItem value="TRANSFER">Transfer</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
+                  {/* GL Batch Selection - only for TRANSFER */}
+                  {saleVoucherType === "TRANSFER" && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="sale-gl-batch-id">GL Batch ID</Label>
+                      <div className="flex gap-2">
+                        <Input
+                          id="sale-gl-batch-id"
+                          value={saleBatch ? saleBatch : "New Batch"}
+                          readOnly
+                          placeholder="Select or create batch"
+                        />
+                        <Button type="button" variant="outline" className="bg-transparent" onClick={() => setBatchPickerFor("sale")}>
+                          Select
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                   <div className="space-y-1.5 md:col-span-2">
                     <Label>Remarks</Label>
                     <Textarea rows={2} value={saleRemarks} onChange={e => setSaleRemarks(e.target.value)} />
@@ -1269,7 +1427,8 @@ export default function FixedAssetsPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Cancel Purchase?</AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete the pending purchase record and all its line items. This action cannot be undone.
+              This will permanently delete the pending purchase record and all its line items.
+               {/* This action cannot be undone. */}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1304,6 +1463,92 @@ export default function FixedAssetsPage() {
         </AlertDialogContent>
       </AlertDialog>
 
+      {/* ── Confirm Purchase (posting): voucher type + GL batch ───────────── */}
+      <Dialog open={!!confirmTarget} onOpenChange={open => { if (!open) setConfirmTarget(null) }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Confirm Purchase</DialogTitle>
+            <DialogDescription>
+              Posts the purchase voucher and creates the individual asset records.
+            </DialogDescription>
+          </DialogHeader>
+          {confirmTarget && (
+            <div className="space-y-4">
+              <div className="rounded-md border divide-y text-sm">
+                <div className="flex justify-between px-3 py-2">
+                  <span className="text-muted-foreground">Purchase</span>
+                  <span className="font-mono">#{confirmTarget.purchase_id}{confirmTarget.invoice_no ? ` · ${confirmTarget.invoice_no}` : ""}</span>
+                </div>
+                <div className="flex justify-between px-3 py-2">
+                  <span className="text-muted-foreground">Vendor</span>
+                  <span>{confirmTarget.vendor_name || "—"}</span>
+                </div>
+                <div className="flex justify-between px-3 py-2">
+                  <span className="text-muted-foreground">Amount</span>
+                  <span className="font-semibold">{fmt(confirmTarget.total_amount)}</span>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Voucher Type *</Label>
+                <Select
+                  value={confirmVType}
+                  onValueChange={v => {
+                    setConfirmVType(v)
+                    if (v !== "TRANSFER") setConfirmBatch(0)
+                  }}
+                >
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="CASH">Cash</SelectItem>
+                    <SelectItem value="TRANSFER">Transfer</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {/* GL Batch Selection - only for TRANSFER */}
+              {confirmVType === "TRANSFER" && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="confirm-gl-batch-id">GL Batch ID</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="confirm-gl-batch-id"
+                      value={confirmBatch ? confirmBatch : "New Batch"}
+                      readOnly
+                      placeholder="Select or create batch"
+                    />
+                    <Button type="button" variant="outline" className="bg-transparent" onClick={() => setBatchPickerFor("confirm")}>
+                      Select
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmTarget(null)}>Cancel</Button>
+            <Button
+              disabled={!confirmTarget || confirmingPurchaseId === confirmTarget.purchase_id}
+              onClick={() => confirmTarget && confirmPurchase(confirmTarget.purchase_id, confirmVType, confirmBatch)}
+            >
+              {confirmTarget && confirmingPurchaseId === confirmTarget.purchase_id
+                ? <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                : <CheckCircle2 className="h-4 w-4 mr-2" />}
+              Confirm Purchase
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Select Incomplete GL Batch (Transfer vouchers: purchase confirmation and sale) */}
+      <GlBatchPickerDialog
+        open={batchPickerFor !== null}
+        onOpenChange={open => { if (!open) setBatchPickerFor(null) }}
+        onChoose={batchId => {
+          if (batchPickerFor === "purchase") setPBatch(batchId)
+          else if (batchPickerFor === "confirm") setConfirmBatch(batchId)
+          else if (batchPickerFor === "sale") setSaleBatch(batchId)
+        }}
+      />
+
       {/* ── Success / Voucher Details Dialog ─────────────────────────────── */}
       <AlertDialog open={!!voucherDetails} onOpenChange={() => setVoucherDetails(null)}>
         <AlertDialogContent className="max-w-md">
@@ -1321,7 +1566,14 @@ export default function FixedAssetsPage() {
                       <span className="font-mono font-semibold">{voucherDetails.voucherNo}</span>
                     </div>
                   )}
-                  {voucherDetails?.batchId && (
+                  {voucherDetails?.voucherType && (
+                    <div className="flex justify-between px-3 py-2">
+                      <span className="text-muted-foreground">Voucher Type</span>
+                      <span>{voucherDetails.voucherType === "TRANSFER" ? "Transfer" : "Cash"}</span>
+                    </div>
+                  )}
+                  {/* Batch ID is not shown for Cash transactions */}
+                  {voucherDetails?.batchId && voucherDetails.voucherType !== "CASH" && (
                     <div className="flex justify-between px-3 py-2">
                       <span className="text-muted-foreground">Batch ID</span>
                       <span className="font-mono">{voucherDetails.batchId}</span>

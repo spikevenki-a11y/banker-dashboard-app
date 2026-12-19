@@ -1,22 +1,23 @@
 import { NextRequest, NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
+import { getSession } from "@/lib/auth/session"
 
 export async function GET(req: NextRequest) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const session = JSON.parse(c.value)
     const branchId = session.branch
     const url = new URL(req.url)
     const type = url.searchParams.get("type") || "outstanding"
     const fromDate = url.searchParams.get("from_date") || ""
     const toDate = url.searchParams.get("to_date") || ""
+    const reportDate = url.searchParams.get("report_date") || ""
+    const schemeId = url.searchParams.get("scheme_id") || ""
 
     const baseFrom = `
       FROM loan_applications la
-      LEFT JOIN loan_sanction_details lsd ON lsd.loan_application_id = la.loan_application_id
+      LEFT JOIN loan_sanction_details lsd ON lsd.loan_application_id = la.loan_application_id A
       LEFT JOIN loan_schemes ls ON ls.scheme_id = la.scheme_id AND ls.branch_id = la.branch_id
       LEFT JOIN memberships m ON m.membership_no::text = la.membership_no::text AND m.branch_id = la.branch_id
       LEFT JOIN customers c ON c.customer_code = m.customer_code
@@ -27,16 +28,27 @@ export async function GET(req: NextRequest) {
     let summary: any = null
 
     if (type === "outstanding") {
+      const params: any[] = [branchId]
+      let outWhere = " AND la.application_status = 'ACTIVE'"
+      if (reportDate) {
+        params.push(reportDate)
+        outWhere += ` AND la.application_date::date <= $${params.length}`
+      }
+      if (schemeId && schemeId !== "all") {
+        params.push(schemeId)
+        outWhere += ` AND la.scheme_id::int = $${params.length}`
+      }
       const result = await pool.query(
         `SELECT la.loan_application_id, la.membership_no, la.application_status,
                 la.applied_loan_amount, COALESCE(la.loan_outstanding, 0) AS loan_outstanding,
                 TO_CHAR(la.application_date, 'YYYY-MM-DD') AS application_date,
-                lsd.sanctioned_amount, lsd.interest_rate, la.loan_tenure_months,
+                lsd.sanctioned_amount, lsd.interest_rate,
+                COALESCE(lsd.loan_tenure_months, la.loan_tenure_months) AS loan_tenure_months,
                 lsd.payment_amount AS emi_amount,
                 ls.scheme_name, c.full_name, c.mobile_no
-         ${baseFrom} AND la.application_status = 'ACTIVE'
+         ${baseFrom}${outWhere}
          ORDER BY la.loan_outstanding DESC NULLS LAST`,
-        [branchId]
+        params
       )
       rows = result.rows
       summary = {
@@ -52,7 +64,8 @@ export async function GET(req: NextRequest) {
       if (toDate)   { params.push(toDate);   dateWhere += ` AND lsd.sanction_date <= $${params.length}` }
       const result = await pool.query(
         `SELECT la.loan_application_id, la.membership_no, la.application_status,
-                lsd.sanctioned_amount, lsd.interest_rate, la.loan_tenure_months,
+                lsd.sanctioned_amount, lsd.interest_rate,
+                COALESCE(lsd.loan_tenure_months, la.loan_tenure_months) AS loan_tenure_months,
                 TO_CHAR(lsd.sanction_date, 'YYYY-MM-DD') AS sanction_date,
                 lsd.repayment_type,
                 ls.scheme_name, c.full_name, c.mobile_no
@@ -97,7 +110,8 @@ export async function GET(req: NextRequest) {
         `SELECT la.loan_application_id, la.membership_no, la.application_status,
                 la.applied_loan_amount,
                 TO_CHAR(la.application_date, 'YYYY-MM-DD') AS application_date,
-                lsd.sanctioned_amount, lsd.interest_rate, la.loan_tenure_months,
+                lsd.sanctioned_amount, lsd.interest_rate,
+                COALESCE(lsd.loan_tenure_months, la.loan_tenure_months) AS loan_tenure_months,
                 ls.scheme_name, c.full_name, c.mobile_no
          ${baseFrom} AND la.application_status = 'CLOSED'${dateWhere}
          ORDER BY la.application_date DESC`,

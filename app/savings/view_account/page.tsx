@@ -1,5 +1,7 @@
 "use client"
 
+import { popup } from "@/lib/popup"
+import { formatDate as formatDisplayDate } from "@/lib/date-format"
 import { useState, useEffect } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -10,6 +12,7 @@ import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,28 +23,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Textarea } from "@/components/ui/textarea"
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
-import {
-  ArrowLeft,
-  Search,
-  Loader2,
-  User,
-  CreditCard,
-  Banknote,
-  Calendar,
-  Percent,
-  ArrowDownRight,
-  ArrowUpRight,
-  Edit3,
-  Save,
-  X,
-  CheckCircle2,
-  History,
-  Plus,
-  Minus,
-  Users,
-} from "lucide-react"
+import { ArrowLeft, Search, Loader2, CreditCard, Banknote, Calendar, ArrowDownRight, ArrowUpRight, Edit3, Save, X, CheckCircle2, History, Plus, Minus, UserPlus, Trash2, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
+import { isValidNomineePhone, normaliseNomineePhone } from "@/lib/savings-nominees"
+import { formatCurrency as formatINR, type Numeric } from "@/lib/number-format"
 
 type AccountDetails = {
   id: string
@@ -56,6 +42,12 @@ type AccountDetails = {
   last_interest_calculated_date: string | null
   account_status: string
   account_closed_date: string | null
+  ref_no: string | null
+  is_cheque_required: boolean
+  operation_type: string
+  secondary_membership_no?: string | number | null
+  secondary_holder_name?: string | null
+  secondary_holder_mobile?: string | null
   created_at: string
   updated_at: string
   scheme_name: string
@@ -83,6 +75,14 @@ type AccountDetails = {
   join_date: string
 }
 
+const OPERATION_TYPES = [
+  { value: "SINGLE", label: "Single" },
+  { value: "EITHER_SURVIVOR", label: "Either or Survivor" },
+  { value: "JOINT_HOLDER", label: "Joint holder" },
+  { value: "FORMER_SURVIVOR", label: "Former or Survivor" },
+  { value: "LATTER_SURVIVOR", label: "Latter or Survivor" },
+]
+
 type Transaction = {
   id: string
   account_number: string
@@ -96,6 +96,23 @@ type Transaction = {
   created_at: string
 }
 
+type Nominee = {
+  name: string
+  relation: string
+  // Carried through unchanged when nominees are modified (stored in nominee_details)
+  is_member?: boolean
+  membership_id?: string | null
+  dob?: string | null
+  gender?: string | null
+  age?: number | null
+  address?: string | null
+  phone?: string | null
+  percentage?: number | null
+}
+
+const NOMINEE_RELATIONS = ["Father", "Mother", "Spouse", "Son", "Daughter", "Brother", "Sister", "Other"]
+const MAX_NOMINEES = 4
+
 export default function ViewModifyAccountPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -103,13 +120,23 @@ export default function ViewModifyAccountPage() {
   const tabFromParams = searchParams.get("tab")
   const txnTypeFromParams = searchParams.get("txnType")
 
-  const [accountNumber, setAccountNumber] = useState(accountFromParams || "")
   const [activeTab, setActiveTab] = useState(tabFromParams || "overview")
   const [isSearching, setIsSearching] = useState(false)
   const [account, setAccount] = useState<AccountDetails | null>(null)
+  // Member Summary card (shared with other modules); the account's own details show until loaded
+  const summaryMember = useMemberSummary(account ? String(account.membership_no) : null, account ? {
+    full_name: account.full_name,
+    father_name: account.father_name,
+    mobile_no: account.mobile_no,
+    aadhaar_no: account.aadhaar_no,
+    member_type: account.member_type || "---",
+  } : undefined)
   const [searchError, setSearchError] = useState("")
   const [isEditing, setIsEditing] = useState(false)
   const [editStatus, setEditStatus] = useState("")
+  const [editRefNo, setEditRefNo] = useState("")
+  const [editChequeRequired, setEditChequeRequired] = useState(false)
+  const [editOperationType, setEditOperationType] = useState("SINGLE")
   const [isSaving, setIsSaving] = useState(false)
   const [successOpen, setSuccessOpen] = useState(false)
   const [successMessage, setSuccessMessage] = useState("")
@@ -124,7 +151,27 @@ export default function ViewModifyAccountPage() {
   const [isSubmittingTxn, setIsSubmittingTxn] = useState(false)
   const [txnError, setTxnError] = useState("")
 
-  // Account search popup state
+  // Nominee state
+  const [nominees, setNominees] = useState<Nominee[]>([])
+  const [isLoadingNominees, setIsLoadingNominees] = useState(false)
+  const [isEditingNominees, setIsEditingNominees] = useState(false)
+  const [editNomineeList, setEditNomineeList] = useState<Nominee[]>([])
+  const [draftNomineeName, setDraftNomineeName] = useState("")
+  const [draftNomineePhone, setDraftNomineePhone] = useState("")
+  const [draftNomineeRelation, setDraftNomineeRelation] = useState("")
+  const [isSavingNominees, setIsSavingNominees] = useState(false)
+  const [nomineeError, setNomineeError] = useState("")
+
+  // Search Savings Account state
+  type SearchFields = {
+    account_number: string
+    membership_no: string
+    member_name: string
+    father_name: string
+    spouse_name: string
+    aadhaar_number: string
+    contact_no: string
+  }
   type SearchResult = {
     account_number: string
     available_balance: number
@@ -134,17 +181,24 @@ export default function ViewModifyAccountPage() {
     membership_no: number
     full_name: string
     father_name: string
+    spouse_name: string
     mobile_no: string
     aadhaar_no: string
   }
-  const [searchDialogOpen, setSearchDialogOpen] = useState(false)
-  const [searchMemberNo, setSearchMemberNo] = useState("")
-  const [searchMemberName, setSearchMemberName] = useState("")
-  const [searchFatherName, setSearchFatherName] = useState("")
-  const [searchAadhaar, setSearchAadhaar] = useState("")
-  const [searchContact, setSearchContact] = useState("")
+  const [searchFields, setSearchFields] = useState<SearchFields>({
+    account_number: accountFromParams || "",
+    membership_no: "",
+    member_name: "",
+    father_name: "",
+    spouse_name: "",
+    aadhaar_number: "",
+    contact_no: "",
+  })
   const [searchResults, setSearchResults] = useState<SearchResult[]>([])
-  const [isPopupSearching, setIsPopupSearching] = useState(false)
+  const [isSearchingList, setIsSearchingList] = useState(false)
+  const [hasSearched, setHasSearched] = useState(false)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
 
   useEffect(() => {
     if (accountFromParams) {
@@ -152,9 +206,8 @@ export default function ViewModifyAccountPage() {
     }
   }, [accountFromParams])
 
-  const handleSearch = async (accNo?: string) => {
-    const searchNo = accNo || accountNumber.trim()
-    if (!searchNo) return
+  const handleSearch = async (accNo: string) => {
+    if (!accNo) return
 
     setIsSearching(true)
     setSearchError("")
@@ -162,7 +215,7 @@ export default function ViewModifyAccountPage() {
     setIsEditing(false)
 
     try {
-      const res = await fetch(`/api/savings/account-details?account_number=${encodeURIComponent(searchNo)}`, {
+      const res = await fetch(`/api/savings/account-details?account_number=${encodeURIComponent(accNo)}`, {
         credentials: "include",
       })
       const data = await res.json()
@@ -171,7 +224,11 @@ export default function ViewModifyAccountPage() {
       if (res.ok && data.account) {
         setAccount(data.account)
         setEditStatus(data.account.account_status)
+        setEditRefNo(data.account.ref_no || "")
+        setEditChequeRequired(!!data.account.is_cheque_required)
+        setEditOperationType(data.account.operation_type || "SINGLE")
         fetchTransactions(data.account.account_number)
+        fetchNominees(data.account.account_number)
       } else {
         setSearchError(data.error || "Account not found.")
       }
@@ -194,18 +251,31 @@ export default function ViewModifyAccountPage() {
         body: JSON.stringify({
           account_number: account.account_number,
           account_status: editStatus,
+          ref_no: editRefNo,
+          is_cheque_required: editChequeRequired,
+          operation_type: editOperationType,
         }),
       })
 
       const data = await res.json()
       if (!res.ok) throw new Error(data.error)
 
-      setAccount({ ...account, account_status: editStatus })
+      setAccount({
+        ...account,
+        account_status: editStatus,
+        ref_no: editRefNo,
+        is_cheque_required: editChequeRequired,
+        operation_type: editOperationType,
+        // a Single account has no secondary holder (cleared by the API too)
+        ...(editOperationType === "SINGLE"
+          ? { secondary_membership_no: null, secondary_holder_name: null, secondary_holder_mobile: null }
+          : {}),
+      })
       setIsEditing(false)
       setSuccessMessage(`The account ${account.account_number} has been updated successfully.`)
       setSuccessOpen(true)
     } catch (e: any) {
-      alert("Error: " + e.message)
+      popup.error("Error: " + e.message)
     } finally {
       setIsSaving(false)
     }
@@ -214,7 +284,7 @@ export default function ViewModifyAccountPage() {
   const fetchTransactions = async (accNo: string) => {
     setIsLoadingTxns(true)
     try {
-      const res = await fetch(`/api/savings/transactions?account=${encodeURIComponent(accNo)}`, {
+      const res = await fetch(`/api/savings/transactions?account=${encodeURIComponent(accNo)}&posted=1`, {
         credentials: "include",
       })
       const data = await res.json()
@@ -226,6 +296,117 @@ export default function ViewModifyAccountPage() {
       // silently fail; user can retry
     } finally {
       setIsLoadingTxns(false)
+    }
+  }
+
+  const fetchNominees = async (accNo: string) => {
+    setIsLoadingNominees(true)
+    try {
+      const res = await fetch(`/api/savings/nominees?account_number=${encodeURIComponent(accNo)}`, {
+        credentials: "include",
+      })
+      const data = await res.json()
+      if (res.ok && data.success) {
+        setNominees((data.nominees || []).map((n: any) => ({
+          name: n.nominee_name,
+          relation: n.relation,
+          is_member: !!n.is_member,
+          membership_id: n.membership_id ?? null,
+          dob: n.nominee_dob ?? null,
+          gender: n.nominee_gender ?? null,
+          age: n.nominee_age ?? null,
+          address: n.nominee_address ?? null,
+          phone: n.nominee_phone ?? null,
+          // 0 = not set (nominees saved before the percentage field existed)
+          percentage: Number(n.nominee_percentage) > 0 ? Number(n.nominee_percentage) : null,
+        })))
+      } else {
+        setNominees([])
+      }
+    } catch {
+      setNominees([])
+    } finally {
+      setIsLoadingNominees(false)
+    }
+  }
+
+  const handleEditNomineesStart = () => {
+    setEditNomineeList(nominees.map((n) => ({ ...n })))
+    setDraftNomineeName("")
+    setDraftNomineePhone("")
+    setDraftNomineeRelation("")
+    setNomineeError("")
+    setIsEditingNominees(true)
+  }
+
+  const handleCancelNomineesEdit = () => {
+    setIsEditingNominees(false)
+    setNomineeError("")
+    setDraftNomineeName("")
+    setDraftNomineePhone("")
+    setDraftNomineeRelation("")
+  }
+
+  // New nominee's phone (optional): 10 digits when given
+  const draftNomineePhoneValue = normaliseNomineePhone(draftNomineePhone)
+  const draftNomineePhoneError =
+    draftNomineePhoneValue && !isValidNomineePhone(draftNomineePhoneValue) ? "Phone number must be 10 digits." : ""
+
+  const handleAddDraftNominee = () => {
+    if (!draftNomineeName.trim() || !draftNomineeRelation || draftNomineePhoneError) return
+    if (editNomineeList.length >= MAX_NOMINEES) return
+    setEditNomineeList((prev) => [
+      ...prev,
+      { name: draftNomineeName.trim(), relation: draftNomineeRelation, phone: normaliseNomineePhone(draftNomineePhone) || null },
+    ])
+    setDraftNomineeName("")
+    setDraftNomineePhone("")
+    setDraftNomineeRelation("")
+  }
+
+  // Phone of a nominee already in the edit list (editable for every nominee)
+  const handleEditNomineePhone = (idx: number, value: string) => {
+    setEditNomineeList((prev) => prev.map((n, i) => (i === idx ? { ...n, phone: value } : n)))
+  }
+
+  const handleRemoveDraftNominee = (idx: number) => {
+    setEditNomineeList((prev) => prev.filter((_, i) => i !== idx))
+  }
+
+  const handleSaveNominees = async () => {
+    if (!account) return
+
+    const listToSave = editNomineeList.map((n) => ({ ...n, phone: normaliseNomineePhone(n.phone) || null }))
+    const badPhone = listToSave.findIndex((n) => n.phone && !isValidNomineePhone(n.phone))
+    if (badPhone >= 0) {
+      setNomineeError(`Nominee ${badPhone + 1}: phone number must be 10 digits.`)
+      return
+    }
+
+    setIsSavingNominees(true)
+    setNomineeError("")
+    try {
+      const res = await fetch("/api/savings/nominees", {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          account_number: account.account_number,
+          nominees: listToSave,
+        }),
+      })
+
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error)
+
+      setNominees(listToSave)
+      setIsEditingNominees(false)
+      setSuccessMessage(`Nominee details for account ${account.account_number} have been updated successfully.`)
+      setSuccessOpen(true)
+    } catch (e: any) {
+      setNomineeError(e.message || "Failed to update nominee details. Please try again.")
+    } finally {
+      setIsSavingNominees(false)
     }
   }
 
@@ -276,57 +457,63 @@ export default function ViewModifyAccountPage() {
     }
   }
 
-  // Auto-load account on blur (when user types account number directly)
-  const handleAccountBlur = () => {
-    if (accountNumber.trim() && !account && !isSearching) {
-      handleSearch()
+  const handleAccountListSearch = async () => {
+    setIsSearchingList(true)
+    setHasSearched(true)
+    setAccount(null)
+    setSearchError("")
+    setPage(1)
+    const criteria = {
+      accountNumber: searchFields.account_number.trim(),
+      memberNumber: searchFields.membership_no.trim(),
+      memberName: searchFields.member_name.trim(),
+      fatherName: searchFields.father_name.trim(),
+      spouseName: searchFields.spouse_name.trim(),
+      aadhaarNumber: searchFields.aadhaar_number.trim(),
+      contactNo: searchFields.contact_no.trim(),
     }
-  }
-
-  // Popup advanced search
-  const handlePopupSearch = async () => {
-    if (!searchMemberNo.trim() && !searchMemberName.trim() && !searchFatherName.trim() && !searchAadhaar.trim() && !searchContact.trim()) return
-
-    setIsPopupSearching(true)
-    setSearchResults([])
-
+    // Clear the search inputs; the results below stay visible
+    setSearchFields({
+      account_number: "",
+      membership_no: "",
+      member_name: "",
+      father_name: "",
+      spouse_name: "",
+      aadhaar_number: "",
+      contact_no: "",
+    })
     try {
       const res = await fetch("/api/savings/account-search", {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          memberNumber: searchMemberNo.trim(),
-          memberName: searchMemberName.trim(),
-          fatherName: searchFatherName.trim(),
-          aadhaarNumber: searchAadhaar.trim(),
-          contactNo: searchContact.trim(),
-        }),
+        body: JSON.stringify(criteria),
       })
 
       const data = await res.json()
       if (data.success) {
         setSearchResults(data.results || [])
+      } else {
+        setSearchResults([])
       }
     } catch {
-      // silent
+      setSearchResults([])
     } finally {
-      setIsPopupSearching(false)
+      setIsSearchingList(false)
     }
   }
 
+  const totalPages = Math.max(1, Math.ceil(searchResults.length / pageSize))
+  const paginatedResults = searchResults.slice((page - 1) * pageSize, page * pageSize)
+
   const handleSelectAccount = (result: SearchResult) => {
-    setAccountNumber(result.account_number)
-    setSearchDialogOpen(false)
-    // Reset popup fields
-    setSearchMemberNo("")
-    setSearchMemberName("")
-    setSearchFatherName("")
-    setSearchAadhaar("")
-    setSearchContact("")
-    setSearchResults([])
-    // Load the selected account
     handleSearch(result.account_number)
+  }
+
+  const handleBackToResults = () => {
+    setAccount(null)
+    setSearchError("")
+    setIsEditing(false)
   }
 
   const getStatusColor = (status: string) => {
@@ -346,19 +533,16 @@ export default function ViewModifyAccountPage() {
 
   const formatDate = (d: string | null) => {
     if (!d) return "---"
-    return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
+    return formatDisplayDate(d)
   }
 
-  const formatCurrency = (amount: number | null) => {
-    if (amount === null || amount === undefined) return "---"
-    return `₹${Number(amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
-  }
+  const formatCurrency = (v: Numeric) => formatINR(v, { empty: "---" })
 
   return (
     <DashboardWrapper>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
-          <main className="flex-1 overflow-y-auto bg-background p-6">
+      <div className="">
+        <div className="">
+          <main className="flex-1 overflow-y-auto bg-background p-4">
             {/* Header */}
             <div className="mb-6 flex items-center gap-4">
               <Button
@@ -377,33 +561,83 @@ export default function ViewModifyAccountPage() {
 
             {/* Search Card */}
             <Card className="mb-6">
-              <CardContent className="p-6">
-                <div className="flex items-end gap-4">
-                  <div className="flex-1 space-y-2">
-                    <Label htmlFor="account-search">Account Number</Label>
+              <CardHeader className="">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Search className="h-4 w-4" />
+                  Search Savings Account
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-4 lg:grid-cols-8">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium text-muted-foreground">Account Number</Label>
                     <Input
-                      id="account-search"
-                      placeholder="Enter savings account number"
-                      value={accountNumber}
-                      onChange={(e) => {
-                        setAccountNumber(e.target.value)
-                        if (account) {
-                          setAccount(null)
-                          setSearchError("")
-                        }
-                      }}
-                      onBlur={handleAccountBlur}
-                      onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+                      placeholder="Enter account no."
+                      value={searchFields.account_number}
+                      onChange={(e) => setSearchFields({ ...searchFields, account_number: e.target.value })}
+                      onKeyDown={(e) => e.key === "Enter" && handleAccountListSearch()}
                     />
                   </div>
-                  <Button
-                    variant="outline"
-                    onClick={() => setSearchDialogOpen(true)}
-                    className="gap-2 bg-transparent"
-                  >
-                    <Search className="h-4 w-4" />
-                    Search
-                  </Button>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium text-muted-foreground">Membership No.</Label>
+                    <Input
+                      placeholder="Enter membership no."
+                      value={searchFields.membership_no}
+                      onChange={(e) => setSearchFields({ ...searchFields, membership_no: e.target.value })}
+                      onKeyDown={(e) => e.key === "Enter" && handleAccountListSearch()}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium text-muted-foreground">Member Name</Label>
+                    <Input
+                      placeholder="Enter name"
+                      value={searchFields.member_name}
+                      onChange={(e) => setSearchFields({ ...searchFields, member_name: e.target.value })}
+                      onKeyDown={(e) => e.key === "Enter" && handleAccountListSearch()}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium text-muted-foreground">Father Name</Label>
+                    <Input
+                      placeholder="Enter father name"
+                      value={searchFields.father_name}
+                      onChange={(e) => setSearchFields({ ...searchFields, father_name: e.target.value })}
+                      onKeyDown={(e) => e.key === "Enter" && handleAccountListSearch()}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium text-muted-foreground">Spouse Name</Label>
+                    <Input
+                      placeholder="Enter spouse name"
+                      value={searchFields.spouse_name}
+                      onChange={(e) => setSearchFields({ ...searchFields, spouse_name: e.target.value })}
+                      onKeyDown={(e) => e.key === "Enter" && handleAccountListSearch()}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium text-muted-foreground">Aadhaar Number</Label>
+                    <Input
+                      placeholder="Enter Aadhaar"
+                      value={searchFields.aadhaar_number}
+                      onChange={(e) => setSearchFields({ ...searchFields, aadhaar_number: e.target.value })}
+                      onKeyDown={(e) => e.key === "Enter" && handleAccountListSearch()}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium text-muted-foreground">Phone No.</Label>
+                    <Input
+                      placeholder="Enter Phone no."
+                      value={searchFields.contact_no}
+                      onChange={(e) => setSearchFields({ ...searchFields, contact_no: e.target.value })}
+                      onKeyDown={(e) => e.key === "Enter" && handleAccountListSearch()}
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <Button onClick={handleAccountListSearch} disabled={isSearchingList} className="w-full gap-2">
+                      <Search className="h-4 w-4" />
+                      {isSearchingList ? "Searching..." : "Search"}
+                    </Button>
+                  </div>
                 </div>
                 {isSearching && (
                   <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
@@ -417,14 +651,20 @@ export default function ViewModifyAccountPage() {
 
             {/* Account Details */}
             {account && (
-              <div className="grid gap-6 lg:grid-cols-3">
+              <div className="space-y-4">
+                <Button variant="outline" size="sm" onClick={handleBackToResults} className="gap-2 bg-transparent">
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Back to results
+                </Button>
+                <div className="grid gap-6 lg:grid-cols-3">
                 {/* Left Column - Main Content */}
                 <div className="space-y-6 lg:col-span-2">
                   <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
                     <TabsList className="grid w-full grid-cols-4">
                       <TabsTrigger value="overview">Account Overview</TabsTrigger>
                       <TabsTrigger value="transactions">Transactions</TabsTrigger>
-                      <TabsTrigger value="member">Member Details</TabsTrigger>
+                      {/* <TabsTrigger value="member">Member Details</TabsTrigger> */}
+                      <TabsTrigger value="nominees">Nominees</TabsTrigger>
                       <TabsTrigger value="scheme">Scheme Details</TabsTrigger>
                     </TabsList>
 
@@ -449,6 +689,9 @@ export default function ViewModifyAccountPage() {
                                 onClick={() => {
                                   setIsEditing(false)
                                   setEditStatus(account.account_status)
+                                  setEditRefNo(account.ref_no || "")
+                                  setEditChequeRequired(!!account.is_cheque_required)
+                                  setEditOperationType(account.operation_type || "SINGLE")
                                 }}
                                 className="bg-transparent"
                               >
@@ -486,9 +729,12 @@ export default function ViewModifyAccountPage() {
                                     </SelectTrigger>
                                     <SelectContent>
                                       <SelectItem value="Active">Active</SelectItem>
+                                      <SelectItem value="Active">Inactive</SelectItem>
                                       <SelectItem value="Dormant">Dormant</SelectItem>
+                                      <SelectItem value="Frozen">Suspended</SelectItem>
                                       <SelectItem value="Frozen">Frozen</SelectItem>
                                       <SelectItem value="Closed">Closed</SelectItem>
+                                      <SelectItem value="Closed">Deceased</SelectItem>
                                     </SelectContent>
                                   </Select>
                                 ) : (
@@ -506,6 +752,73 @@ export default function ViewModifyAccountPage() {
                               <div>
                                 <Label className="text-xs text-muted-foreground">Last Interest Calculated</Label>
                                 <p className="mt-1 text-sm font-medium">{formatDate(account.last_interest_calculated_date)}</p>
+                              </div>
+                              <div>
+                                <Label className="text-xs text-muted-foreground">Operation Type</Label>
+                                {isEditing ? (
+                                  <Select value={editOperationType} onValueChange={setEditOperationType}>
+                                    <SelectTrigger className="mt-1 h-8 w-50">
+                                      <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {OPERATION_TYPES.map((op) => (
+                                        <SelectItem key={op.value} value={op.value}>
+                                          {op.label}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                ) : (
+                                  <p className="mt-1 text-sm font-medium">
+                                    {OPERATION_TYPES.find((op) => op.value === account.operation_type)?.label || account.operation_type || "---"}
+                                  </p>
+                                )}
+                              </div>
+                              {account.operation_type !== "SINGLE" && account.secondary_membership_no && (
+                                <div>
+                                  <Label className="text-xs text-muted-foreground">Secondary Holder</Label>
+                                  <p className="mt-1 text-sm font-medium">
+                                    {account.secondary_holder_name || "---"}{" "}
+                                    <span className="font-mono text-muted-foreground">({account.secondary_membership_no})</span>
+                                  </p>
+                                  {account.secondary_holder_mobile && (
+                                    <p className="text-xs text-muted-foreground">{account.secondary_holder_mobile}</p>
+                                  )}
+                                </div>
+                              )}
+                              <div>
+                                <Label className="text-xs text-muted-foreground">Ledger Folio No</Label>
+                                {isEditing ? (
+                                  <Input
+                                    value={editRefNo}
+                                    onChange={(e) => setEditRefNo(e.target.value)}
+                                    placeholder="Enter ledger folio no."
+                                    className="mt-1 h-8 w-50"
+                                  />
+                                ) : (
+                                  <p className="mt-1 font-mono text-sm font-medium">{account.ref_no || "---"}</p>
+                                )}
+                              </div>
+                              <div>
+                                <Label className="text-xs text-muted-foreground">Cheque Required</Label>
+                                {isEditing ? (
+                                  <div className="mt-1 flex h-8 items-center gap-2">
+                                    <Checkbox
+                                      id="edit-cheque-required"
+                                      checked={editChequeRequired}
+                                      onCheckedChange={(checked) => setEditChequeRequired(checked === true)}
+                                    />
+                                    <Label htmlFor="edit-cheque-required" className="text-sm font-normal cursor-pointer">
+                                      {editChequeRequired ? "Yes" : "No"}
+                                    </Label>
+                                  </div>
+                                ) : (
+                                  <div className="mt-1">
+                                    <Badge variant="outline" className={account.is_cheque_required ? "border-teal-300 text-teal-700" : ""}>
+                                      {account.is_cheque_required ? "Yes" : "No"}
+                                    </Badge>
+                                  </div>
+                                )}
                               </div>
                             </div>
 
@@ -546,7 +859,7 @@ export default function ViewModifyAccountPage() {
                     {/* Transactions Tab */}
                     <TabsContent value="transactions" className="space-y-4 pt-4">
                       {/* Transaction Form */}
-                      <Card>
+                      {/* <Card>
                         <CardHeader>
                           <CardTitle className="text-lg">New Transaction</CardTitle>
                           <CardDescription>Process a deposit or withdrawal on this account</CardDescription>
@@ -582,7 +895,7 @@ export default function ViewModifyAccountPage() {
                                   <Label htmlFor="txn-amount">Amount (INR)</Label>
                                   <Input
                                     id="txn-amount"
-                                    type="number"
+                                    type="amount"
                                     min="0"
                                     step="0.01"
                                     placeholder="Enter amount"
@@ -631,14 +944,14 @@ export default function ViewModifyAccountPage() {
                             </div>
                           )}
                         </CardContent>
-                      </Card>
+                      </Card> */}
 
                       {/* Transaction History */}
                       <Card>
                         <CardHeader className="flex flex-row items-center justify-between">
                           <div>
                             <CardTitle className="text-lg">Transaction History</CardTitle>
-                            <CardDescription>Recent transactions on this account</CardDescription>
+                            <CardDescription>Posted (verified) transactions on this account</CardDescription>
                           </div>
                           <Button
                             variant="outline"
@@ -722,7 +1035,7 @@ export default function ViewModifyAccountPage() {
                     </TabsContent>
 
                     {/* Member Tab */}
-                    <TabsContent value="member" className="space-y-4 pt-4">
+                    {/* <TabsContent value="member" className="space-y-4 pt-4">
                       <Card>
                         <CardHeader>
                           <CardTitle className="text-lg">Member Information</CardTitle>
@@ -780,7 +1093,7 @@ export default function ViewModifyAccountPage() {
                             </div>
                           </div>
 
-                          {/* Address */}
+                          
                           <div className="mt-6 rounded-lg border bg-muted/30 p-4">
                             <h4 className="mb-3 text-sm font-semibold text-foreground">Address</h4>
                             <p className="text-sm text-foreground leading-relaxed">
@@ -789,6 +1102,167 @@ export default function ViewModifyAccountPage() {
                                 .join(", ") || "---"}
                             </p>
                           </div>
+                        </CardContent>
+                      </Card>
+                    </TabsContent> */}
+
+                    {/* Nominees Tab */}
+                    <TabsContent value="nominees" className="space-y-4 pt-4">
+                      <Card>
+                        <CardHeader className="flex flex-row items-center justify-between">
+                          <div>
+                            <CardTitle className="text-lg">Nominee Details</CardTitle>
+                            <CardDescription>Nominees registered against this account (up to {MAX_NOMINEES})</CardDescription>
+                          </div>
+                          {!isEditingNominees ? (
+                            <Button variant="outline" size="sm" onClick={handleEditNomineesStart} className="bg-transparent">
+                              <Edit3 className="mr-2 h-4 w-4" />
+                              Modify
+                            </Button>
+                          ) : (
+                            <div className="flex gap-2">
+                              <Button variant="outline" size="sm" onClick={handleCancelNomineesEdit} className="bg-transparent">
+                                <X className="mr-2 h-4 w-4" />
+                                Cancel
+                              </Button>
+                              <Button size="sm" onClick={handleSaveNominees} disabled={isSavingNominees} className="bg-teal-600 hover:bg-teal-700 text-white">
+                                {isSavingNominees ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                                Save
+                              </Button>
+                            </div>
+                          )}
+                        </CardHeader>
+                        <CardContent className="space-y-4">
+                          {isLoadingNominees ? (
+                            <div className="flex items-center justify-center py-10">
+                              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                            </div>
+                          ) : !isEditingNominees ? (
+                            nominees.length > 0 ? (
+                              <div className="rounded-lg border divide-y">
+                                {nominees.map((n, idx) => (
+                                  <div key={idx} className="flex items-center gap-3 px-3 py-2.5">
+                                    <div className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-100 text-xs font-bold text-teal-700">
+                                      {idx + 1}
+                                    </div>
+                                    <div>
+                                      <p className="text-sm font-medium">{n.name}</p>
+                                      <p className="text-xs text-muted-foreground">
+                                        {n.relation}{n.phone ? ` · Ph ${n.phone}` : ""}{n.percentage ? ` · ${n.percentage}%` : ""}
+                                      </p>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="flex flex-col items-center justify-center py-10 text-center">
+                                <UserPlus className="h-8 w-8 text-muted-foreground/30" />
+                                <p className="mt-2 text-sm text-muted-foreground">No nominees registered for this account.</p>
+                              </div>
+                            )
+                          ) : (
+                            <>
+                              {editNomineeList.length > 0 && (
+                                <div className="rounded-lg border divide-y">
+                                  {editNomineeList.map((n, idx) => (
+                                    <div key={idx} className="flex items-center justify-between px-3 py-2">
+                                      <div className="flex items-center gap-3">
+                                        <div className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-100 text-xs font-bold text-teal-700">
+                                          {idx + 1}
+                                        </div>
+                                        <div>
+                                          <p className="text-sm font-medium">{n.name}</p>
+                                          <p className="text-xs text-muted-foreground">{n.relation}{n.percentage ? ` · ${n.percentage}%` : ""}</p>
+                                          <Input
+                                            type="tel"
+                                            inputMode="numeric"
+                                            maxLength={15}
+                                            value={n.phone ?? ""}
+                                            onChange={(e) => handleEditNomineePhone(idx, e.target.value)}
+                                            placeholder="Phone number"
+                                            aria-label={`Nominee ${idx + 1} phone number`}
+                                            className="mt-1 h-7 w-44 text-xs"
+                                          />
+                                        </div>
+                                      </div>
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className="h-7 w-7 text-muted-foreground hover:text-red-500 hover:bg-red-50"
+                                        onClick={() => handleRemoveDraftNominee(idx)}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </Button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {editNomineeList.length === 0 && (
+                                <p className="text-sm text-muted-foreground">No nominees added yet.</p>
+                              )}
+
+                              {editNomineeList.length < MAX_NOMINEES && (
+                                <div className="rounded-lg border border-dashed border-teal-200 bg-teal-50/30 p-4 space-y-3">
+                                  <p className="text-xs font-medium text-teal-700 flex items-center gap-1.5">
+                                    <UserPlus className="h-3.5 w-3.5" />
+                                    Add Nominee
+                                  </p>
+                                  <div className="grid grid-cols-2 gap-3">
+                                    <div className="space-y-1.5">
+                                      <Label className="text-xs">Nominee Name</Label>
+                                      <Input
+                                        value={draftNomineeName}
+                                        onChange={(e) => setDraftNomineeName(e.target.value)}
+                                        placeholder="Enter nominee name"
+                                        onKeyDown={(e) => e.key === "Enter" && handleAddDraftNominee()}
+                                      />
+                                    </div>
+                                    <div className="space-y-1.5">
+                                      <Label className="text-xs">Relationship</Label>
+                                      <Select value={draftNomineeRelation} onValueChange={setDraftNomineeRelation}>
+                                        <SelectTrigger>
+                                          <SelectValue placeholder="Select relationship" />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                          {NOMINEE_RELATIONS.map((r) => (
+                                            <SelectItem key={r} value={r}>
+                                              {r}
+                                            </SelectItem>
+                                          ))}
+                                        </SelectContent>
+                                      </Select>
+                                    </div>
+                                    <div className="space-y-1.5">
+                                      <Label className="text-xs">Phone Number</Label>
+                                      <Input
+                                        type="tel"
+                                        inputMode="numeric"
+                                        maxLength={15}
+                                        value={draftNomineePhone}
+                                        onChange={(e) => setDraftNomineePhone(e.target.value)}
+                                        placeholder="Enter 10-digit phone number"
+                                        onKeyDown={(e) => e.key === "Enter" && handleAddDraftNominee()}
+                                      />
+                                      {draftNomineePhoneError && <p className="text-xs text-red-600">{draftNomineePhoneError}</p>}
+                                    </div>
+                                  </div>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={handleAddDraftNominee}
+                                    disabled={!draftNomineeName.trim() || !draftNomineeRelation || !!draftNomineePhoneError}
+                                    className="gap-1.5 bg-white border-teal-300 text-teal-700 hover:bg-teal-50 hover:text-teal-800"
+                                  >
+                                    <UserPlus className="h-3.5 w-3.5" />
+                                    Add Nominee
+                                  </Button>
+                                </div>
+                              )}
+
+                              {nomineeError && <p className="text-sm text-red-500">{nomineeError}</p>}
+                            </>
+                          )}
                         </CardContent>
                       </Card>
                     </TabsContent>
@@ -851,7 +1325,7 @@ export default function ViewModifyAccountPage() {
                 {/* Right Column - Quick Info Sidebar */}
                 <div className="space-y-6">
                   {/* Account Quick Info */}
-                  <Card>
+                  {/* <Card>
                     <CardHeader className="pb-3">
                       <div className="flex items-center gap-2">
                         <CreditCard className="h-4 w-4 text-muted-foreground" />
@@ -876,38 +1350,13 @@ export default function ViewModifyAccountPage() {
                         <p className="text-sm font-semibold text-teal-600">{account.interest_rate}% p.a.</p>
                       </div>
                     </CardContent>
-                  </Card>
+                  </Card> */}
 
-                  {/* Member Quick Info */}
-                  <Card>
-                    <CardHeader className="pb-3">
-                      <div className="flex items-center gap-2">
-                        <User className="h-4 w-4 text-muted-foreground" />
-                        <CardTitle className="text-sm font-medium">Member Info</CardTitle>
-                      </div>
-                    </CardHeader>
-                    <CardContent className="space-y-4">
-                      <div>
-                        <p className="text-xs text-muted-foreground">Name</p>
-                        <p className="text-sm font-semibold">{account.full_name}</p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted-foreground">Membership No</p>
-                        <p className="font-mono text-sm font-semibold">{account.membership_no}</p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted-foreground">Type</p>
-                        <Badge variant="outline">{account.member_type}</Badge>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted-foreground">Mobile</p>
-                        <p className="text-sm font-medium">{account.mobile_no || "---"}</p>
-                      </div>
-                    </CardContent>
-                  </Card>
+                  {/* Member Summary — shared card and View Member Details popup */}
+                  <MemberSummaryCard memberInfo={summaryMember} />
 
                   {/* Scheme Quick Info */}
-                  <Card>
+                  {/* <Card>
                     <CardHeader className="pb-3">
                       <div className="flex items-center gap-2">
                         <Banknote className="h-4 w-4 text-muted-foreground" />
@@ -928,204 +1377,135 @@ export default function ViewModifyAccountPage() {
                         <p className="text-sm font-medium">{account.interest_frequency || "---"}</p>
                       </div>
                     </CardContent>
-                  </Card>
+                  </Card> */}
+                </div>
                 </div>
               </div>
             )}
 
-            {/* Empty State when no account is searched */}
-            {!account && !isSearching && !searchError && (
-              <div className="flex flex-col items-center justify-center py-20 text-center">
-                <div className="rounded-full bg-muted p-6">
-                  <Search className="h-10 w-10 text-muted-foreground" />
-                </div>
-                <h3 className="mt-4 text-lg font-semibold text-foreground">Search for an Account</h3>
-                <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                  Enter a savings account number above to view and modify account details, member information, and scheme configuration.
-                </p>
-              </div>
-            )}
-
-            {/* Account Search Dialog */}
-            <Dialog open={searchDialogOpen} onOpenChange={setSearchDialogOpen}>
-              <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
-                <DialogHeader>
-                  <DialogTitle className="flex items-center gap-2">
-                    <Users className="h-5 w-5 text-teal-600" />
-                    Search Savings Account
-                  </DialogTitle>
-                  <DialogDescription>
-                    Search for a savings account using one or more criteria below
-                  </DialogDescription>
-                </DialogHeader>
-
-                {/* Search Criteria */}
-                <div className="grid grid-cols-2 gap-4 py-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="popup-member-no" className="text-xs">Member Number</Label>
-                    <Input
-                      id="popup-member-no"
-                      placeholder="Enter member number"
-                      value={searchMemberNo}
-                      onChange={(e) => setSearchMemberNo(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="popup-member-name" className="text-xs">Member Name</Label>
-                    <Input
-                      id="popup-member-name"
-                      placeholder="Enter member name"
-                      value={searchMemberName}
-                      onChange={(e) => setSearchMemberName(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="popup-father-name" className="text-xs">Father{"'"}s Name</Label>
-                    <Input
-                      id="popup-father-name"
-                      placeholder="Enter father's name"
-                      value={searchFatherName}
-                      onChange={(e) => setSearchFatherName(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="popup-aadhaar" className="text-xs">Aadhaar Number</Label>
-                    <Input
-                      id="popup-aadhaar"
-                      placeholder="Enter Aadhaar number"
-                      value={searchAadhaar}
-                      onChange={(e) => setSearchAadhaar(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                  <div className="space-y-1.5 col-span-2 sm:col-span-1">
-                    <Label htmlFor="popup-contact" className="text-xs">Contact No</Label>
-                    <Input
-                      id="popup-contact"
-                      placeholder="Enter contact number"
-                      value={searchContact}
-                      onChange={(e) => setSearchContact(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setSearchMemberNo("")
-                      setSearchMemberName("")
-                      setSearchFatherName("")
-                      setSearchAadhaar("")
-                      setSearchContact("")
-                      setSearchResults([])
-                    }}
-                    className="gap-1.5 bg-transparent text-xs"
-                  >
-                    <X className="h-3 w-3" />
-                    Clear
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={handlePopupSearch}
-                    disabled={isPopupSearching || (!searchMemberNo.trim() && !searchMemberName.trim() && !searchFatherName.trim() && !searchAadhaar.trim() && !searchContact.trim())}
-                    className="gap-2 bg-teal-600 hover:bg-teal-700 text-white"
-                  >
-                    {isPopupSearching ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Search className="h-3.5 w-3.5" />
-                    )}
-                    Search
-                  </Button>
-                </div>
-
-                {/* Results */}
-                <div className="flex-1 overflow-auto border rounded-lg min-h-0">
-                  {isPopupSearching ? (
-                    <div className="flex items-center justify-center py-12">
-                      <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-                      <span className="ml-2 text-sm text-muted-foreground">Searching accounts...</span>
+            {/* Search Results */}
+            {!account && (
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">
+                    {hasSearched ? `Search Results (${searchResults.length})` : "Account Results"}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {isSearchingList ? (
+                    <div className="flex items-center justify-center py-16">
+                      <div className="text-center">
+                        <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+                        <p className="text-sm text-muted-foreground">Searching accounts...</p>
+                      </div>
+                    </div>
+                  ) : hasSearched && searchResults.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center py-16 text-center">
+                      <Search className="mb-3 h-10 w-10 text-muted-foreground/30" />
+                      <p className="text-base font-medium text-muted-foreground">No accounts found</p>
+                      <p className="mt-1 text-sm text-muted-foreground/70">
+                        Try adjusting your search criteria
+                      </p>
                     </div>
                   ) : searchResults.length > 0 ? (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead className="text-xs">Account No</TableHead>
-                          <TableHead className="text-xs">Member Name</TableHead>
-                          <TableHead className="text-xs">Member No</TableHead>
-                          <TableHead className="text-xs">Scheme</TableHead>
-                          <TableHead className="text-xs">Balance</TableHead>
-                          <TableHead className="text-xs">Status</TableHead>
-                          <TableHead className="text-xs w-20">Action</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {searchResults.map((result) => (
-                          <TableRow
-                            key={result.account_number}
-                            className="cursor-pointer hover:bg-teal-50/50 dark:hover:bg-teal-950/20"
-                            onClick={() => handleSelectAccount(result)}
-                          >
-                            <TableCell className="font-mono text-xs font-medium">{result.account_number}</TableCell>
-                            <TableCell className="text-xs font-medium">{result.full_name}</TableCell>
-                            <TableCell className="font-mono text-xs text-muted-foreground">{result.membership_no}</TableCell>
-                            <TableCell className="text-xs text-muted-foreground">{result.scheme_name}</TableCell>
-                            <TableCell className="text-xs font-medium">
-                              {`\u20B9${Number(result.available_balance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`}
-                            </TableCell>
-                            <TableCell>
-                              <Badge className={`text-[10px] ${
-                                result.account_status?.toLowerCase() === "active"
-                                  ? "bg-teal-100 text-teal-700"
-                                  : result.account_status?.toLowerCase() === "closed"
-                                    ? "bg-red-100 text-red-700"
-                                    : "bg-amber-100 text-amber-700"
-                              }`}>
-                                {result.account_status}
-                              </Badge>
-                            </TableCell>
-                            <TableCell>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 text-xs text-teal-600 hover:text-teal-700 hover:bg-teal-50"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  handleSelectAccount(result)
-                                }}
-                              >
-                                Select
-                              </Button>
-                            </TableCell>
+                    <div className="overflow-x-auto rounded-md border">
+                      <Table>
+                        <TableHeader>
+                          <TableRow className="bg-muted/50">
+                            <TableHead className="font-semibold">Account No</TableHead>
+                            <TableHead className="font-semibold">Member Name</TableHead>
+                            <TableHead className="font-semibold">Father's Name</TableHead>
+                            <TableHead className="font-semibold">Spouse's Name</TableHead>
+                            <TableHead className="font-semibold">Phone Number</TableHead>
+                            <TableHead className="font-semibold">Aadhaar Number</TableHead>
+                            <TableHead className="font-semibold">Member No</TableHead>
+                            <TableHead className="font-semibold">Scheme</TableHead>
+                            <TableHead className="text-right font-semibold">Balance</TableHead>
+                            <TableHead className="font-semibold">Status</TableHead>
                           </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
+                        </TableHeader>
+                        <TableBody>
+                          {paginatedResults.map((result) => (
+                            <TableRow
+                              key={result.account_number}
+                              className="cursor-pointer hover:bg-muted/50 transition-colors"
+                              onClick={() => handleSelectAccount(result)}
+                            >
+                              <TableCell className="font-mono text-sm font-medium">{result.account_number}</TableCell>
+                              <TableCell>
+                                <div className="font-medium">{result.full_name}</div>
+                              </TableCell>
+                              <TableCell className="text-sm text-muted-foreground">{result.father_name || "---"}</TableCell>
+                              <TableCell className="text-sm text-muted-foreground">{result.spouse_name || "---"}</TableCell>
+                              <TableCell className="text-sm text-muted-foreground">{result.mobile_no || "---"}</TableCell>
+                              <TableCell className="font-mono text-sm text-muted-foreground">{result.aadhaar_no?.trim() || "---"}</TableCell>
+                              <TableCell className="font-mono text-sm">{result.membership_no}</TableCell>
+                              <TableCell className="text-sm text-muted-foreground">{result.scheme_name}</TableCell>
+                              <TableCell className="text-right font-mono text-sm font-semibold">
+                                {formatCurrency(result.available_balance)}
+                              </TableCell>
+                              <TableCell>
+                                <Badge className={getStatusColor(result.account_status)}>
+                                  {result.account_status}
+                                </Badge>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                      <div className="flex items-center justify-between border-t pt-4 mt-2">
+                        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                          <span>Rows per page:</span>
+                          <Select
+                            value={String(pageSize)}
+                            onValueChange={(v) => {
+                              setPageSize(Number(v))
+                              setPage(1)
+                            }}
+                          >
+                            <SelectTrigger className="h-8 w-20">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="10">10</SelectItem>
+                              <SelectItem value="20">20</SelectItem>
+                              <SelectItem value="50">50</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <span className="ml-2">
+                            {searchResults.length === 0
+                              ? "No records"
+                              : `${(page - 1) * pageSize + 1}\u2013${Math.min(page * pageSize, searchResults.length)} of ${searchResults.length}`}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setPage(1)} disabled={page === 1}>
+                            <ChevronsLeft className="h-4 w-4" />
+                          </Button>
+                          <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setPage((p) => p - 1)} disabled={page === 1}>
+                            <ChevronLeft className="h-4 w-4" />
+                          </Button>
+                          <span className="px-3 text-sm">Page {page} of {totalPages}</span>
+                          <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setPage((p) => p + 1)} disabled={page >= totalPages}>
+                            <ChevronRight className="h-4 w-4" />
+                          </Button>
+                          <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setPage(totalPages)} disabled={page >= totalPages}>
+                            <ChevronsRight className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
                   ) : (
-                    <div className="flex flex-col items-center justify-center py-12 text-center">
-                      <CreditCard className="h-8 w-8 text-muted-foreground/30" />
-                      <p className="mt-2 text-sm text-muted-foreground">
-                        {searchMemberNo || searchMemberName || searchFatherName || searchAadhaar || searchContact
-                          ? "No accounts found. Try different search criteria."
-                          : "Enter search criteria and click Search to find accounts."}
+                    <div className="flex flex-col items-center justify-center py-16 text-center">
+                      <Search className="mb-3 h-10 w-10 text-muted-foreground/20" />
+                      <p className="text-sm text-muted-foreground">
+                        Search by account number, membership number, name, father name, Aadhaar, or contact number
                       </p>
                     </div>
                   )}
-                </div>
-
-                {searchResults.length > 0 && (
-                  <p className="text-xs text-muted-foreground text-right">
-                    {searchResults.length} result{searchResults.length !== 1 ? "s" : ""} found
-                  </p>
-                )}
-              </DialogContent>
-            </Dialog>
+                </CardContent>
+              </Card>
+            )}
 
             {/* Success Dialog */}
             <AlertDialog open={successOpen} onOpenChange={setSuccessOpen}>

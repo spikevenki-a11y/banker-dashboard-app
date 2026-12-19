@@ -1,23 +1,28 @@
 import { NextResponse } from "next/server"
-import { cookies } from "next/headers"
 import pool from "@/lib/connection/db"
+import { getSession } from "@/lib/auth/session"
 
 export async function POST(req: Request) {
-  const c = (await cookies()).get("banker_session")
-  if (!c) {
+  const session = await getSession()
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
   try {
-    const session = JSON.parse(c.value)
     const branchId = session.branch
     const body = await req.json()
-    const { memberNumber, memberName, fatherName, aadhaarNumber, contactNo } = body
+    const { accountNumber, memberNumber, memberName, fatherName, spouseName, ledgerFolioNumber, aadhaarNumber, contactNo } = body
 
     // Build dynamic query conditions
     const conditions: string[] = ["sa.branch_id = $1"]
     const values: (string | number)[] = [branchId]
     let paramIndex = 2
+
+    if (accountNumber?.trim()) {
+      conditions.push(`sa.account_number ILIKE $${paramIndex}`)
+      values.push(`%${accountNumber.trim()}%`)
+      paramIndex++
+    }
 
     if (memberNumber?.trim()) {
       conditions.push(`CAST(m.membership_no AS TEXT) ILIKE $${paramIndex}`)
@@ -34,6 +39,18 @@ export async function POST(req: Request) {
     if (fatherName?.trim()) {
       conditions.push(`c.father_name ILIKE $${paramIndex}`)
       values.push(`%${fatherName.trim()}%`)
+      paramIndex++
+    }
+
+    if (spouseName?.trim()) {
+      conditions.push(`c.spouse_name ILIKE $${paramIndex}`)
+      values.push(`%${spouseName.trim()}%`)
+      paramIndex++
+    }
+
+    if (ledgerFolioNumber?.trim()) {
+      conditions.push(`sa.ref_no ILIKE $${paramIndex}`)
+      values.push(`%${ledgerFolioNumber.trim()}%`)
       paramIndex++
     }
 
@@ -64,6 +81,7 @@ export async function POST(req: Request) {
         m.membership_no,
         c.full_name,
         c.father_name,
+        c.spouse_name,
         c.mobile_no,
         ck.aadhaar_no
       FROM savings_accounts sa

@@ -1,11 +1,13 @@
 "use client";
 
+import { formatDate } from "@/lib/date-format"
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Loader2, ArrowLeft } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { formatCurrency } from "@/lib/number-format"
 
 interface SundryDebtorsAccount {
   id: string;
@@ -143,7 +145,7 @@ export default function ViewAccount({
                 Opening Balance
               </p>
               <p className="text-lg font-semibold">
-                ₹{openingBalance.toFixed(2)}
+                {formatCurrency(openingBalance)}
               </p>
             </div>
 
@@ -152,7 +154,7 @@ export default function ViewAccount({
                 Current Balance
               </p>
               <p className="text-2xl font-bold">
-                ₹{currentBalance.toFixed(2)}
+                {formatCurrency(currentBalance)}
               </p>
             </div>
           </div>
@@ -170,7 +172,7 @@ export default function ViewAccount({
                     }`}
                   >
                     {balanceChange >= 0 ? "+" : ""}
-                    ₹{balanceChange.toFixed(2)}
+                    {formatCurrency(balanceChange)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
@@ -201,7 +203,7 @@ export default function ViewAccount({
 
           <div className="space-y-2 border-t pt-4">
             <p className="text-xs text-muted-foreground">
-              Created on {new Date(account.created_at).toLocaleDateString()}
+              Created on {formatDate(account.created_at)}
             </p>
             <p className="text-xs text-muted-foreground">
               Branch ID: {account.branch_id}

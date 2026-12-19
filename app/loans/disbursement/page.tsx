@@ -1,5 +1,6 @@
 "use client"
 
+import { formatDate } from "@/lib/date-format"
 import { useState, useEffect, useCallback } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
@@ -42,28 +43,37 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  ArrowLeft,
-  Loader2,
-  CheckCircle2,
-  Wallet,
-  CreditCard,
-  Search,
-  User,
-  Phone,
-  Calendar,
-  IndianRupee,
-  Percent,
-  Clock,
-  Banknote,
-  Building2,
-  RefreshCw,
-  ChevronRight,
-  AlertCircle,
-  Receipt,
-  FileText,
-} from "lucide-react"
+import { ArrowLeft, Loader2, CheckCircle2, Wallet, CreditCard, Search, Calendar, IndianRupee, Banknote, Building2, RefreshCw, ChevronRight, AlertCircle, Receipt, FileText, Home } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { APPRAISER_ACCOUNT_TYPES } from "@/lib/appraiser-history"
+import { APPRAISER_SHARE_PERCENT, INCOME_SHARE_PERCENT, splitAppraiserCharge } from "@/lib/appraiser-account"
+import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
+import { formatCurrency } from "@/lib/number-format"
+
+type LoanAppraiser = {
+  appraiser_id: number
+  appraiser_code: string
+  appraiser_name: string
+  account_number: string | null
+  account_type: string | null
+  income_account_code: string | null
+  income_account_name: string | null
+}
+
+// Returns the reason the appraiser cannot receive the charge, or "" when the account is usable
+function getAppraiserAccountError(appraiser: LoanAppraiser | undefined) {
+  if (!appraiser) return "Select the appraiser to receive the appraiser charge"
+  if (!appraiser.account_number || !appraiser.account_type) {
+    return `No account is configured for appraiser ${appraiser.appraiser_name}. Update it in Settings > Management > Manage Appraiser Details.`
+  }
+  if (!APPRAISER_ACCOUNT_TYPES.some((t) => t.value === appraiser.account_type)) {
+    return `Account type ${appraiser.account_type} is not supported for appraiser ${appraiser.appraiser_name}. Update it in Settings > Management > Manage Appraiser Details.`
+  }
+  if (!appraiser.income_account_code) {
+    return `No income account is configured for appraiser ${appraiser.appraiser_name}. Update it in Settings > Management > Manage Appraiser Details.`
+  }
+  return ""
+}
 
 type SanctionedLoan = {
   id: string
@@ -74,6 +84,7 @@ type SanctionedLoan = {
   mobile_no: string
   aadhaar_no: string
   scheme_name: string
+  scheme_id: number
   loan_type: string
   applied_loan_amount: number
   sanctioned_amount: number
@@ -82,10 +93,25 @@ type SanctionedLoan = {
   emi_amount: number
   sanction_date: string
   application_status: string
+  appraiser_charge_allowed: boolean
+  appraiser_charge_code: string | null
+  scheme_appraiser_name: string | null
+  appraiser_amount_receive_account_number: string | null
 }
 
-function formatCurrency(val: number | string) {
-  return `₹${Number(val).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+type PaymentMode = "CASH" | "TRANSFER" | "DEFAULT_TRANSFER"
+
+type MemberSavingsAccount = {
+  account_number: string
+  available_balance: number
+  account_status: string
+  scheme_name: string
+}
+
+const PAYMENT_MODE_LABELS: Record<PaymentMode, string> = {
+  CASH: "CASH",
+  TRANSFER: "TRANSFER",
+  DEFAULT_TRANSFER: "DEFAULT TRANSFER",
 }
 
 export default function LoanDisbursementPage() {
@@ -105,16 +131,35 @@ export default function LoanDisbursementPage() {
   const [refreshing, setRefreshing] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
   const [selectedLoan, setSelectedLoan] = useState<SanctionedLoan | null>(null)
+  // Member Summary card (shared with other modules); the loan's member details show until loaded
+  const summaryMember = useMemberSummary(selectedLoan?.membership_no, selectedLoan ? {
+    full_name: selectedLoan.member_name,
+    mobile_no: selectedLoan.mobile_no,
+    aadhaar_no: selectedLoan.aadhaar_no,
+  } : undefined)
 
   // Disbursement form
   const [disbursementAmount, setDisbursementAmount] = useState("")
-  const [disbursementMode, setDisbursementMode] = useState<"CASH" | "TRANSFER">("CASH")
+  const [disbursementMode, setDisbursementMode] = useState<PaymentMode>("CASH")
   const [narration, setNarration] = useState("")
 
   // Batch selection for Transfer mode
   const [selectedBatch, setSelectedBatch] = useState<number>(0)
   const [isBatchPopupOpen, setIsBatchPopupOpen] = useState(false)
   const [incompleteBatches, setIncompleteBatches] = useState<any[]>([])
+
+  // Member savings accounts for Default Transfer mode
+  const [savingsAccounts, setSavingsAccounts] = useState<MemberSavingsAccount[]>([])
+  const [selectedSavingsAccount, setSelectedSavingsAccount] = useState("")
+  const [isLoadingSavings, setIsLoadingSavings] = useState(false)
+  const [savingsError, setSavingsError] = useState("")
+
+  // Appraiser charge
+  const [appraiserCharge, setAppraiserCharge] = useState({
+    appraiser_id: "", appraiser_name: "", charge_amount: "", charge_date: "", invoice_no: "", charge_remarks: "", payment_mode: "CASH",
+  })
+  const [appraisers, setAppraisers] = useState<LoanAppraiser[]>([])
+  const ac = (key: string, value: string) => setAppraiserCharge((prev) => ({ ...prev, [key]: value }))
 
   // Submit state
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -129,6 +174,19 @@ export default function LoanDisbursementPage() {
       .then((r) => r.json())
       .then(setIdentity)
   }, [])
+
+  // Fetch active appraisers (Settings → Management → Manage Appraiser Details)
+  useEffect(() => {
+    fetch("/api/settings/appraisers?status=ACTIVE", { credentials: "include" })
+      .then((r) => r.json())
+      .then((data) => setAppraisers(data.appraisers || []))
+      .catch(() => {/* silent */})
+  }, [])
+
+  const selectedAppraiser = appraisers.find((a) => String(a.appraiser_id) === appraiserCharge.appraiser_id)
+  const hasAppraiserCharge = !!selectedLoan?.appraiser_charge_allowed && Number(appraiserCharge.charge_amount) > 0
+  const appraiserAccountError = hasAppraiserCharge ? getAppraiserAccountError(selectedAppraiser) : ""
+  const chargeSplit = hasAppraiserCharge ? splitAppraiserCharge(Number(appraiserCharge.charge_amount)) : null
 
   // Fetch sanctioned loans
   const fetchSanctionedLoans = useCallback(async () => {
@@ -148,6 +206,7 @@ export default function LoanDisbursementPage() {
         mobile_no: app.mobile_no || '',
         aadhaar_no: app.aadhaar_no || '',
         scheme_name: app.scheme_name,
+        scheme_id: app.scheme_id,
         loan_type: app.loan_type || 'Term Loan',
         applied_loan_amount: parseFloat(app.applied_loan_amount) || 0,
         sanctioned_amount: parseFloat(app.sanctioned_amount) || 0,
@@ -155,7 +214,11 @@ export default function LoanDisbursementPage() {
         tenure_months: parseInt(app.sanctioned_tenure) || 0,
         emi_amount: parseFloat(app.emi_amount) || 0,
         sanction_date: app.sanction_date,
-        application_status: app.application_status
+        application_status: app.application_status,
+        appraiser_charge_allowed: app.appraiser_charge_allowed || false,
+        appraiser_charge_code: app.appraiser_charge_code || null,
+        scheme_appraiser_name: app.scheme_appraiser_name || null,
+        appraiser_amount_receive_account_number: app.appraiser_amount_receive_account_number || null,
       }))
 
       setSanctionedLoans(formatted)
@@ -179,6 +242,64 @@ export default function LoanDisbursementPage() {
     fetchSanctionedLoans()
   }, [fetchSanctionedLoans])
 
+  // Auto-calculate appraiser charge from slab when disbursement amount changes
+  useEffect(() => {
+    if (!selectedLoan?.appraiser_charge_allowed || !selectedLoan?.appraiser_charge_code || !disbursementAmount) return
+    const amount = Number(disbursementAmount)
+    if (!amount || amount <= 0) return
+    fetch(
+      `/api/loans/appraiser-charge?loan_amount=${amount}&appraisal_master_id=${selectedLoan.appraiser_charge_code}`,
+      { credentials: "include" }
+    )
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.charge_amount !== null && data.charge_amount !== undefined) {
+          setAppraiserCharge((prev) => ({ ...prev, charge_amount: String(data.charge_amount) }))
+        }
+      })
+      .catch(() => {/* silent */})
+  }, [disbursementAmount, selectedLoan])
+
+  // Load member's active savings accounts when Default Transfer is selected
+  useEffect(() => {
+    setSavingsAccounts([])
+    setSelectedSavingsAccount("")
+    setSavingsError("")
+    if (disbursementMode !== "DEFAULT_TRANSFER" || !selectedLoan?.membership_no) return
+
+    let cancelled = false
+    setIsLoadingSavings(true)
+    fetch(`/api/savings/by-member?membership_no=${encodeURIComponent(selectedLoan.membership_no)}`, {
+      credentials: "include",
+    })
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return
+        if (data.error) throw new Error(data.error)
+        const active: MemberSavingsAccount[] = (data.accounts || [])
+          .filter((a: any) => String(a.account_status).toUpperCase() === "ACTIVE")
+          .map((a: any) => ({
+            account_number: String(a.account_number),
+            available_balance: Number(a.available_balance) || 0,
+            account_status: a.account_status,
+            scheme_name: a.scheme_name,
+          }))
+        setSavingsAccounts(active)
+        if (active.length === 1) setSelectedSavingsAccount(active[0].account_number)
+        if (active.length === 0) setSavingsError("No active savings account found for this member")
+      })
+      .catch((err: any) => {
+        if (!cancelled) setSavingsError(err.message || "Failed to load savings accounts")
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingSavings(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [disbursementMode, selectedLoan])
+
   // Select loan for disbursement
   const selectLoanForDisbursement = (loan: SanctionedLoan) => {
     setSelectedLoan(loan)
@@ -187,6 +308,20 @@ export default function LoanDisbursementPage() {
     setNarration("")
     setSelectedBatch(0)
     setFormError("")
+    setAppraiserCharge({
+      appraiser_id: "", appraiser_name: loan.scheme_appraiser_name || "",
+      charge_amount: "", charge_date: "", invoice_no: "", charge_remarks: "", payment_mode: "CASH",
+    })
+
+    // Preselect the appraiser recorded on the loan's gold security
+    if (loan.appraiser_charge_allowed) {
+      fetch(`/api/loans/disbursement?loan_application_id=${loan.loan_application_id}`, { credentials: "include" })
+        .then((r) => r.json())
+        .then((data) => {
+          if (data.appraiser_id) setAppraiserCharge((prev) => ({ ...prev, appraiser_id: String(data.appraiser_id) }))
+        })
+        .catch(() => {/* silent */})
+    }
   }
 
   // Load incomplete batches for transfer mode
@@ -205,6 +340,20 @@ export default function LoanDisbursementPage() {
       setIncompleteBatches([])
     }
   }
+
+  // Inline validation for the Disbursement Amount field
+  const getAmountError = (): string => {
+    if (!selectedLoan || disbursementAmount.trim() === "") return ""
+    const amount = parseFloat(disbursementAmount)
+    if (isNaN(amount)) return "Please enter a valid disbursement amount"
+    if (amount < 0) return "Disbursement amount cannot be negative"
+    if (amount === 0) return "Disbursement amount must be greater than zero"
+    if (amount > selectedLoan.sanctioned_amount) {
+      return `Disbursement amount cannot exceed sanctioned amount (${formatCurrency(selectedLoan.sanctioned_amount)})`
+    }
+    return ""
+  }
+  const amountError = getAmountError()
 
   // Validate form
   const validateForm = (): boolean => {
@@ -231,6 +380,16 @@ export default function LoanDisbursementPage() {
       return false
     }
 
+    if (disbursementMode === "DEFAULT_TRANSFER" && !selectedSavingsAccount) {
+      setFormError(savingsError || "Please select a savings account for Default Transfer")
+      return false
+    }
+
+    if (appraiserAccountError) {
+      setFormError(appraiserAccountError)
+      return false
+    }
+
     return true
   }
 
@@ -250,7 +409,17 @@ export default function LoanDisbursementPage() {
           disbursement_amount: parseFloat(disbursementAmount),
           disbursement_mode: disbursementMode,
           narration: narration || "Loan Disbursement",
-          selectedBatch: selectedBatch
+          selectedBatch: selectedBatch,
+          savings_account_no: disbursementMode === "DEFAULT_TRANSFER" ? selectedSavingsAccount : null,
+          appraiser_charge: hasAppraiserCharge ? {
+            appraiser_id: Number(appraiserCharge.appraiser_id),
+            appraiser_name: selectedAppraiser?.appraiser_name || null,
+            charge_amount: Number(appraiserCharge.charge_amount),
+            charge_date: appraiserCharge.charge_date || null,
+            invoice_no: appraiserCharge.invoice_no || null,
+            charge_remarks: appraiserCharge.charge_remarks || null,
+            payment_mode: appraiserCharge.payment_mode,
+          } : null,
         })
       })
 
@@ -260,10 +429,21 @@ export default function LoanDisbursementPage() {
 
       setSuccessMessage(
         `Loan disbursed successfully!\n\n` +
-        `Loan Account: ${data.loan_account_no}\n` +
+        `Account No : ${data.loan_account_no}\n` +
         `Amount: ${formatCurrency(parseFloat(disbursementAmount))}\n` +
-        `EMI Amount: ${formatCurrency(data.emi_amount)}\n` +
-        `Total EMIs: ${data.total_installments}\n` +
+        (data.savings_account_no
+          ? `Credited to Savings A/c: ${data.savings_account_no}\nBatch ID: ${data.batch_id}\n`
+          : "") +
+        (data.batch_open
+          ? `Posted to GL Batch ${data.batch_id}. Post the credit entry to complete this batch.\n`
+          : "") +
+        (data.appraiser_charge_split
+          ? `Appraiser charge ${formatCurrency(data.appraiser_charge_split.total)}:\n` +
+            `  ${APPRAISER_SHARE_PERCENT}% ${formatCurrency(data.appraiser_charge_split.appraiser_share)} → Appraiser A/c ${data.appraiser_account_no}\n` +
+            `  ${INCOME_SHARE_PERCENT}% ${formatCurrency(data.appraiser_charge_split.income_share)} → Income A/c ${data.appraiser_charge_split.income_account_code}\n`
+          : "") +
+        // `Monthly EMI: ${formatCurrency(data.emi_amount)}\n` +
+        // `Total EMIs: ${data.total_installments}\n` +
         `Voucher No: ${data.voucher_no}`
       )
       setSuccessOpen(true)
@@ -300,6 +480,7 @@ export default function LoanDisbursementPage() {
     setNarration("")
     setSelectedBatch(0)
     setFormError("")
+    setAppraiserCharge({ appraiser_id: "", appraiser_name: "", charge_amount: "", charge_date: "", invoice_no: "", charge_remarks: "", payment_mode: "CASH" })
   }
 
   return (
@@ -407,42 +588,24 @@ export default function LoanDisbursementPage() {
               </Card>
             ) : (
               <div className="space-y-4">
+                {/* Member Summary — the standard card (photo, signature, View Member Details) */}
+                <MemberSummaryCard memberInfo={summaryMember} />
+
                 {/* Loan Details Card */}
                 <Card>
                   <CardHeader className="pb-3">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <CardTitle className="flex items-center gap-2 text-xl">
-                          <User className="h-5 w-5 text-primary" />
-                          {selectedLoan.member_name}
-                        </CardTitle>
-                        <CardDescription className="mt-1">
-                          Reference: {selectedLoan.reference_no} | Membership: {selectedLoan.membership_no}
-                        </CardDescription>
-                      </div>
-                      <Badge className="bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-400">
-                        <CheckCircle2 className="mr-1 h-3 w-3" />
-                        Sanctioned
-                      </Badge>
-                    </div>
+                    {/* Member name, photo & signature are in the Member Summary card above */}
+                    <CardTitle className="flex items-center gap-2 text-xl">
+                      <FileText className="h-5 w-5 text-primary" />
+                      Loan Details
+                    </CardTitle>
+                    <CardDescription className="mt-1">
+                      Reference: {selectedLoan.reference_no} | Membership: {selectedLoan.membership_no}
+                    </CardDescription>
                   </CardHeader>
                   <CardContent>
-                    {/* Member Info */}
-                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                      <div className="rounded-lg border p-3 bg-muted/30">
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                          <Phone className="h-3 w-3" />
-                          Mobile
-                        </div>
-                        <p className="mt-1 font-medium">{selectedLoan.mobile_no || "N/A"}</p>
-                      </div>
-                      <div className="rounded-lg border p-3 bg-muted/30">
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                          <CreditCard className="h-3 w-3" />
-                          Aadhaar
-                        </div>
-                        <p className="mt-1 font-medium">{selectedLoan.aadhaar_no ? `XXXX-XXXX-${selectedLoan.aadhaar_no.slice(-4)}` : "N/A"}</p>
-                      </div>
+                    {/* Loan scheme (member details are in the Member Summary card) */}
+                    <div className="grid gap-4 sm:grid-cols-2">
                       <div className="rounded-lg border p-3 bg-muted/30">
                         <div className="flex items-center gap-2 text-xs text-muted-foreground">
                           <Building2 className="h-3 w-3" />
@@ -473,10 +636,10 @@ export default function LoanDisbursementPage() {
                         <p className="text-xs text-muted-foreground">Tenure</p>
                         <p className="mt-1 text-lg font-semibold">{selectedLoan.tenure_months} months</p>
                       </div>
-                      <div className="rounded-lg border-2 border-primary/20 p-3 bg-primary/5">
+                      {/* <div className="rounded-lg border-2 border-primary/20 p-3 bg-primary/5">
                         <p className="text-xs text-muted-foreground">Monthly EMI</p>
                         <p className="mt-1 text-xl font-bold text-primary">{formatCurrency(selectedLoan.emi_amount)}</p>
-                      </div>
+                      </div> */}
                     </div>
 
                     {/* Applied vs Sanctioned */}
@@ -492,7 +655,7 @@ export default function LoanDisbursementPage() {
                     {selectedLoan.sanction_date && (
                       <div className="mt-4 flex items-center gap-2 text-sm text-muted-foreground">
                         <Calendar className="h-4 w-4" />
-                        Sanctioned on: {new Date(selectedLoan.sanction_date).toLocaleDateString("en-IN")}
+                        Sanctioned on: {formatDate(selectedLoan.sanction_date)}
                       </div>
                     )}
                   </CardContent>
@@ -520,7 +683,7 @@ export default function LoanDisbursementPage() {
                         <div className="space-y-2">
                           <Label>Transaction Date</Label>
                           <div className="rounded-md border border-input bg-muted/50 px-3 py-2 text-sm">
-                            {identity?.businessDate || "Loading..."}
+                            {formatDate(identity?.businessDate, "Loading...")}
                           </div>
                         </div>
                       </div>
@@ -533,22 +696,29 @@ export default function LoanDisbursementPage() {
                             <IndianRupee className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                             <Input
                               id="disbursement-amount"
-                              type="number"
+                              type="amount"
                               placeholder="Enter amount"
+                              min="0"
+                              max={selectedLoan.sanctioned_amount}
                               value={disbursementAmount}
                               onChange={(e) => setDisbursementAmount(e.target.value)}
-                              className="pl-9"
+                              aria-invalid={!!amountError}
+                              className={`pl-9 ${amountError ? "border-red-500 focus-visible:ring-red-500" : ""}`}
                             />
                           </div>
-                          <p className="text-xs text-muted-foreground">
-                            Max: {formatCurrency(selectedLoan.sanctioned_amount)}
-                          </p>
+                          {amountError ? (
+                            <p className="text-xs text-red-500">{amountError}</p>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              Max: {formatCurrency(selectedLoan.sanctioned_amount)}
+                            </p>
+                          )}
                         </div>
                         <div className="space-y-2">
                           <Label htmlFor="payment-mode">Payment Mode *</Label>
                           <Select 
                             value={disbursementMode} 
-                            onValueChange={(v) => setDisbursementMode(v as "CASH" | "TRANSFER")}
+                            onValueChange={(v) => setDisbursementMode(v as PaymentMode)}
                           >
                             <SelectTrigger id="payment-mode">
                               <SelectValue placeholder="Select mode" />
@@ -564,6 +734,12 @@ export default function LoanDisbursementPage() {
                                 <div className="flex items-center gap-2">
                                   <Building2 className="h-4 w-4" />
                                   Bank Transfer
+                                </div>
+                              </SelectItem>
+                              <SelectItem value="DEFAULT_TRANSFER">
+                                <div className="flex items-center gap-2">
+                                  <Wallet className="h-4 w-4" />
+                                  Default Transfer
                                 </div>
                               </SelectItem>
                             </SelectContent>
@@ -586,6 +762,43 @@ export default function LoanDisbursementPage() {
                               Select Batch
                             </Button>
                           </div>
+                        </div>
+                      )}
+
+                      {/* Conditional: Destination savings account for Default Transfer */}
+                      {disbursementMode === "DEFAULT_TRANSFER" && (
+                        <div className="space-y-2">
+                          <Label htmlFor="savings-account">Credit to Savings Account *</Label>
+                          {isLoadingSavings ? (
+                            <div className="flex items-center gap-2 rounded-md border border-input bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                              Loading savings accounts...
+                            </div>
+                          ) : savingsAccounts.length > 1 ? (
+                            <Select value={selectedSavingsAccount} onValueChange={setSelectedSavingsAccount}>
+                              <SelectTrigger id="savings-account">
+                                <SelectValue placeholder="Select savings account" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {savingsAccounts.map((a) => (
+                                  <SelectItem key={a.account_number} value={a.account_number}>
+                                    {a.account_number} - {a.scheme_name} ({formatCurrency(a.available_balance)})
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          ) : savingsAccounts.length === 1 ? (
+                            <div className="rounded-md border border-input bg-muted/50 px-3 py-2 text-sm">
+                              {savingsAccounts[0].account_number} - {savingsAccounts[0].scheme_name} ({formatCurrency(savingsAccounts[0].available_balance)})
+                            </div>
+                          ) : null}
+                          {savingsError ? (
+                            <p className="text-xs text-red-500">{savingsError}</p>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              Amount will be credited to the member&apos;s savings account under a new GL batch.
+                            </p>
+                          )}
                         </div>
                       )}
 
@@ -615,17 +828,150 @@ export default function LoanDisbursementPage() {
                           </div>
                           <div>
                             <p className="text-xs text-muted-foreground">Payment Mode</p>
-                            <p className="text-lg font-semibold">{disbursementMode}</p>
+                            <p className="text-lg font-semibold">{PAYMENT_MODE_LABELS[disbursementMode]}</p>
                           </div>
-                          <div>
+                          {/* <div>
                             <p className="text-xs text-muted-foreground">Monthly EMI</p>
                             <p className="text-lg font-semibold">{formatCurrency(selectedLoan.emi_amount)}</p>
-                          </div>
+                          </div> */}
                         </div>
                       </div>
                     </div>
                   </CardContent>
                 </Card>
+
+                {/* Appraiser Charge Details */}
+                {selectedLoan.appraiser_charge_allowed && (
+                  <Card>
+                    <CardHeader className="pb-3">
+                      <CardTitle className="text-base flex items-center gap-2">
+                        <Receipt className="h-4 w-4 text-orange-500" />
+                        Appraiser Charge Details
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-4">
+                      {selectedAppraiser?.account_number && !getAppraiserAccountError(selectedAppraiser) && (
+                        <div className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+                          Charge credited to appraiser account:{" "}
+                          <span className="font-semibold text-foreground">
+                            {selectedAppraiser.account_number}
+                          </span>{" "}
+                          ({APPRAISER_ACCOUNT_TYPES.find((t) => t.value === selectedAppraiser.account_type)?.label})
+                          {selectedAppraiser.income_account_code && (
+                            <>
+                              {" · "}Income account:{" "}
+                              <span className="font-semibold text-foreground">
+                                {selectedAppraiser.income_account_code}
+                              </span>
+                              {selectedAppraiser.income_account_name && ` (${selectedAppraiser.income_account_name})`}
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {chargeSplit && !appraiserAccountError && chargeSplit.total > 0 && (
+                        <div className="rounded-md border text-sm">
+                          <div className="grid grid-cols-3 gap-2 border-b bg-muted/50 px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                            <span>Account</span>
+                            <span className="text-right">Share</span>
+                            <span className="text-right">Amount</span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 px-3 py-1.5">
+                            <span>Appraiser Account</span>
+                            <span className="text-right">{APPRAISER_SHARE_PERCENT}%</span>
+                            <span className="text-right font-mono">{formatCurrency(chargeSplit.appraiserShare)}</span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 px-3 py-1.5">
+                            <span>Income Account</span>
+                            <span className="text-right">{INCOME_SHARE_PERCENT}%</span>
+                            <span className="text-right font-mono">{formatCurrency(chargeSplit.incomeShare)}</span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 border-t px-3 py-1.5 font-medium">
+                            <span>Total Charge</span>
+                            <span className="text-right">100%</span>
+                            <span className="text-right font-mono">{formatCurrency(chargeSplit.total)}</span>
+                          </div>
+                        </div>
+                      )}
+                      {appraiserAccountError && (
+                        <Alert variant="destructive">
+                          <AlertCircle className="h-4 w-4" />
+                          <AlertDescription>{appraiserAccountError}</AlertDescription>
+                        </Alert>
+                      )}
+
+                      {/* Payment Mode */}
+                      <div className="space-y-2">
+                        <Label>Payment Mode</Label>
+                        <Select value={appraiserCharge.payment_mode} onValueChange={(v) => ac("payment_mode", v)}>
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="CASH">
+                              <div className="flex items-center gap-2"><Banknote className="h-4 w-4" />Cash</div>
+                            </SelectItem>
+                            <SelectItem value="ADJUST_WITH_LOAN">
+                              <div className="flex items-center gap-2"><CreditCard className="h-4 w-4" />Adjust with Loan</div>
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <p className="text-xs text-muted-foreground">
+                          {appraiserCharge.payment_mode === "CASH"
+                            ? "A separate cash voucher will be created for this charge."
+                            : "Charge is deducted from disbursement; member receives net amount."}
+                        </p>
+                      </div>
+
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <div className="space-y-2">
+                          <Label>Appraiser</Label>
+                          <Select value={appraiserCharge.appraiser_id} onValueChange={(v) => ac("appraiser_id", v)}>
+                            <SelectTrigger>
+                              <SelectValue placeholder={appraisers.length ? "Select appraiser" : "No active appraisers"} />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {appraisers.map((a) => (
+                                <SelectItem key={a.appraiser_id} value={String(a.appraiser_id)}>
+                                  {a.appraiser_code} - {a.appraiser_name}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-2">
+                          <Label className="flex items-center gap-1">
+                            Charge Amount (₹)
+                            {appraiserCharge.charge_amount && (
+                              <span className="text-[10px] font-normal text-teal-600">(slab auto-calculated)</span>
+                            )}
+                          </Label>
+                          <Input
+                            type="amount"
+                            placeholder="0.00"
+                            value={appraiserCharge.charge_amount}
+                            onChange={(e) => ac("charge_amount", e.target.value)}
+                          />
+                        </div>
+                        {/* <div className="space-y-2">
+                          <Label>Invoice / Receipt No</Label>
+                          <Input
+                            placeholder="Enter invoice or receipt number"
+                            value={appraiserCharge.invoice_no}
+                            onChange={(e) => ac("invoice_no", e.target.value)}
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <Label>Remarks</Label>
+                          <Input
+                            placeholder="Optional remarks"
+                            value={appraiserCharge.charge_remarks}
+                            onChange={(e) => ac("charge_remarks", e.target.value)}
+                          />
+                        </div> */}
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
 
                 {/* Footer Actions */}
                 <div className="flex items-center justify-end gap-3 pb-6">
@@ -639,7 +985,13 @@ export default function LoanDisbursementPage() {
                         setShowConfirmDialog(true)
                       }
                     }}
-                    disabled={!disbursementAmount || parseFloat(disbursementAmount) <= 0}
+                    disabled={
+                      !disbursementAmount ||
+                      parseFloat(disbursementAmount) <= 0 ||
+                      !!amountError ||
+                      (disbursementMode === "DEFAULT_TRANSFER" && (isLoadingSavings || !selectedSavingsAccount)) ||
+                      !!appraiserAccountError
+                    }
                   >
                     <Wallet className="mr-2 h-4 w-4" />
                     Disburse Loan
@@ -713,8 +1065,8 @@ export default function LoanDisbursementPage() {
         </Dialog>
 
         {/* Confirm Disbursement Dialog */}
-        <Dialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog}>
-          <DialogContent>
+        <Dialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog} className="">
+          <DialogContent className="w-[calc(100%-2rem)] !max-w-[600px]">
             <DialogHeader>
               <DialogTitle>Confirm Loan Disbursement</DialogTitle>
               <DialogDescription>
@@ -740,12 +1092,18 @@ export default function LoanDisbursementPage() {
               </div>
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">Payment Mode:</span>
-                <span>{disbursementMode}</span>
+                <span>{PAYMENT_MODE_LABELS[disbursementMode]}</span>
               </div>
-              <div className="flex justify-between text-sm border-t pt-2">
+              {disbursementMode === "DEFAULT_TRANSFER" && selectedSavingsAccount && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Credit to Savings A/c:</span>
+                  <span className="font-mono">{selectedSavingsAccount}</span>
+                </div>
+              )}
+              {/* <div className="flex justify-between text-sm border-t pt-2">
                 <span className="font-semibold">Monthly EMI:</span>
                 <span className="font-bold text-primary">{formatCurrency(selectedLoan?.emi_amount || 0)}</span>
-              </div>
+              </div> */}
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setShowConfirmDialog(false)}>
@@ -754,7 +1112,7 @@ export default function LoanDisbursementPage() {
               <Button 
                 className="bg-teal-600 hover:bg-teal-700"
                 onClick={processDisbursement}
-                disabled={isSubmitting}
+                disabled={isSubmitting || !!amountError}
               >
                 {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Confirm Disbursement
@@ -766,7 +1124,18 @@ export default function LoanDisbursementPage() {
         {/* Success Dialog */}
         <AlertDialog open={successOpen} onOpenChange={setSuccessOpen}>
           <AlertDialogContent>
-            <AlertDialogHeader>
+            <button
+              type="button"
+              onClick={() => {
+                setSuccessOpen(false)
+                router.push("/dashboard")
+              }}
+              className="ring-offset-background focus:ring-ring absolute top-4 right-4 inline-flex items-center gap-1.5 rounded-md border border-input bg-transparent px-2.5 py-1.5 text-xs font-medium text-foreground opacity-80 transition-opacity hover:bg-accent hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Home
+            </button>
+            <AlertDialogHeader className="pr-24">
               <AlertDialogTitle className="flex items-center gap-2 text-teal-600">
                 <CheckCircle2 className="h-5 w-5" />
                 Disbursement Successful
@@ -775,7 +1144,7 @@ export default function LoanDisbursementPage() {
                 <div>
                   <span className="whitespace-pre-line block">{successMessage}</span>
                   <span className="block mt-3 text-muted-foreground">
-                    The loan has been successfully disbursed. The member can now begin repayments as per the EMI schedule.
+                    The loan has been successfully disbursed.
                   </span>
                 </div>
               </AlertDialogDescription>

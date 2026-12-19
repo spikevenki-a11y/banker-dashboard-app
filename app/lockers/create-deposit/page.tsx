@@ -1,5 +1,7 @@
 "use client"
 
+import { popup } from "@/lib/popup"
+import { formatDate } from "@/lib/date-format"
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -25,6 +27,7 @@ import {
   Lock, LockOpen, KeyRound, Users, X, Info,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { formatCurrency as fmt } from "@/lib/number-format"
 
 type MemberInfo = {
   membership_no: string
@@ -57,9 +60,6 @@ type AvailableLocker = {
   dimensions: string | null
   annual_rent: number
 }
-
-const fmt = (n: number | string | null | undefined) =>
-  `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`
 
 export default function CreateLockerDepositPage() {
   const router = useRouter()
@@ -232,7 +232,7 @@ export default function CreateLockerDepositPage() {
   const handleSubmit = async () => {
     if (!memberInfo || !depositAmount || !openingDate) return
     if (!voucherType) {
-      alert("Please select a voucher type.")
+      popup.warning("Please select a voucher type.")
       return
     }
     setIsSubmitting(true)
@@ -263,10 +263,10 @@ export default function CreateLockerDepositPage() {
           locker_assigned: data.locker_assigned,
         })
       } else {
-        alert(data.error || "Failed to create locker deposit")
+        popup.error(data.error || "Failed to create locker deposit")
       }
     } catch {
-      alert("Network error. Please try again.")
+      popup.error("Network error. Please try again.")
     } finally {
       setIsSubmitting(false)
     }
@@ -396,7 +396,7 @@ export default function CreateLockerDepositPage() {
                       <Label htmlFor="deposit-amount">Deposit Amount (₹) *</Label>
                       <Input
                         id="deposit-amount"
-                        type="number"
+                        type="amount"
                         placeholder="Enter amount"
                         value={depositAmount}
                         onChange={(e) => setDepositAmount(e.target.value)}
@@ -421,7 +421,7 @@ export default function CreateLockerDepositPage() {
                         Annual interest (= locker rent):{" "}
                         <span className="font-semibold">{fmt(annualInterest)}</span>
                         {expiryDate && (
-                          <> · Expiry: <span className="font-semibold">{expiryDate}</span></>
+                          <> · Expiry: <span className="font-semibold">{formatDate(expiryDate)}</span></>
                         )}
                       </span>
                     </div>
@@ -932,7 +932,7 @@ export default function CreateLockerDepositPage() {
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-muted-foreground">Expiry Date</span>
-                      <span className="font-medium">{successInfo?.expiry_date}</span>
+                      <span className="font-medium">{formatDate(successInfo?.expiry_date)}</span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-muted-foreground">Locker Assigned</span>
