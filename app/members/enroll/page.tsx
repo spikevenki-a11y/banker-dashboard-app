@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,6 +24,7 @@ import {
 import {
   Camera, PenTool, ArrowLeft, ArrowUpCircle, Search, User, MapPin,
   ShieldCheck, Building2, CheckCircle2, AlertCircle, AlertTriangle, Pencil, Phone, Users,
+  Check, Copy, Eye, X,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { customerDocumentUrl, useCustomerDocuments } from "@/components/customer-photo-signature"
@@ -211,6 +213,39 @@ function ageFrom(dob?: string | null) {
   return age >= 0 ? String(age) : ""
 }
 
+/** "9843127560" → "+91 98431 27560"; anything else is shown as entered. */
+function formatMobile(mobile?: string | null) {
+  const digits = String(mobile ?? "").replace(/\D/g, "")
+  const local = digits.length === 12 && digits.startsWith("91") ? digits.slice(2) : digits
+  if (local.length !== 10) return mobile ? String(mobile) : ""
+  return `+91 ${local.slice(0, 5)} ${local.slice(5)}`
+}
+
+/** Only the last 4 digits of the Aadhaar are shown: "XXXX XXXX 4821". */
+function maskAadhaar(aadhaar?: string | null) {
+  const digits = String(aadhaar ?? "").replace(/\D/g, "")
+  return digits.length >= 4 ? `XXXX XXXX ${digits.slice(-4)}` : ""
+}
+
+/** Snapshot of the member just created, for the success popup (the form is reset after saving). */
+type CreatedMember = {
+  membershipNo: string
+  name: string
+  fatherOrSpouse: string
+  dob: string
+  mobile: string
+  aadhaar: string
+}
+
+function SuccessField({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="min-w-0 px-5 py-3">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <div className="mt-1 truncate text-[15px] font-semibold text-foreground">{value || "-"}</div>
+    </div>
+  )
+}
+
 function UploadZone({
   preview, icon: Icon, label, sublabel, onChange,
 }: {
@@ -261,7 +296,8 @@ export default function EnrollMemberPage() {
   // Customer already holds an active membership in this branch (server returns 409)
   const [isAlreadyEnrolledOpen, setIsAlreadyEnrolledOpen] = useState(false)
   const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false)
-  const [createdMemberNo, setCreatedMemberNo] = useState<string>("")
+  const [createdMember, setCreatedMember] = useState<CreatedMember | null>(null)
+  const [memberNoCopied, setMemberNoCopied] = useState(false)
   const [photo, setPhoto] = useState<File | null>(null)
   const [signature, setSignature] = useState<File | null>(null)
   const [photoPreview, setPhotoPreview] = useState<string | null>(null)
@@ -480,7 +516,15 @@ export default function EnrollMemberPage() {
       }
       if (!res.ok) throw new Error(data.error)
 
-      setCreatedMemberNo(data.membership_no)
+      setCreatedMember({
+        membershipNo: String(data.membership_no ?? ""),
+        name: newMember.full_name,
+        fatherOrSpouse: newMember.father_name || String(newMember.spouseName ?? newMember.spouse_name ?? ""),
+        dob: newMember.date_of_birth || newMember.dob || "",
+        mobile: newMember.phone,
+        aadhaar: newMember.aadhaar_no,
+      })
+      setMemberNoCopied(false)
       setIsSuccessDialogOpen(true)
 
       // Reset form
@@ -1101,57 +1145,121 @@ export default function EnrollMemberPage() {
       </AlertDialog>
 
       {/* Success Dialog */}
-      <AlertDialog open={isSuccessDialogOpen} onOpenChange={setIsSuccessDialogOpen}>
-        <AlertDialogContent className="sm:max-w-md">
-          <AlertDialogHeader>
-            <div className="flex items-start gap-4">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-emerald-100">
-                <CheckCircle2 className="h-6 w-6 text-emerald-600" />
-              </div>
-              <div className="pt-0.5">
-                <AlertDialogTitle className="text-lg">Member Created Successfully!</AlertDialogTitle>
-                <AlertDialogDescription className="mt-0.5">
-                  New member has been enrolled in the system.
-                </AlertDialogDescription>
-              </div>
-            </div>
-          </AlertDialogHeader>
+      <Dialog open={isSuccessDialogOpen} onOpenChange={setIsSuccessDialogOpen}>
+        <DialogContent showCloseButton={false} className="gap-5 rounded-2xl p-6 sm:max-w-[640px]">
+          <button
+            type="button"
+            onClick={() => {
+              setIsSuccessDialogOpen(false)
+              router.push("/members")
+            }}
+            className="absolute right-5 top-5 flex h-9 w-9 items-center justify-center rounded-lg bg-red-50 text-red-600 transition-colors hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
+            aria-label="Close"
+          >
+            <X className="h-5 w-5" />
+          </button>
 
-          <div className="rounded-xl border overflow-hidden">
-            <div className="bg-muted/40 px-4 py-2.5 border-b">
-              <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-                Membership Information
-              </p>
+          <div className="flex items-center gap-4 pr-12">
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-emerald-50">
+              <CheckCircle2 className="h-8 w-8 text-emerald-600" />
             </div>
-            <div className="flex items-center justify-between px-4 py-2.5 text-sm">
-              <span className="text-muted-foreground">Member No</span>
-              <span className="font-mono font-semibold">{createdMemberNo}</span>
+            <div>
+              <DialogTitle className="text-2xl font-bold">Member Created Successfully!</DialogTitle>
+              <DialogDescription className="mt-1 text-base">New member has been enrolled in the system.</DialogDescription>
             </div>
           </div>
 
-          <AlertDialogFooter className="mt-2 gap-2 sm:justify-between">
-            <AlertDialogAction
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-orange-200 bg-orange-50 px-5 py-4">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wider text-orange-800">Member No</p>
+              <p className="mt-1 truncate font-mono text-2xl font-bold tracking-wide text-foreground sm:text-3xl">
+                {createdMember?.membershipNo}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                if (!createdMember?.membershipNo) return
+                try {
+                  await navigator.clipboard.writeText(createdMember.membershipNo)
+                  setMemberNoCopied(true)
+                  setTimeout(() => setMemberNoCopied(false), 2000)
+                } catch {
+                  popup.warning("Could not copy. Please note the member number.")
+                }
+              }}
+              className="shrink-0 gap-1.5 border-orange-300 bg-white font-semibold text-orange-700 hover:bg-orange-100 hover:text-orange-800"
+            >
+              {memberNoCopied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+              {memberNoCopied ? "Copied" : "Copy"}
+            </Button>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border">
+            <div className="border-b bg-muted/40 px-5 py-3">
+              <p className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Membership Information</p>
+            </div>
+            <div className="divide-y">
+              <SuccessField
+                label="Member Name"
+                value={
+                  <span className="flex items-center gap-3">
+                    <span className="truncate">{createdMember?.name || "-"}</span>
+                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tracking-wide text-emerald-700">
+                      ACTIVE
+                    </span>
+                  </span>
+                }
+              />
+              <div className="grid grid-cols-1 divide-y sm:grid-cols-2 sm:divide-y-0">
+                <SuccessField label="Father's / Spouse Name" value={createdMember?.fatherOrSpouse} />
+                <SuccessField
+                  label="Date of Birth / Age"
+                  value={
+                    createdMember?.dob
+                      ? `${formatDate(createdMember.dob)}${ageFrom(createdMember.dob) ? ` · ${ageFrom(createdMember.dob)} yrs` : ""}`
+                      : "-"
+                  }
+                />
+              </div>
+              <div className="grid grid-cols-1 divide-y sm:grid-cols-2 sm:divide-y-0">
+                <SuccessField label="Mobile" value={formatMobile(createdMember?.mobile)} />
+                <SuccessField label="Aadhaar" value={maskAadhaar(createdMember?.aadhaar)} />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
               onClick={() => {
                 setIsSuccessDialogOpen(false)
-                router.push("/members")
+                router.push(`/members/view?membership_no=${encodeURIComponent(createdMember?.membershipNo ?? "")}`)
               }}
-              className="bg-transparent border border-input hover:bg-accent hover:text-accent-foreground text-foreground"
+              className="gap-2 px-6 text-base"
             >
-              Close
-            </AlertDialogAction>
-            <AlertDialogAction
+              <Eye className="h-5 w-5" />
+              View Member
+            </Button>
+            <Button
+              type="button"
+              size="lg"
               onClick={() => {
                 setIsSuccessDialogOpen(false)
-                router.push(`/members/share-deposit?memberNo=${createdMemberNo}`)
+                router.push(`/members/share-deposit?memberNo=${encodeURIComponent(createdMember?.membershipNo ?? "")}`)
               }}
-              className="gap-2 bg-amber-600 hover:bg-amber-700 text-white"
+              className="gap-2 bg-orange-500 px-6 text-base text-white hover:bg-orange-600"
             >
-              <ArrowUpCircle className="h-4 w-4" />
+              <ArrowUpCircle className="h-5 w-5" />
               Share Deposit
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </DashboardWrapper>
   )
 }
