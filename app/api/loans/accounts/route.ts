@@ -31,8 +31,9 @@ export async function GET(request: NextRequest) {
         c.full_name as member_name,
         c.mobile_no,
         ltd.loan_account_no,
-        (SELECT COALESCE(SUM(credit_principal_amount + credit_interest_amount), 0) FROM loan_transaction_details WHERE loan_account_no = ltd.loan_account_no AND transaction_type = 'REPAYMENT') as total_paid,
-        (SELECT balance_after_transaction FROM loan_transaction_details WHERE loan_account_no = ltd.loan_account_no ORDER BY created_at DESC LIMIT 1) as outstanding_balance,
+        -- collections count once their voucher is verified (posting_status POSTED; rows before scripts/106 have none)
+        (SELECT COALESCE(SUM(t.credit_principal_amount + t.credit_interest_amount), 0) FROM loan_transaction_details t WHERE t.loan_account_no = ltd.loan_account_no AND t.transaction_type = 'REPAYMENT' AND COALESCE(to_jsonb(t) ->> 'posting_status', 'POSTED') = 'POSTED') as total_paid,
+        (SELECT t.balance_after_transaction FROM loan_transaction_details t WHERE t.loan_account_no = ltd.loan_account_no AND COALESCE(to_jsonb(t) ->> 'posting_status', 'POSTED') = 'POSTED' ORDER BY t.created_at DESC LIMIT 1) as outstanding_balance,
         (SELECT COUNT(*) FROM loan_repayment_schedule_details WHERE loan_account_no = ltd.loan_account_no AND payment_status = 'PAID') as paid_installments,
         (SELECT COUNT(*) FROM loan_repayment_schedule_details WHERE loan_account_no = ltd.loan_account_no) as total_installments,
         (SELECT COUNT(*) FROM loan_repayment_schedule_details WHERE loan_account_no = ltd.loan_account_no AND payment_status = 'OVERDUE') as overdue_installments

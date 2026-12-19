@@ -1,11 +1,13 @@
 // Loans: whole-rupee rounding of Loan Collection interest and of generated repayment
-// schedules (member loans), and what stays to the paisa (penal interest, Borrowings).
+// schedules (member loans), penal interest (always the nearest rupee),
+// and what stays to the paisa (Borrowings).
 import { describe, expect, it } from "vitest"
 import { applyRate, divideBy, roundToRupee, toPaise, toRupees, type Paise } from "./money"
 import {
   allocateCollection,
   applyCollection,
   computeLoanDues,
+  penalChargedToRupee,
   roundInterestToRupee,
   type DuesConfig,
   type DuesScheduleRow,
@@ -81,8 +83,13 @@ describe("Loan Collection interest", () => {
     }
     expect(d.installments.map((x) => x.interest_due)).toEqual([102, 92, 16]) // 101.92, 92.05, 16.44
     expect(d.totals.interest_due).toBe(210)
-    // penal interest is not rounded to the rupee
-    expect(Number.isInteger(d.totals.penal_due)).toBe(false)
+    // penal interest is whole rupees too
+    for (const x of d.installments) {
+      expect(Number.isInteger(x.penal_charged)).toBe(true)
+      expect(Number.isInteger(x.penal_due)).toBe(true)
+    }
+    expect(d.totals.penal_due).toBeGreaterThan(0)
+    expect(Number.isInteger(d.totals.penal_due)).toBe(true)
   })
 
   it("the saved transaction carries the rounded interest", () => {
@@ -95,6 +102,21 @@ describe("Loan Collection interest", () => {
     expect(updates.map((u) => u.interest_paid)).toEqual([102, 92, 16])
     // a paisa more than the rounded interest is refused
     expect(allocateCollection(d, { principal: 0, interest: 210.01, penal: 0 }).error).toMatch(/exceeds the interest due \(₹210\.00\)/)
+  })
+
+  it("the saved transaction carries the rounded penal interest", () => {
+    const d = computeLoanDues(rows, cfg)
+    const penal = d.totals.penal_due
+    const { allocations, error } = allocateCollection(d, { principal: 0, interest: 0, penal })
+    expect(error).toBeNull()
+    const updates = applyCollection(d, allocations)
+    for (const u of updates) {
+      expect(Number.isInteger(u.penal_interest_charged)).toBe(true)
+      expect(Number.isInteger(u.penal_interest_paid)).toBe(true)
+    }
+    expect(updates.reduce((n, u) => n + u.penal_interest_paid, 0)).toBe(penal)
+    // a paisa more than the rounded penal is refused
+    expect(allocateCollection(d, { principal: 0, interest: 0, penal: penal + 0.01 }).error).toMatch(/Penal interest .* exceeds/)
   })
 
   it("a schedule saved with paise is charged in whole rupees", () => {
@@ -200,5 +222,33 @@ describe("Generate Repayment Schedule on a loan saved before rounding", () => {
     expect(planScheduleUpdate(saved, buildRepaymentSchedule({ ...params, wholeRupees: true })).status).toBe("CONFLICT")
     // …then the schedule's own calculation, which leaves it as it is
     expect(planScheduleUpdate(saved, buildRepaymentSchedule(params)).status).toBe("UNCHANGED")
+  })
+})
+
+describe("Loan Collection penal interest: nearest rupee, a half rupee up", () => {
+  it.each([
+    ["125.25", 125],
+    ["125.49", 125],
+    ["125.50", 126],
+    ["125.60", 126],
+  ])("₹%s → ₹%d", (amount, rupees) => {
+    expect(toRupees(penalChargedToRupee(rs(amount), 0 as Paise, 0, 0))).toBe(rupees)
+  })
+
+  it("rounds charged earlier + new penal once, whatever the scheme's Interest Rounding", () => {
+    // ₹100 charged + 10,000 × 2% × 30/365 (16.438) = 116.44 → ₹116
+    expect(toRupees(penalChargedToRupee(rs("100"), rs("10000"), 2, 30))).toBe(116)
+    // 36,500 × 1% × 1/365 = 1.00; ₹124.50 charged + 1.00 = 125.50 → ₹126
+    expect(toRupees(penalChargedToRupee(rs("124.50"), rs("36500"), 1, 1))).toBe(126)
+    const rows: DuesScheduleRow[] = [
+      { installment_no: 1, due_date: "2026-01-31", principal_amount: 10000, interest_amount: 0, payment_status: "PENDING" },
+    ]
+    for (const rounding of ["NEAREST", "FLOOR", "CEIL"]) {
+      const d = computeLoanDues(rows, {
+        asOf: "2026-03-02", disbursementDate: "2026-01-01", annualRate: 0, penalRate: 2, penaltyGraceDays: 0,
+        periodMonths: 1, interestMethod: "REDUCING_BALANCE", rounding,
+      })
+      expect(d.installments[0].penal_due).toBe(16) // 10,000 × 2% × 30/365 = 16.44
+    }
   })
 })

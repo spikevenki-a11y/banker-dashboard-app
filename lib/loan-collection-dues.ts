@@ -47,8 +47,11 @@
 // WHOLE RUPEES: the interest charged on an instalment (scheduled or day-wise, including
 // what was charged earlier) is rounded to the whole rupee — NEAREST/ROUND: nearest rupee,
 // a half rupee up (₹125.49 → ₹125, ₹125.50 → ₹126); FLOOR: down; CEIL: up. The rounded
-// figure is what is shown, collected and saved (interest_charged). Penal interest is not
-// rounded to the rupee.
+// figure is what is shown, collected and saved (interest_charged). Penal interest charged
+// on an instalment (including what was charged earlier) is always rounded to the nearest
+// whole rupee, a half rupee up, whatever the scheme's Interest Rounding (₹125.25 → ₹125,
+// ₹125.49 → ₹125, ₹125.50 → ₹126, ₹125.60 → ₹126); the rounded figure is what is shown,
+// collected and saved (penal_interest_charged).
 
 import { add, applyRate, roundToRupee, sub, toPaise, toRupees, ZERO_PAISE, type Paise } from "./money"
 import { addMonths } from "./loan-repayment-schedule"
@@ -233,6 +236,18 @@ export function accrueInterest(base: Paise, ratePercent: Num, days: number, roun
 }
 
 /**
+ * Penal interest charged on an instalment, in whole rupees: what was charged earlier
+ * plus base × rate% × days / 365, rounded once to the nearest rupee (a half rupee up).
+ * The new part is worked in hundredths of a paisa so it isn't rounded to the paisa first.
+ */
+export function penalChargedToRupee(stored: Paise, base: Paise, ratePercent: Num, days: number): Paise {
+  const rate = Number(ratePercent)
+  const centi = base > 0 && days > 0 && rate > 0 ? applyRate(base, String(ratePercent), days * 100, DAYS_IN_YEAR) : 0
+  const totalCenti = stored * 100 + centi
+  return (Math.floor((totalCenti + 5000) / 10000) * 100) as Paise
+}
+
+/**
  * Interest charged on an instalment, in whole rupees: the nearest rupee (a half rupee
  * up), or down / up for a scheme whose Interest Rounding is FLOOR / CEIL.
  */
@@ -356,15 +371,19 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
     let pDays = 0
     let pBase = ZERO_PAISE
     let pAccrued = ZERO_PAISE
+    let penalCharged = penalStored
     if (overdueDays > 0) {
       const graceEnd = addDays(due, graceDays)
       const storedPenalUpto = toYmd(r.penal_calculated_upto)
       pFrom = storedPenalUpto ? maxYmd(storedPenalUpto, graceEnd) : graceEnd
       pDays = Math.max(0, daysBetween(pFrom, asOf))
       pBase = unpaidP[i]
-      pAccrued = accrueInterest(pBase, penalRate, pDays, cfg.rounding)
+      if (!paid) {
+        // penal charged is always a whole number of rupees (nearest, a half rupee up)
+        penalCharged = penalChargedToRupee(penalStored, pBase, penalRate, pDays)
+        pAccrued = sub(penalCharged, penalStored)
+      }
     }
-    const penalCharged = paid ? penalStored : add(penalStored, pAccrued)
     const penalCarried = paid ? ZERO_PAISE : pos(sub(penalStored, penalPaid))
     const penalDue = paid ? ZERO_PAISE : pos(sub(penalCharged, penalPaid))
 

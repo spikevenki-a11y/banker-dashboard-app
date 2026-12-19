@@ -75,25 +75,25 @@ describe("Fixed Principal, monthly", () => {
   it("charges scheduled interest on due instalments and penal on overdue principal", () => {
     const d = computeLoanDues(rows, { ...cfg, asOf: "2026-03-20" })
     const [a, b, c] = d.installments
-    // 3333.33 × 2% × 33/365 = 6.027 → 6.03
-    expect(a).toMatchObject({ stage: "DUE", interest_basis: "SCHEDULED", interest_due: 100, overdue_days: 33, penal_days: 33, penal_due: 6.03 })
-    // scheduled interest 66.67 → ₹67; penal (not rounded to the rupee) 3333.33 × 2% × 5/365 = 0.913 → 0.91
-    expect(b).toMatchObject({ stage: "DUE", interest_due: 67, overdue_days: 5, penal_due: 0.91 })
+    // 3333.33 × 2% × 33/365 = 6.027 → ₹6
+    expect(a).toMatchObject({ stage: "DUE", interest_basis: "SCHEDULED", interest_due: 100, overdue_days: 33, penal_days: 33, penal_due: 6 })
+    // scheduled interest 66.67 → ₹67; penal 3333.33 × 2% × 5/365 = 0.913 → ₹1
+    expect(b).toMatchObject({ stage: "DUE", interest_due: 67, overdue_days: 5, penal_due: 1 })
     // 3333.34 × 12% × 5/365 = 5.479 → ₹5
     expect(c).toMatchObject({ stage: "RUNNING", period_start: "2026-03-15", interest_days: 5, interest_due: 5 })
     expect(d.totals).toMatchObject({
       principal_overdue: 6666.66,
       interest_overdue: 167,
       interest_due: 172,
-      penal_due: 6.94,
-      total_due_now: 6840.6,
+      penal_due: 7,
+      total_due_now: 6840.66,
     })
   })
 
   it("gives grace days free of penal interest", () => {
     const d = computeLoanDues(rows, { ...cfg, asOf: "2026-03-20", penaltyGraceDays: 7 })
-    // 3333.33 × 2% × 26/365 = 4.749 → 4.75; instalment 2 is within its grace period
-    expect(d.installments[0]).toMatchObject({ overdue_days: 33, penal_from: "2026-02-22", penal_days: 26, penal_due: 4.75 })
+    // 3333.33 × 2% × 26/365 = 4.749 → ₹5; instalment 2 is within its grace period
+    expect(d.installments[0]).toMatchObject({ overdue_days: 33, penal_from: "2026-02-22", penal_days: 26, penal_due: 5 })
     expect(d.installments[1]).toMatchObject({ overdue_days: 5, penal_days: 0, penal_due: 0 })
   })
 
@@ -115,21 +115,21 @@ describe("Fixed Principal, monthly", () => {
 
   it("keeps a part-paid instalment open with the remainder due", () => {
     const d1 = computeLoanDues(rows, { ...cfg, asOf: "2026-02-25" })
-    // instalment 1: 100 interest + 3333.33 principal; penal 3333.33 × 2% × 10/365 = 1.83
-    expect(d1.installments[0]).toMatchObject({ interest_due: 100, penal_due: 1.83 })
+    // instalment 1: 100 interest + 3333.33 principal; penal 3333.33 × 2% × 10/365 = 1.83 → ₹2
+    expect(d1.installments[0]).toMatchObject({ interest_due: 100, penal_due: 2 })
     const part = collect(rows, d1, splitCollection(d1, 1500))
-    expect(part[0]).toMatchObject({ payment_status: "PENDING", penal_interest_paid: 1.83, interest_paid: 100, principal_paid: 1398.17 })
+    expect(part[0]).toMatchObject({ payment_status: "PENDING", penal_interest_charged: 2, penal_interest_paid: 2, interest_paid: 100, principal_paid: 1398 })
 
     // ten days later: penal only on the principal still unpaid, for the new days
     const d2 = computeLoanDues(part, { ...cfg, asOf: "2026-03-07" })
-    // 1935.16 × 2% × 10/365 = 1.060 → 1.06
-    expect(d2.installments[0]).toMatchObject({ principal_unpaid: 1935.16, interest_due: 0, penal_days: 10, penal_due: 1.06 })
+    // ₹2 charged + 1935.33 × 2% × 10/365 (1.06) = 3.06 → ₹3, less ₹2 paid
+    expect(d2.installments[0]).toMatchObject({ principal_unpaid: 1935.33, interest_due: 0, penal_days: 10, penal_charged: 3, penal_due: 1 })
   })
 
   it("refuses more interest or penal than is due", () => {
     const d = computeLoanDues(rows, { ...cfg, asOf: "2026-03-20" })
     expect(allocateCollection(d, { principal: 0, interest: 200, penal: 0 }).error).toMatch(/Interest .* exceeds the interest due \(₹172\.00\)/)
-    expect(allocateCollection(d, { principal: 0, interest: 0, penal: 7 }).error).toMatch(/Penal interest .* exceeds/)
+    expect(allocateCollection(d, { principal: 0, interest: 0, penal: 7.01 }).error).toMatch(/Penal interest .* exceeds/)
     expect(splitCollection(d, 20000).excess).toBeGreaterThan(0)
   })
 
@@ -429,16 +429,16 @@ describe("On Maturity", () => {
 
   it("carries penal interest not collected and adds only the new days", () => {
     const d1 = computeLoanDues(rows, { ...cfg, asOf: "2027-01-31" })
-    // 10,000 × 2% × 30/365 = 16.44
-    expect(d1.installments[0]).toMatchObject({ interest_due: 1200, overdue_days: 30, penal_due: 16.44 })
+    // 10,000 × 2% × 30/365 = 16.44 → ₹16
+    expect(d1.installments[0]).toMatchObject({ interest_due: 1200, overdue_days: 30, penal_due: 16 })
     const part = collect(rows, d1, { principal: 0, interest: 1200, penal: 10 })
 
     const same = computeLoanDues(part, { ...cfg, asOf: "2027-01-31" })
-    expect(same.installments[0]).toMatchObject({ interest_due: 0, penal_carried: 6.44, penal_days: 0, penal_due: 6.44 })
+    expect(same.installments[0]).toMatchObject({ interest_due: 0, penal_carried: 6, penal_days: 0, penal_due: 6 })
 
     const later = computeLoanDues(part, { ...cfg, asOf: "2027-02-10" })
-    // 6.44 carried + 10,000 × 2% × 10/365 (5.48)
-    expect(later.installments[0]).toMatchObject({ penal_days: 10, penal_accrued: 5.48, penal_due: 11.92 })
+    // ₹16 charged + 10,000 × 2% × 10/365 (5.48) = 21.48 → ₹21, less ₹10 paid
+    expect(later.installments[0]).toMatchObject({ penal_days: 10, penal_accrued: 5, penal_charged: 21, penal_due: 11 })
   })
 })
 

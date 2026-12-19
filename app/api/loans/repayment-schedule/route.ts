@@ -278,7 +278,6 @@ export async function POST(request: NextRequest) {
     }
 
     // Same calculation as Loan Sanction / Disbursement, on the sanctioned amount from
-    // the disbursement date
     // the disbursement date, in whole rupees (member loans)
     const build = (wholeRupees: boolean) =>
       buildRepaymentSchedule({
