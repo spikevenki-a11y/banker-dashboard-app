@@ -1,7 +1,7 @@
 import { getSession } from "@/lib/auth/session"
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
-import { cleanNominees, saveSavingsNominees } from "@/lib/savings-nominees"
+import { cleanNominees, MAX_SAVINGS_NOMINEES, saveSavingsNominees } from "@/lib/savings-nominees"
 import { getMemberTypeError, loadBranchEnrollmentRules } from "@/lib/membership-enrollment-rules"
 
 export async function POST(req: Request) {
@@ -16,7 +16,31 @@ export async function POST(req: Request) {
     board_resolution_date,
     ledger_folio_number,
     nominees,
+    nominee_provided,
   } = await req.json()
+
+  /* -------------------- NOMINEE PROVIDED? -------------------- */
+  // Enroll Member sends the answer to "Nominee provided?" (YES / NO); with it the
+  // enrollment nominee rules apply (lib/member-nominee-rules.ts). Requests without the
+  // field (the quick-enroll dialogs) keep the earlier rules: nominees optional.
+  const askedNominee = nominee_provided !== undefined
+  const nomineeAnswer = String(nominee_provided ?? "").toUpperCase()
+  if (askedNominee && nomineeAnswer !== "YES" && nomineeAnswer !== "NO") {
+    return NextResponse.json({ error: "Select whether a nominee is provided." }, { status: 400 })
+  }
+  const nomineeInput = askedNominee && nomineeAnswer === "NO" ? [] : nominees
+  if (nomineeAnswer === "YES") {
+    const list = cleanNominees(nominees)
+    if (list.length === 0) {
+      return NextResponse.json({ error: "Add at least one nominee, or select No for \"Nominee provided?\"." }, { status: 400 })
+    }
+    if (Array.isArray(nominees) && nominees.length > MAX_SAVINGS_NOMINEES) {
+      return NextResponse.json({ error: `At most ${MAX_SAVINGS_NOMINEES} nominees can be added.` }, { status: 400 })
+    }
+    if (Array.isArray(nominees) && list.length !== nominees.length) {
+      return NextResponse.json({ error: "Every nominee needs a relationship and a name (or, for a member nominee, a Membership ID)." }, { status: 400 })
+    }
+  }
 
   /* -------------------- PERMISSION CHECK -------------------- */
   const { rowCount: perm } = await pool.query(
@@ -146,7 +170,7 @@ export async function POST(req: Request) {
     // Stored in nominee_details, linked by (branch_id, account_number = membership_no).
     // Same rules as savings accounts: member nominees must be active members of this
     // branch, every nominee needs a percentage, and the total must be exactly 100%.
-    const nomineeList = cleanNominees(nominees)
+    const nomineeList = cleanNominees(nomineeInput)
     if (nomineeList.length > 0) {
       const nomineeError = await saveSavingsNominees(client, {
         branchId: u.branch,
@@ -156,6 +180,7 @@ export async function POST(req: Request) {
         nominees: nomineeList,
         requirePercentage: true,
         requireTotal100: true,
+        enrollRules: nomineeAnswer === "YES",
       })
       if (nomineeError) {
         await client.query("ROLLBACK")

@@ -18,8 +18,15 @@
 // Interest Payable During Moratorium (loan_sanction_details.moratorium_interest_payable,
 // Fixed Principal only): Yes adds interest-only instalments at the Repayment Frequency
 // during the moratorium (installment_type MORATORIUM_INTEREST); No adds none.
+//
+// Whole rupees (wholeRupees: true — member loans: Sanction, Disbursement and Generate
+// Repayment Schedule): every instalment's interest is rounded to the nearest rupee (a half
+// rupee up), and the principal instalment is the principal ÷ instalments rounded to the
+// nearest rupee, the last instalment taking the difference so the principal instalments
+// add up to the loan principal exactly. Without it (Borrowings, which must match the
+// lender's chart) amounts stay to the paisa.
 
-import { add, divideBy, interestForMonths, sub, toPaise, toRupees, type Paise } from "./money"
+import { add, applyRate, divideBy, interestForMonths, multiplyBy, sub, toPaise, toRupees, type Paise } from "./money"
 
 export type RepaymentMethod = "ON_MATURITY" | "FIXED_PRINCIPAL"
 export type RepaymentFrequency = "MONTHLY" | "QUARTERLY" | "HALF_YEARLY" | "YEARLY" | "CLOSING_TIME"
@@ -252,6 +259,8 @@ export function buildRepaymentSchedule(params: {
    * Validate it first with getRepaymentStartDateError.
    */
   firstInstallmentDate?: string | null
+  /** Round interest and principal instalments to whole rupees (see the header). Default false. */
+  wholeRupees?: boolean
 }): RepaymentScheduleRow[] {
   // Amounts are worked in integer paise (lib/money) and returned as rupees.
   let P: Paise
@@ -270,6 +279,10 @@ export function buildRepaymentSchedule(params: {
 
   const frequency = effectiveFrequency(params.method, params.frequency)
   const start = toYmd(params.startDate)
+  const whole = params.wholeRupees === true
+  // Interest for `months` on `balance`: to the paisa, or to the nearest rupee (half up)
+  const interestFor = (balance: Paise, months: number) =>
+    whole ? applyRate(balance, rate, months, 12, "RUPEE_HALF_UP") : interestForMonths(balance, rate, months)
 
   // Due date `offset` months after the start date. With a Repayment Start Date other
   // than the natural one, dates are counted from it instead (each from that date, not
@@ -283,7 +296,7 @@ export function buildRepaymentSchedule(params: {
   // On Maturity (Closing Time): one instalment on the maturity date — full principal plus
   // simple interest for the whole tenure (unchanged; the moratorium doesn't move maturity)
   if (frequency === "CLOSING_TIME") {
-    const interest = interestForMonths(P, rate, T)
+    const interest = interestFor(P, T)
     return [{
       installment_no: 1,
       due_date: dueAt(T),
@@ -308,7 +321,7 @@ export function buildRepaymentSchedule(params: {
       // The last moratorium period may be shorter when it isn't a whole number of periods
       const endMonth = Math.min(j * periodMonths, moratorium)
       const monthsInPeriod = endMonth - (j - 1) * periodMonths
-      const interest = interestForMonths(P, rate, monthsInPeriod)
+      const interest = interestFor(P, monthsInPeriod)
       rows.push({
         installment_no: rows.length + 1,
         due_date: dueAt(endMonth),
@@ -324,14 +337,17 @@ export function buildRepaymentSchedule(params: {
   // Fixed Principal: principal repaid after the moratorium; the remaining repayment
   // period is split into instalments of the chosen frequency, the last ending at maturity
   const n = Math.ceil(R / periodMonths)
-  const principalPer = divideBy(P, n)
+  // Whole rupees: the nearest rupee, or rounded down when rounding up would leave nothing
+  // for the last instalment (tiny principals); the last instalment takes the difference
+  let principalPer = divideBy(P, n, whole ? "RUPEE_HALF_UP" : "PAISA")
+  if (whole && n > 1 && multiplyBy(principalPer, n - 1) >= P) principalPer = divideBy(P, n, "RUPEE_DOWN")
 
   let balance = P
   for (let i = 1; i <= n; i++) {
     // The last period may be shorter when the repayment period isn't a whole number of periods
     const endMonth = Math.min(i * periodMonths, R)
     const monthsInPeriod = endMonth - (i - 1) * periodMonths
-    const interest = interestForMonths(balance, rate, monthsInPeriod)
+    const interest = interestFor(balance, monthsInPeriod)
     const principal = i === n ? balance : principalPer // last instalment clears any rounding
     balance = sub(balance, principal)
     rows.push({

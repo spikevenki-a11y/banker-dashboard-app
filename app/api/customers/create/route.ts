@@ -9,6 +9,8 @@ import {
   type FieldErrors,
 } from "@/lib/customer-required-fields"
 import { loadPanIncomeLimit } from "@/lib/customer-kyc-settings"
+import { loadCustomerAgeLimits } from "@/lib/customer-age-settings"
+import { businessDay } from "@/lib/customer-age"
 
 export async function POST(req: Request) {
   const u = await getSession()
@@ -44,9 +46,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Full Name is required", field_errors: { full_name: "Full Name is required" } }, { status: 400 })
   }
   const panIncomeLimit = await loadPanIncomeLimit(pool, u.branch)
+  // Date of birth: not after the business date, age within the configured limits
+  const ageLimits = await loadCustomerAgeLimits(pool)
+  const asOf = businessDay(u.businessDate)
+  if (!asOf) {
+    return NextResponse.json({ error: "The business date is not set. Log in again and retry." }, { status: 400 })
+  }
   const memberFields = createFormToMemberFields(body)
   for (const step of ["personal", "address", "kyc"] as CustomerStep[]) {
-    const fieldErrors: FieldErrors = createCustomerStepErrors(step, memberFields, { sameAsCurrent, panIncomeLimit })
+    const fieldErrors: FieldErrors = createCustomerStepErrors(step, memberFields, { sameAsCurrent, panIncomeLimit, ageLimits, asOf })
     const first = Object.values(fieldErrors)[0]
     if (first) return NextResponse.json({ error: first, step, field_errors: fieldErrors }, { status: 400 })
   }
@@ -149,7 +157,7 @@ export async function POST(req: Request) {
         body.full_name,
         body.father_name,
         body.gender,
-        body.dob,
+        memberFields.date_of_birth || null, // the date validated above
         body.phone,
         body.alt_phone || null,
         body.email,

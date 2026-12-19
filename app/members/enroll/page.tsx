@@ -26,7 +26,8 @@ import {
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { customerDocumentUrl, useCustomerDocuments } from "@/components/customer-photo-signature"
-import { NomineeEditor, nomineeTotals, type NomineeEntry } from "@/components/nominee-editor"
+import { NomineeEditor, type NomineeEntry } from "@/components/nominee-editor"
+import { enrollNomineeBlocker, type NomineeProvided } from "@/lib/member-nominee-rules"
 import {
   MEMBER_TYPE_MEMBER,
   MEMBER_TYPE_NOMINAL,
@@ -89,6 +90,48 @@ type NewMemberForm = {
 }
 
 // ─── Sub-components (match the visual language of the Create Customer screen) ──
+
+/** "Nominee provided?" — always mandatory: Select One / Yes / No. */
+function NomineeProvidedQuestion({
+  value,
+  onChange,
+  disabled,
+  error,
+}: {
+  value: NomineeProvided
+  onChange: (v: NomineeProvided) => void
+  disabled?: boolean
+  error?: string
+}) {
+  return (
+    <div className="max-w-xs space-y-1.5">
+      <Label htmlFor="nominee-provided" className="text-sm">
+        Nominee provided?<span className="text-red-600" aria-hidden="true"> *</span>
+      </Label>
+      <Select value={value || "SELECT"} onValueChange={(v) => onChange(v === "SELECT" ? "" : (v as NomineeProvided))} disabled={disabled}>
+        <SelectTrigger
+          id="nominee-provided"
+          className="w-full"
+          aria-required="true"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? "nominee-provided-error" : undefined}
+        >
+          <SelectValue placeholder="Select One" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="SELECT">Select One</SelectItem>
+          <SelectItem value="YES">Yes</SelectItem>
+          <SelectItem value="NO">No</SelectItem>
+        </SelectContent>
+      </Select>
+      {error && (
+        <p id="nominee-provided-error" className="text-xs text-red-600">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
 
 function FieldGroup({ title, icon: Icon, children }: { title: string; icon?: React.ElementType; children: React.ReactNode }) {
   return (
@@ -234,6 +277,13 @@ export default function EnrollMemberPage() {
   const [isOtherMembershipsOpen, setIsOtherMembershipsOpen] = useState(false)
   // Nominees for the new membership (saved with it in nominee_details)
   const [nominees, setNominees] = useState<NomineeEntry[]>([])
+  // "Nominee provided?" — mandatory; "" = Select One
+  const [nomineeProvided, setNomineeProvided] = useState<NomineeProvided>("")
+  // Something typed in the nominee entry form that has not been added yet
+  const [nomineeDraftStarted, setNomineeDraftStarted] = useState(false)
+  // Create Member was pressed: show the Nominees tab's errors
+  const [nomineeErrorsShown, setNomineeErrorsShown] = useState(false)
+  const [activeTab, setActiveTab] = useState("personal")
   const [businessDate, setBusinessDate] = useState<string>("")
   // Membership types this branch may enroll (hierarchy level 2 → Nominal Member only).
   // Until loaded the existing options are shown; the API enforces the rule regardless.
@@ -321,6 +371,8 @@ export default function EnrollMemberPage() {
     setIsSearching(true)
     setCustomerDetails(null)
     setNominees([])
+    setNomineeProvided("")
+    setNomineeErrorsShown(false)
     try {
       const response = await fetch("/api/customers/lookup", {
         method: "POST",
@@ -399,9 +451,13 @@ export default function EnrollMemberPage() {
       popup.warning(memberTypeError)
       return
     }
-    const totals = nomineeTotals(nominees)
-    if (!totals.ok) {
-      popup.warning(`Nominee percentages must add up to exactly 100% (currently ${totals.total}%).`)
+    const nomineeBlock = enrollNomineeBlocker(nomineeProvided, nominees, {
+      draftStarted: nomineeProvided === "YES" && nomineeDraftStarted,
+    })
+    if (nomineeBlock) {
+      setNomineeErrorsShown(true)
+      setActiveTab("nominees")
+      popup.warning(nomineeBlock.message)
       return
     }
     setIsSubmitting(true)
@@ -410,7 +466,11 @@ export default function EnrollMemberPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...newMember, nominees }),
+        body: JSON.stringify({
+          ...newMember,
+          nominee_provided: nomineeProvided,
+          nominees: nomineeProvided === "YES" ? nominees : [],
+        }),
       })
 
       const data = await res.json()
@@ -447,6 +507,9 @@ export default function EnrollMemberPage() {
       setMemberFieldsReadOnly(true)
       setCustomerDetails(null)
       setNominees([])
+      setNomineeProvided("")
+      setNomineeErrorsShown(false)
+      setActiveTab("personal")
     } catch (e: any) {
       popup.error("Failed to create member: " + e.message)
     } finally {
@@ -613,7 +676,7 @@ export default function EnrollMemberPage() {
         {/* ── Tabs ── */}
         <Card>
           <CardContent className="p-0">
-            <Tabs defaultValue="personal" className="w-full">
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
               <div className="border-b px-6 pt-5">
                 <TabsList className="mb-5 grid h-auto w-full max-w-2xl grid-cols-2 sm:grid-cols-4">
                   <TabsTrigger value="personal" className="gap-1.5 data-[state=active]:text-amber-700">
@@ -627,7 +690,10 @@ export default function EnrollMemberPage() {
                   </TabsTrigger>
                   <TabsTrigger value="nominees" className="gap-1.5 data-[state=active]:text-amber-700">
                     <Users className="h-3.5 w-3.5" /> Nominees
-                    {nominees.length > 0 && <span className="text-xs tabular-nums">({nominees.length})</span>}
+                    {nomineeProvided === "YES" && nominees.length > 0 && <span className="text-xs tabular-nums">({nominees.length})</span>}
+                    {nomineeErrorsShown && enrollNomineeBlocker(nomineeProvided, nominees) && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-red-500" aria-label="Needs attention" />
+                    )}
                   </TabsTrigger>
                 </TabsList>
               </div>
@@ -852,13 +918,43 @@ export default function EnrollMemberPage() {
                   {memberFieldsReadOnly && (
                     <p className="text-sm text-muted-foreground">Search a customer by Aadhaar to add nominees.</p>
                   )}
-                  <NomineeEditor
-                    nominees={nominees}
-                    onChange={setNominees}
-                    asOfDate={businessDate || undefined}
+                  <NomineeProvidedQuestion
+                    value={nomineeProvided}
+                    onChange={(v) => setNomineeProvided(v)}
                     disabled={memberFieldsReadOnly}
-                    showMemberSearch
+                    error={nomineeErrorsShown && nomineeProvided === "" ? "Select whether a nominee is provided." : ""}
                   />
+                  {nomineeProvided === "NO" && (
+                    <p className="text-sm text-muted-foreground">The member will be created without nominee details.</p>
+                  )}
+                  {nomineeProvided === "YES" && (
+                    <>
+                      <NomineeEditor
+                        nominees={nominees}
+                        onChange={setNominees}
+                        asOfDate={businessDate || undefined}
+                        disabled={memberFieldsReadOnly}
+                        showMemberSearch
+                        enrollRules
+                        showErrors={nomineeErrorsShown}
+                        onDraftStartedChange={setNomineeDraftStarted}
+                      />
+                      {nomineeErrorsShown &&
+                        (() => {
+                          const block = enrollNomineeBlocker(nomineeProvided, nominees, { draftStarted: nomineeDraftStarted })
+                          return block?.field === "list" ? (
+                            <p className="text-sm text-red-600" role="alert">
+                              {block.message}
+                            </p>
+                          ) : null
+                        })()}
+                      <p className="text-xs text-muted-foreground">
+                        <span className="text-red-600">*</span> required ·{" "}
+                        <span className="text-orange-500">*</span> required when it applies (Membership ID for a member nominee, Guardian
+                        Name for a nominee under 18)
+                      </p>
+                    </>
+                  )}
                 </FieldGroup>
               </TabsContent>
             </Tabs>

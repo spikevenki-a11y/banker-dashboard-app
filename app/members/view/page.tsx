@@ -76,6 +76,8 @@ import {
   type FieldErrors,
 } from "@/lib/customer-required-fields"
 import { usePanIncomeLimit } from "@/hooks/usePanIncomeLimit"
+import { useCustomerAgeRules } from "@/hooks/useCustomerAgeRules"
+import { customerAge, dobError } from "@/lib/customer-age"
 import { formatCurrency } from "@/lib/number-format"
 import { Checkbox } from "@/components/ui/checkbox"
 
@@ -264,12 +266,18 @@ export default function ViewMemberPage() {
   >({})
   // Mandatory fields: tabs whose Update was tried show their missing fields in red
   const panIncomeLimit = usePanIncomeLimit()
+  // Date of birth rules: business date and Customer Age Validation limits (Settings → Configurations)
+  const { ageLimits, businessDate } = useCustomerAgeRules()
   const [editSameAddress, setEditSameAddress] = useState(false)
   const [checkedEditSections, setCheckedEditSections] = useState<MemberEditSection[]>([])
   const editRuleOptions = {
     sameAsCurrent: editSameAddress,
     annualIncome: selectedMember?.annual_income,
     panIncomeLimit,
+    // An unchanged stored date of birth is accepted as it is (same as the server)
+    ageLimits,
+    asOf: businessDate,
+    savedDob: selectedMember?.date_of_birth ?? null,
   }
   // Read-only view: mandatory fields that are empty on this (older) record, by field key
   const missingBySection = useMemo(() => {
@@ -886,7 +894,7 @@ export default function ViewMemberPage() {
                       <DetailField icon={Users} label="Spouse Name" value={selectedMember.spouse_name}
                         required={isSpouseRequired(selectedMember.marital_status)} missing={isMissing("spouse_name")} />
                       <DetailField icon={Calendar} label="Date of Birth" value={selectedMember.date_of_birth} required missing={isMissing("date_of_birth")} />
-                      <DetailField icon={Calendar} label="Age" value={calcAge(selectedMember.date_of_birth)} />
+                      <DetailField icon={Calendar} label="Age" value={calcAge(selectedMember.date_of_birth, businessDate)} />
                       <DetailField icon={User} label="Gender" value={selectedMember.gender} capitalize required missing={isMissing("gender")} />
                       <DetailField icon={Users} label="Marital Status" value={selectedMember.marital_status} capitalize required missing={isMissing("marital_status")} />
                       <DetailField icon={Book} label="Caste Category" value={selectedMember.caste_category} />
@@ -1047,7 +1055,7 @@ export default function ViewMemberPage() {
                       <>
                         {/* Summary Cards */}
                         {accountSummary && (
-                          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
                             <div className="rounded-lg border bg-emerald-50 p-4">
                               <div className="flex items-center gap-2">
                                 <TrendingUp className="h-4 w-4 text-emerald-600" />
@@ -1111,6 +1119,7 @@ export default function ViewMemberPage() {
                                     <TableHead className="font-semibold">Account No.</TableHead>
                                     <TableHead className="font-semibold">Scheme</TableHead>
                                     <TableHead className="font-semibold">Disbursed On</TableHead>
+                                    <TableHead className="font-semibold">Next Due</TableHead>
                                     <TableHead className="text-right font-semibold">Outstanding</TableHead>
                                     <TableHead className="font-semibold">Status</TableHead>
                                     <TableHead className="text-right font-semibold">Action</TableHead>
@@ -1127,9 +1136,9 @@ export default function ViewMemberPage() {
                                       </TableCell>
                                       <TableCell className="font-mono text-sm">
                                         {acc.account_number}
-                                        {acc.extra?.reference_no && (
+                                        {/* {acc.extra?.reference_no && (
                                           <div className="text-[10px] text-muted-foreground">Ref {acc.extra.reference_no}</div>
-                                        )}
+                                        )} */}
                                       </TableCell>
                                       <TableCell className="text-sm text-muted-foreground">
                                         {acc.scheme_name}
@@ -1137,22 +1146,39 @@ export default function ViewMemberPage() {
                                         {acc.extra && (
                                           <div className="text-xs">
                                             Sanctioned {fmtInr(acc.extra.sanctioned_amount)}
-                                            {acc.extra.emi_amount ? ` · EMI ${fmtInr(acc.extra.emi_amount)}` : ""}
+                                            {/* {acc.extra.emi_amount ? ` · EMI ${fmtInr(acc.extra.emi_amount)}` : ""} */}
                                           </div>
                                         )}
+                                        
+                                        
+                                      </TableCell>
+                                      <TableCell className="text-sm">
+                                        {acc.opening_date
+                                          ? formatDate(acc.opening_date)
+                                          : "---"}
+                                      </TableCell>
+                                      <TableCell className="text-sm">
                                         {acc.status !== "CLOSED" && acc.extra?.next_due_date && (
-                                          <div className="text-xs">Next due {fmtDay(acc.extra.next_due_date)}</div>
+                                          acc.extra?.next_due_overdue ? (
+                                            // due date before the business date and the instalment not fully paid
+                                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                              <span className="font-medium text-orange-600 dark:text-orange-400">{fmtDay(acc.extra.next_due_date)}</span>
+                                              <Badge
+                                                variant="outline"
+                                                className="h-5 border-orange-300 bg-orange-50 px-1.5 text-[10px] font-semibold text-orange-700 dark:border-orange-800 dark:bg-orange-950/40 dark:text-orange-300"
+                                              >
+                                                Overdue
+                                              </Badge>
+                                            </div>
+                                          ) : (
+                                            <div className="text-xs"> {fmtDay(acc.extra.next_due_date)}</div>
+                                          )
                                         )}
                                         {Number(acc.extra?.overdue_installments) > 0 && (
                                           <div className="text-xs font-medium text-red-600">
                                             {acc.extra?.overdue_installments} overdue installment{Number(acc.extra?.overdue_installments) > 1 ? "s" : ""}
                                           </div>
                                         )}
-                                      </TableCell>
-                                      <TableCell className="text-sm">
-                                        {acc.opening_date
-                                          ? formatDate(acc.opening_date)
-                                          : "---"}
                                       </TableCell>
                                       <TableCell className="text-right font-mono text-sm font-semibold text-emerald-700">
                                         {formatCurrency(acc.balance)}
@@ -1545,7 +1571,16 @@ export default function ViewMemberPage() {
                   <EditInput label="Father Name" k="father_name" form={editForm} onChange={ef} />
                   <EditInput label="Spouse Name" k="spouse_name" form={editForm} onChange={ef}
                     required={isSpouseRequired(editForm.marital_status)} error={editErrors.spouse_name} />
-                  <EditInput label="Date of Birth" k="date_of_birth" type="date" form={editForm} onChange={ef} required error={editErrors.date_of_birth} />
+                  <EditInput
+                    label="Date of Birth" k="date_of_birth" type="date" form={editForm} onChange={ef} required max={businessDate || undefined}
+                    error={
+                      editErrors.date_of_birth ||
+                      (editForm.date_of_birth && ageLimits
+                        ? dobError(editForm.date_of_birth, { asOf: businessDate, limits: ageLimits, unchangedFrom: selectedMember?.date_of_birth })
+                        : null) ||
+                      undefined
+                    }
+                  />
                   <EditSelect
                     label="Gender" k="gender" form={editForm} onChange={ef} required error={editErrors.gender}
                     options={[["male", "Male"], ["female", "Female"], ["others", "Others"]]}
@@ -1920,8 +1955,8 @@ function FieldError({ error }: { error?: string }) {
 }
 
 function EditInput({
-  label, k, form, onChange, type = "text", digits, required, error, disabled,
-}: EditFormProps & { label: string; type?: string; digits?: number; required?: boolean; error?: string; disabled?: boolean }) {
+  label, k, form, onChange, type = "text", digits, required, error, disabled, max,
+}: EditFormProps & { label: string; type?: string; digits?: number; required?: boolean; error?: string; disabled?: boolean; max?: string }) {
   return (
     <div className="space-y-1.5">
       <Label className="text-xs">{label}<RequiredStar show={required} /></Label>
@@ -1929,6 +1964,7 @@ function EditInput({
         type={type}
         inputMode={digits ? "numeric" : undefined}
         maxLength={digits}
+        max={max}
         disabled={disabled}
         aria-invalid={error ? true : undefined}
         className={error ? "border-destructive focus-visible:ring-destructive" : undefined}
@@ -1975,16 +2011,10 @@ function DetailSection({ title, children }: { title: string; children: React.Rea
   )
 }
 
-/* Age in whole years from a YYYY-MM-DD date of birth */
-function calcAge(dob?: string | null): string {
-  if (!dob) return ""
-  const d = new Date(dob)
-  if (isNaN(d.getTime())) return ""
-  const now = new Date()
-  let age = now.getFullYear() - d.getFullYear()
-  const m = now.getMonth() - d.getMonth()
-  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--
-  return age >= 0 ? String(age) : ""
+/* Age in whole years on the business date from a YYYY-MM-DD date of birth (never negative) */
+function calcAge(dob: string | null | undefined, businessDate: string): string {
+  const age = customerAge(dob, businessDate)
+  return age === null ? "" : String(age)
 }
 
 /* Reusable detail field component */

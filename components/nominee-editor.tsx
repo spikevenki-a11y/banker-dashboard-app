@@ -1,6 +1,6 @@
 "use client"
 
-import { useId, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -12,6 +12,7 @@ import { formatDate } from "@/lib/date-format"
 import { MemberSearchDialog } from "@/components/member-search-dialog"
 import { calculateAge } from "@/lib/member-age"
 import { isValidNomineePhone, normaliseNomineePhone } from "@/lib/savings-nominees"
+import { draftNeedsGuardian, nomineeDraftErrors, type NomineeDraftField } from "@/lib/member-nominee-rules"
 
 // Nominee list + entry form — same behaviour as Savings Management → Open Savings
 // Account → Nominee Details (Is Member lookup, auto-filled member details, manual
@@ -31,6 +32,25 @@ export type NomineeEntry = {
   address: string | null
   phone: string | null
   percentage: number | null
+  /** Guardian of a minor nominee (Enroll Member) */
+  guardian_name?: string | null
+}
+
+/** Red * = always required; orange * = required only when its condition applies. */
+function Req({ when = "always" }: { when?: "always" | "conditional" }) {
+  return (
+    <span className={when === "always" ? "text-red-600" : "text-orange-500"} aria-hidden="true">
+      {" "}*
+    </span>
+  )
+}
+
+function FieldError({ id, children }: { id: string; children: ReactNode }) {
+  return children ? (
+    <p id={id} className="text-xs text-red-600">
+      {children}
+    </p>
+  ) : null
 }
 
 const RELATIONS = ["Father", "Mother", "Spouse", "Son", "Daughter", "Brother", "Sister", "Other"]
@@ -60,6 +80,9 @@ export function NomineeEditor({
   excludeMessage = "The applicant cannot be their own nominee.",
   disabled = false,
   showMemberSearch = false,
+  enrollRules = false,
+  showErrors = false,
+  onDraftStartedChange,
 }: {
   nominees: NomineeEntry[]
   onChange: (next: NomineeEntry[]) => void
@@ -71,6 +94,17 @@ export function NomineeEditor({
   disabled?: boolean
   /** Show a Search Member button (member search popup) next to Membership ID */
   showMemberSearch?: boolean
+  /**
+   * Membership > Enroll Member rules (lib/member-nominee-rules.ts): every field of a
+   * non-member nominee is required, a member nominee must be loaded from the member record
+   * (its details read-only, no manual fallback), age is always from DOB, and a nominee under
+   * 18 needs a guardian name. Errors are shown per field.
+   */
+  enrollRules?: boolean
+  /** Show the entry form's field errors (e.g. after Create was pressed with no nominee added) */
+  showErrors?: boolean
+  /** Told whether anything has been entered in the entry form that is not yet added */
+  onDraftStartedChange?: (started: boolean) => void
 }) {
   const [draftNomineeName, setDraftNomineeName] = useState("")
   const [draftNomineeRelation, setDraftNomineeRelation] = useState("")
@@ -86,6 +120,9 @@ export function NomineeEditor({
   const [draftMemberLoading, setDraftMemberLoading] = useState(false)
   const [draftMemberNotFound, setDraftMemberNotFound] = useState(false) // lookup found no member: manual entry allowed
   const [draftNomineeError, setDraftNomineeError] = useState("")
+  const [draftGuardian, setDraftGuardian] = useState("")
+  // Add Nominee pressed with missing fields: show the field errors
+  const [addAttempted, setAddAttempted] = useState(false)
   // Membership ID last looked up, so leaving the field again does not re-fetch it
   const [draftLookedUpNo, setDraftLookedUpNo] = useState("")
   // Bumped whenever the Membership ID changes, so a slower earlier lookup is ignored
@@ -114,6 +151,7 @@ export function NomineeEditor({
     setDraftPhone("")
     setDraftMemberLoaded(false)
     setDraftMemberNotFound(false)
+    setDraftGuardian("")
   }
 
   const resetDraftNominee = () => {
@@ -123,6 +161,7 @@ export function NomineeEditor({
     setDraftIsMember(false)
     setDraftMembershipId("")
     setDraftNomineeError("")
+    setAddAttempted(false)
     cancelNomineeLookup()
   }
 
@@ -220,19 +259,59 @@ export function NomineeEditor({
   // Membership ID is pending, and open for manual entry when the ID is cleared or no
   // member was found — such a nominee is saved as a non-member nominee.
   const draftAsMember = draftIsMember && draftMemberLoaded
-  const detailsLocked = draftIsMember && !(draftMembershipId.trim() === "" || draftMemberNotFound)
-
-  const draftReady =
-    !disabled &&
-    draftPctValid &&
-    !draftPhoneError &&
-    !!draftNomineeRelation &&
-    (draftAsMember || (!detailsLocked && !!draftNomineeName.trim()))
+  // With the enrollment rules a member nominee's details only ever come from the member record
+  const detailsLocked = enrollRules ? draftIsMember : draftIsMember && !(draftMembershipId.trim() === "" || draftMemberNotFound)
 
   const totals = nomineeTotals(nominees)
 
+  // Enrollment rules: field-level errors of the entry form
+  const fieldErrors = enrollRules
+    ? nomineeDraftErrors(
+        {
+          isMember: draftIsMember,
+          membershipId: draftMembershipId,
+          memberLoaded: draftMemberLoaded,
+          name: draftNomineeName,
+          relation: draftNomineeRelation,
+          dob: draftDob,
+          gender: draftGender,
+          phone: draftPhone,
+          address: draftAddress,
+          percentage: draftPercentage,
+          guardianName: draftGuardian,
+        },
+        { asOf, existingTotal: totals.total },
+      )
+    : {}
+  const needsGuardian = enrollRules && (!draftIsMember || draftMemberLoaded) && draftNeedsGuardian({ dob: draftDob }, asOf)
+  const showFieldErrors = enrollRules && (addAttempted || (showErrors && nominees.length === 0))
+  const errorFor = (f: NomineeDraftField) => (showFieldErrors ? fieldErrors[f] : undefined)
+  const invalidProps = (f: NomineeDraftField) =>
+    errorFor(f) ? { "aria-invalid": true as const, "aria-describedby": fid(`${f}-error`) } : {}
+
+  const draftStarted =
+    draftIsMember ||
+    [draftMembershipId, draftNomineeName, draftNomineeRelation, draftDob, draftGender, draftPhone, draftAddress, draftPercentage, draftGuardian].some(
+      (v) => v.trim() !== "",
+    )
+  useEffect(() => {
+    onDraftStartedChange?.(draftStarted)
+  }, [draftStarted, onDraftStartedChange])
+
+  const draftReady = enrollRules
+    ? !disabled
+    : !disabled &&
+      draftPctValid &&
+      !draftPhoneError &&
+      !!draftNomineeRelation &&
+      (draftAsMember || (!detailsLocked && !!draftNomineeName.trim()))
+
   const handleAddNominee = () => {
     if (!draftReady) return
+    if (enrollRules && Object.keys(fieldErrors).length > 0) {
+      setAddAttempted(true)
+      return
+    }
     const age = draftAge === "" ? null : Number(draftAge)
     if (!draftAsMember && age !== null && (!Number.isInteger(age) || age < 0 || age > 150)) {
       setDraftNomineeError("Age must be a whole number between 0 and 150.")
@@ -251,6 +330,7 @@ export function NomineeEditor({
         address: draftAddress.trim() || null,
         phone: draftPhoneValue || null,
         percentage: Math.round(draftPctNum * 100) / 100,
+        ...(enrollRules ? { guardian_name: needsGuardian ? draftGuardian.trim() : null } : {}),
       },
     ])
     resetDraftNominee()
@@ -296,6 +376,7 @@ export function NomineeEditor({
                     ].filter(Boolean).join(" · ")}
                   </p>
                   {n.address && <p className="break-words text-xs text-muted-foreground">{n.address}</p>}
+                  {n.guardian_name && <p className="text-xs text-muted-foreground">Guardian: {n.guardian_name}</p>}
                 </div>
               </div>
               <Button
@@ -353,7 +434,9 @@ export function NomineeEditor({
 
           {/* Membership ID — enabled only for a member nominee */}
           <div className="space-y-1.5">
-            <Label htmlFor={fid("membership")} className="text-xs">Membership ID</Label>
+            <Label htmlFor={fid("membership")} className="text-xs">
+              Membership ID{enrollRules && <Req when="conditional" />}
+            </Label>
             <div className="flex gap-2">
               <div className="relative flex-1">
                 <Input
@@ -362,6 +445,7 @@ export function NomineeEditor({
                   value={draftMembershipId}
                   disabled={!draftIsMember}
                   className={draftMemberLoading ? "pr-9" : undefined}
+                  {...invalidProps("membershipId")}
                   onChange={(e) => {
                     // A changed or cleared ID drops the previously loaded member
                     setDraftMembershipId(e.target.value)
@@ -392,11 +476,12 @@ export function NomineeEditor({
                 </Button>
               )}
             </div>
+            <FieldError id={fid("membershipId-error")}>{errorFor("membershipId")}</FieldError>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor={fid("name")} className="text-xs">Nominee Name</Label>
+              <Label htmlFor={fid("name")} className="text-xs">Nominee Name{enrollRules && !draftIsMember && <Req />}</Label>
               <Input
                 id={fid("name")}
                 placeholder={detailsLocked ? "Filled from member record" : "Enter nominee name"}
@@ -404,13 +489,15 @@ export function NomineeEditor({
                 disabled={detailsLocked}
                 onChange={(e) => setDraftNomineeName(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleAddNominee()}
+                {...invalidProps("name")}
               />
+              <FieldError id={fid("name-error")}>{errorFor("name")}</FieldError>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor={fid("relation")} className="text-xs">Relationship</Label>
+              <Label htmlFor={fid("relation")} className="text-xs">Relationship{enrollRules && <Req />}</Label>
               <Select value={draftNomineeRelation} onValueChange={setDraftNomineeRelation}>
-                <SelectTrigger id={fid("relation")} className="w-full">
-                  <SelectValue placeholder="Select relationship" />
+                <SelectTrigger id={fid("relation")} className="w-full" {...invalidProps("relation")}>
+                  <SelectValue placeholder={enrollRules ? "Select One" : "Select relationship"} />
                 </SelectTrigger>
                 <SelectContent>
                   {RELATIONS.map((r) => (
@@ -418,27 +505,30 @@ export function NomineeEditor({
                   ))}
                 </SelectContent>
               </Select>
+              <FieldError id={fid("relation-error")}>{errorFor("relation")}</FieldError>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor={fid("dob")} className="text-xs">Date of Birth</Label>
+              <Label htmlFor={fid("dob")} className="text-xs">Date of Birth{enrollRules && !draftIsMember && <Req />}</Label>
               <Input
                 id={fid("dob")}
                 type="date"
                 value={draftDob}
                 disabled={detailsLocked}
-                max={asOfDate || undefined}
+                max={asOfDate || (enrollRules ? new Date().toISOString().slice(0, 10) : undefined)}
                 onChange={(e) => handleDraftDobChange(e.target.value)}
+                {...invalidProps("dob")}
               />
+              <FieldError id={fid("dob-error")}>{errorFor("dob")}</FieldError>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor={fid("gender")} className="text-xs">Gender</Label>
+                <Label htmlFor={fid("gender")} className="text-xs">Gender{enrollRules && !draftIsMember && <Req />}</Label>
                 {detailsLocked ? (
                   <Input id={fid("gender")} value={draftGender} disabled placeholder="—" />
                 ) : (
                   <Select value={draftGender} onValueChange={setDraftGender}>
-                    <SelectTrigger id={fid("gender")} className="w-full">
-                      <SelectValue placeholder="Select" />
+                    <SelectTrigger id={fid("gender")} className="w-full" {...invalidProps("gender")}>
+                      <SelectValue placeholder={enrollRules ? "Select One" : "Select"} />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="Male">Male</SelectItem>
@@ -447,6 +537,7 @@ export function NomineeEditor({
                     </SelectContent>
                   </Select>
                 )}
+                <FieldError id={fid("gender-error")}>{errorFor("gender")}</FieldError>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor={fid("age")} className="text-xs">Age</Label>
@@ -457,13 +548,16 @@ export function NomineeEditor({
                   max="150"
                   step="1"
                   value={draftAge}
-                  disabled={detailsLocked || !!draftDob}
+                  disabled={enrollRules || detailsLocked || !!draftDob}
+                  placeholder={enrollRules ? "From DOB" : undefined}
                   onChange={(e) => setDraftAge(e.target.value)}
                 />
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor={fid("percentage")} className="text-xs">Nominee Percentage (%) *</Label>
+              <Label htmlFor={fid("percentage")} className="text-xs">
+                Nominee Percentage (%){enrollRules ? <Req /> : " *"}
+              </Label>
               <Input
                 id={fid("percentage")}
                 type="number"
@@ -473,11 +567,16 @@ export function NomineeEditor({
                 placeholder="e.g. 50"
                 value={draftPercentage}
                 onChange={(e) => setDraftPercentage(e.target.value)}
+                {...invalidProps("percentage")}
               />
-              {draftPctError && <p className="text-xs text-red-600">{draftPctError}</p>}
+              {enrollRules ? (
+                <FieldError id={fid("percentage-error")}>{errorFor("percentage") || draftPctError}</FieldError>
+              ) : (
+                draftPctError && <p className="text-xs text-red-600">{draftPctError}</p>
+              )}
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor={fid("phone")} className="text-xs">Phone Number</Label>
+              <Label htmlFor={fid("phone")} className="text-xs">Phone Number{enrollRules && !draftIsMember && <Req />}</Label>
               <Input
                 id={fid("phone")}
                 type="tel"
@@ -485,23 +584,48 @@ export function NomineeEditor({
                 maxLength={15}
                 placeholder={draftAsMember ? "Filled from member record" : "Enter 10-digit phone number"}
                 value={draftPhone}
+                disabled={enrollRules && draftIsMember}
                 onChange={(e) => setDraftPhone(e.target.value)}
+                {...invalidProps("phone")}
               />
-              {draftPhoneError && <p className="text-xs text-red-600">{draftPhoneError}</p>}
+              {enrollRules ? (
+                <FieldError id={fid("phone-error")}>{errorFor("phone")}</FieldError>
+              ) : (
+                draftPhoneError && <p className="text-xs text-red-600">{draftPhoneError}</p>
+              )}
             </div>
             <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor={fid("address")} className="text-xs">Address</Label>
+              <Label htmlFor={fid("address")} className="text-xs">Address{enrollRules && !draftIsMember && <Req />}</Label>
               <Input
                 id={fid("address")}
                 placeholder={detailsLocked ? "Filled from member record" : "Enter nominee address"}
                 value={draftAddress}
                 disabled={detailsLocked}
                 onChange={(e) => setDraftAddress(e.target.value)}
+                {...invalidProps("address")}
               />
+              <FieldError id={fid("address-error")}>{errorFor("address")}</FieldError>
             </div>
+            {needsGuardian && (
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor={fid("guardian")} className="text-xs">
+                  Guardian Name<Req when="conditional" />
+                  <span className="ml-1 font-normal text-muted-foreground">(nominee is under 18)</span>
+                </Label>
+                <Input
+                  id={fid("guardian")}
+                  placeholder="Enter guardian name"
+                  maxLength={100}
+                  value={draftGuardian}
+                  onChange={(e) => setDraftGuardian(e.target.value)}
+                  {...invalidProps("guardianName")}
+                />
+                <FieldError id={fid("guardianName-error")}>{errorFor("guardianName")}</FieldError>
+              </div>
+            )}
           </div>
           {draftNomineeError && <p className="text-xs text-red-600">{draftNomineeError}</p>}
-          {draftIsMember && draftMemberNotFound && (
+          {!enrollRules && draftIsMember && draftMemberNotFound && (
             <p className="text-xs text-muted-foreground">
               Enter the nominee&apos;s details manually — they will be saved as a non-member nominee.
             </p>

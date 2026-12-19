@@ -66,34 +66,34 @@ describe("Fixed Principal, monthly", () => {
 
   it("accrues interest day-wise in the running period", () => {
     const d = computeLoanDues(rows, cfg)
-    // 10,000 × 12% × 26/365 = 85.479 → 85.48
-    expect(d.installments[0]).toMatchObject({ stage: "RUNNING", interest_days: 26, interest_base: 10000, interest_due: 85.48, penal_due: 0 })
+    // 10,000 × 12% × 26/365 = 85.479 → ₹85 (whole rupees)
+    expect(d.installments[0]).toMatchObject({ stage: "RUNNING", interest_days: 26, interest_base: 10000, interest_due: 85, penal_due: 0 })
     expect(d.installments[1].stage).toBe("UPCOMING")
-    expect(d.totals).toMatchObject({ principal_overdue: 0, interest_accrued: 85.48, penal_due: 0 })
+    expect(d.totals).toMatchObject({ principal_overdue: 0, interest_accrued: 85, penal_due: 0 })
   })
 
   it("charges scheduled interest on due instalments and penal on overdue principal", () => {
     const d = computeLoanDues(rows, { ...cfg, asOf: "2026-03-20" })
     const [a, b, c] = d.installments
-    // 3333.33 × 2% × 33/365 = 6.027 → 6.03
-    expect(a).toMatchObject({ stage: "DUE", interest_basis: "SCHEDULED", interest_due: 100, overdue_days: 33, penal_days: 33, penal_due: 6.03 })
-    // 3333.33 × 2% × 5/365 = 0.913 → 0.91
-    expect(b).toMatchObject({ stage: "DUE", interest_due: 66.67, overdue_days: 5, penal_due: 0.91 })
-    // 3333.34 × 12% × 5/365 = 5.479 → 5.48
-    expect(c).toMatchObject({ stage: "RUNNING", period_start: "2026-03-15", interest_days: 5, interest_due: 5.48 })
+    // 3333.33 × 2% × 33/365 = 6.027 → ₹6
+    expect(a).toMatchObject({ stage: "DUE", interest_basis: "SCHEDULED", interest_due: 100, overdue_days: 33, penal_days: 33, penal_due: 6 })
+    // scheduled interest 66.67 → ₹67; penal 3333.33 × 2% × 5/365 = 0.913 → ₹1
+    expect(b).toMatchObject({ stage: "DUE", interest_due: 67, overdue_days: 5, penal_due: 1 })
+    // 3333.34 × 12% × 5/365 = 5.479 → ₹5
+    expect(c).toMatchObject({ stage: "RUNNING", period_start: "2026-03-15", interest_days: 5, interest_due: 5 })
     expect(d.totals).toMatchObject({
       principal_overdue: 6666.66,
-      interest_overdue: 166.67,
-      interest_due: 172.15,
-      penal_due: 6.94,
-      total_due_now: 6840.27,
+      interest_overdue: 167,
+      interest_due: 172,
+      penal_due: 7,
+      total_due_now: 6840.66,
     })
   })
 
   it("gives grace days free of penal interest", () => {
     const d = computeLoanDues(rows, { ...cfg, asOf: "2026-03-20", penaltyGraceDays: 7 })
-    // 3333.33 × 2% × 26/365 = 4.749 → 4.75; instalment 2 is within its grace period
-    expect(d.installments[0]).toMatchObject({ overdue_days: 33, penal_from: "2026-02-22", penal_days: 26, penal_due: 4.75 })
+    // 3333.33 × 2% × 26/365 = 4.749 → ₹5; instalment 2 is within its grace period
+    expect(d.installments[0]).toMatchObject({ overdue_days: 33, penal_from: "2026-02-22", penal_days: 26, penal_due: 5 })
     expect(d.installments[1]).toMatchObject({ overdue_days: 5, penal_days: 0, penal_due: 0 })
   })
 
@@ -109,46 +109,46 @@ describe("Fixed Principal, monthly", () => {
     // ten days later: only the running instalment's interest since the collection
     // (its interest up to 20 Mar was collected with the overdue dues)
     const d3 = computeLoanDues(paid, { ...cfg, asOf: "2026-03-30" })
-    // 3333.34 × 12% × 10/365 = 10.959 → 10.96
-    expect(d3.totals).toMatchObject({ penal_due: 0, interest_due: 10.96 })
+    // ₹5 charged up to 20 Mar + 3333.34 × 12% × 10/365 (10.96) = 15.96 → ₹16, less ₹5 paid
+    expect(d3.totals).toMatchObject({ penal_due: 0, interest_due: 11 })
   })
 
   it("keeps a part-paid instalment open with the remainder due", () => {
     const d1 = computeLoanDues(rows, { ...cfg, asOf: "2026-02-25" })
-    // instalment 1: 100 interest + 3333.33 principal; penal 3333.33 × 2% × 10/365 = 1.83
-    expect(d1.installments[0]).toMatchObject({ interest_due: 100, penal_due: 1.83 })
+    // instalment 1: 100 interest + 3333.33 principal; penal 3333.33 × 2% × 10/365 = 1.83 → ₹2
+    expect(d1.installments[0]).toMatchObject({ interest_due: 100, penal_due: 2 })
     const part = collect(rows, d1, splitCollection(d1, 1500))
-    expect(part[0]).toMatchObject({ payment_status: "PENDING", penal_interest_paid: 1.83, interest_paid: 100, principal_paid: 1398.17 })
+    expect(part[0]).toMatchObject({ payment_status: "PENDING", penal_interest_charged: 2, penal_interest_paid: 2, interest_paid: 100, principal_paid: 1398 })
 
     // ten days later: penal only on the principal still unpaid, for the new days
     const d2 = computeLoanDues(part, { ...cfg, asOf: "2026-03-07" })
-    // 1935.16 × 2% × 10/365 = 1.060 → 1.06
-    expect(d2.installments[0]).toMatchObject({ principal_unpaid: 1935.16, interest_due: 0, penal_days: 10, penal_due: 1.06 })
+    // ₹2 charged + 1935.33 × 2% × 10/365 (1.06) = 3.06 → ₹3, less ₹2 paid
+    expect(d2.installments[0]).toMatchObject({ principal_unpaid: 1935.33, interest_due: 0, penal_days: 10, penal_charged: 3, penal_due: 1 })
   })
 
   it("refuses more interest or penal than is due", () => {
     const d = computeLoanDues(rows, { ...cfg, asOf: "2026-03-20" })
-    expect(allocateCollection(d, { principal: 0, interest: 200, penal: 0 }).error).toMatch(/Interest .* exceeds the interest due \(₹172\.15\)/)
-    expect(allocateCollection(d, { principal: 0, interest: 0, penal: 7 }).error).toMatch(/Penal interest .* exceeds/)
+    expect(allocateCollection(d, { principal: 0, interest: 200, penal: 0 }).error).toMatch(/Interest .* exceeds the interest due \(₹172\.00\)/)
+    expect(allocateCollection(d, { principal: 0, interest: 0, penal: 7.01 }).error).toMatch(/Penal interest .* exceeds/)
     expect(splitCollection(d, 20000).excess).toBeGreaterThan(0)
   })
 
   it("closes every instalment when the loan is paid off early", () => {
     const d = computeLoanDues(rows, { ...cfg, asOf: "2026-02-10" })
-    expect(d.totals.payoff_amount).toBe(10085.48)
+    expect(d.totals.payoff_amount).toBe(10085)
     const closed = collect(rows, d, splitCollection(d, d.totals.payoff_amount))
     expect(closed.every((r) => r.payment_status === "PAID")).toBe(true)
   })
 
   it("keeps an instalment paid early open for the rest of its scheduled interest", () => {
     const d1 = computeLoanDues(rows, { ...cfg, asOf: "2026-02-10" })
-    const early = collect(rows, d1, { principal: 3333.33, interest: 85.48, penal: 0 })
+    const early = collect(rows, d1, { principal: 3333.33, interest: 85, penal: 0 })
     expect(early[0]).toMatchObject({ payment_status: "PENDING", interest_calculated_upto: "2026-02-10" })
 
     // on the due date: interest for the last 5 days on the principal still outstanding
     const d2 = computeLoanDues(early, { ...cfg, asOf: "2026-02-15" })
-    // 6666.67 × 12% × 5/365 = 10.959 → 10.96
-    expect(d2.installments[0]).toMatchObject({ stage: "DUE", interest_basis: "ACCRUED", interest_days: 5, interest_due: 10.96, penal_due: 0 })
+    // ₹85 charged + 6666.67 × 12% × 5/365 (10.96) = 95.96 → ₹96, less ₹85 paid
+    expect(d2.installments[0]).toMatchObject({ stage: "DUE", interest_basis: "ACCRUED", interest_days: 5, interest_due: 11, penal_due: 0 })
   })
 })
 
@@ -175,20 +175,20 @@ describe("interest on the principal actually outstanding", () => {
 
     const d2 = computeLoanDues(pre, { ...cfg, asOf: "2026-03-15" })
     // scheduled 66.67 assumed 6,666.67 outstanding; only 3,333.34 was:
-    // 3,333.34 × 12% × 28/365 = 30.6849 → 30.68
+    // 3,333.34 × 12% × 28/365 = 30.6849 → ₹31
     expect(d2.installments[1]).toMatchObject({
       stage: "DUE",
       interest_basis: "ACCRUED",
       interest_base: 3333.34,
       interest_days: 28,
-      interest_due: 30.68,
+      interest_due: 31,
       principal_unpaid: 0,
     })
   })
 
   it("keeps the scheduled interest when the balance is as scheduled", () => {
     const d = computeLoanDues(rows, { ...cfg, asOf: "2026-03-15" })
-    expect(d.installments[1]).toMatchObject({ interest_basis: "SCHEDULED", interest_due: 66.67 })
+    expect(d.installments[1]).toMatchObject({ interest_basis: "SCHEDULED", interest_due: 67 }) // 66.67 → ₹67
   })
 
   it("keeps Flat interest on the loan principal", () => {
@@ -196,7 +196,7 @@ describe("interest on the principal actually outstanding", () => {
     const d1 = computeLoanDues(rows, flat)
     const pre = collect(rows, d1, { principal: 6666.66, interest: 100, penal: 0 })
     const d2 = computeLoanDues(pre, { ...flat, asOf: "2026-03-15" })
-    expect(d2.installments[1]).toMatchObject({ interest_basis: "SCHEDULED", interest_due: 66.67 })
+    expect(d2.installments[1]).toMatchObject({ interest_basis: "SCHEDULED", interest_due: 67 })
   })
 })
 
@@ -220,17 +220,17 @@ describe("interest on the loan account's outstanding", () => {
     const d = computeLoanDues(rows, cfg)
     expect(d).toMatchObject({ interest_on: "ACCOUNT", account_outstanding: 10000 })
     const [a, b, c] = d.installments
-    // 10,000 × 12% × 31/365 = 101.92 · × 28/365 = 92.05 · × 5/365 = 16.44
-    expect(a).toMatchObject({ interest_basis: "ACCRUED", interest_base: 10000, interest_days: 31, interest_due: 101.92 })
-    expect(b).toMatchObject({ interest_base: 10000, interest_days: 28, interest_due: 92.05 })
-    expect(c).toMatchObject({ stage: "RUNNING", interest_days: 5, interest_due: 16.44 })
-    expect(d.totals.interest_due).toBe(210.41)
+    // 10,000 × 12% × 31/365 = 101.92 → ₹102 · × 28/365 = 92.05 → ₹92 · × 5/365 = 16.44 → ₹16
+    expect(a).toMatchObject({ interest_basis: "ACCRUED", interest_base: 10000, interest_days: 31, interest_due: 102 })
+    expect(b).toMatchObject({ interest_base: 10000, interest_days: 28, interest_due: 92 })
+    expect(c).toMatchObject({ stage: "RUNNING", interest_days: 5, interest_due: 16 })
+    expect(d.totals.interest_due).toBe(210)
   })
 
   it("uses the recorded outstanding even when the schedule shows more", () => {
     const d = computeLoanDues(rows, { ...cfg, asOf: "2026-02-10", outstandingPrincipal: 5000 })
-    // 5,000 × 12% × 26/365 = 42.74
-    expect(d.installments[0]).toMatchObject({ interest_base: 5000, interest_due: 42.74 })
+    // 5,000 × 12% × 26/365 = 42.74 → ₹43
+    expect(d.installments[0]).toMatchObject({ interest_base: 5000, interest_due: 43 })
   })
 
   it("falls back to the schedule when the outstanding isn't recorded", () => {
@@ -244,13 +244,15 @@ describe("interest on the loan account's outstanding", () => {
     const split = splitCollection(d1, 7000)
     const paid = collect(rows, d1, split)
     // principal collected on overdue instalments still changes the base for the running one
-    expect(paid[2]).toMatchObject({ interest_calculated_upto: "2026-03-20", interest_charged: 16.44 })
+    expect(paid[2]).toMatchObject({ interest_calculated_upto: "2026-03-20", interest_charged: 16 })
 
     const outstanding = Math.round((10000 - split.principal) * 100) / 100
     const d2 = computeLoanDues(paid, { ...cfg, asOf: "2026-03-30", outstandingPrincipal: outstanding })
+    // all interest to 20 Mar was collected; ₹16 charged + 10 days on the new outstanding, in whole rupees
     const days10 = Math.round(outstanding * 12 * 10 / 365) / 100
+    expect(split.interest).toBe(d1.totals.interest_due)
     expect(d2.installments[2]).toMatchObject({ interest_from: "2026-03-20", interest_days: 10, interest_base: outstanding })
-    expect(d2.totals.interest_due).toBeCloseTo(d1.totals.interest_due - split.interest + days10, 2)
+    expect(d2.totals.interest_due).toBe(Math.round(16 + days10) - 16)
   })
 })
 
@@ -275,8 +277,8 @@ describe("suggested collection by business date", () => {
     const d = computeLoanDues(rows, cfg)
     expect(collectionBasis(d)).toMatchObject({ basis: "OVERDUE", overdue_installments: [1, 2], overdue_principal: 6666.66 })
     const split = defaultCollection(d)
-    // interest on 10,000 for 15 Jan – 20 Mar (101.92 + 92.05 + 16.44); penal on overdue rows
-    expect(split).toEqual({ principal: 6666.66, interest: 210.41, penal: d.totals.penal_due })
+    // interest on 10,000 for 15 Jan – 20 Mar (₹102 + ₹92 + ₹16); penal on overdue rows
+    expect(split).toEqual({ principal: 6666.66, interest: 210, penal: d.totals.penal_due })
     expect(d.totals.penal_due).toBeGreaterThan(0)
     expect(allocateCollection(d, split).error).toBeNull()
   })
@@ -290,26 +292,26 @@ describe("suggested collection by business date", () => {
   it("B: nothing overdue, a row due today → interest only", () => {
     const d1 = computeLoanDues(rows, { ...cfg, asOf: "2026-02-15" })
     expect(collectionBasis(d1)).toMatchObject({ basis: "DUE_TODAY", due_today_installments: [1] })
-    // 10,000 × 12% × 31/365 = 101.92, no principal, no penal
-    expect(defaultCollection(d1)).toEqual({ principal: 0, interest: 101.92, penal: 0 })
+    // 10,000 × 12% × 31/365 = 101.92 → ₹102, no principal, no penal
+    expect(defaultCollection(d1)).toEqual({ principal: 0, interest: 102, penal: 0 })
   })
 
   it("neither → interest on the outstanding only", () => {
     const d = computeLoanDues(rows, { ...cfg, asOf: "2026-02-10" })
     expect(collectionBasis(d).basis).toBe("INTEREST")
-    // 10,000 × 12% × 26/365 = 85.48
-    expect(defaultCollection(d)).toEqual({ principal: 0, interest: 85.48, penal: 0 })
+    // 10,000 × 12% × 26/365 = 85.48 → ₹85
+    expect(defaultCollection(d)).toEqual({ principal: 0, interest: 85, penal: 0 })
   })
 
   it("interest collected on the due date isn't charged again when the row turns overdue", () => {
     const d1 = computeLoanDues(rows, { ...cfg, asOf: "2026-02-15" })
     const paid = collect(rows, d1, defaultCollection(d1))
-    expect(paid[0]).toMatchObject({ payment_status: "PENDING", interest_paid: 101.92 })
+    expect(paid[0]).toMatchObject({ payment_status: "PENDING", interest_paid: 102 })
     const d2 = computeLoanDues(paid, { ...cfg, asOf: "2026-02-16" })
     expect(collectionBasis(d2).basis).toBe("OVERDUE")
-    // instalment 1: no interest left; instalment 2: one day on 10,000 = 3.29
+    // instalment 1: no interest left; instalment 2: one day on 10,000 = 3.29 → ₹3
     expect(d2.installments[0].interest_due).toBe(0)
-    expect(d2.totals.interest_due).toBe(3.29)
+    expect(d2.totals.interest_due).toBe(3)
     expect(defaultCollection(d2).principal).toBe(3333.33)
   })
 })
@@ -334,15 +336,16 @@ describe("collection summary on the account's outstanding", () => {
     const d1 = computeLoanDues(rows, cfg)
     const split = splitCollection(d1, 20000)
     const s1 = collectionSummary(d1, split)
-    expect(s1).toMatchObject({ outstanding_principal: 100000, applicable_interest: 986.3, total_outstanding: 100986.3 })
-    expect(s1.remaining.total).toBe(80986.3)
+    // 1,00,000 × 12% × 30/365 = 986.30 → ₹986
+    expect(s1).toMatchObject({ outstanding_principal: 100000, applicable_interest: 986, total_outstanding: 100986 })
+    expect(s1.remaining.total).toBe(80986)
 
     // the account's outstanding goes down by the principal collected
     const part = collect(rows, d1, split)
     const d2 = computeLoanDues(part, { ...cfg, asOf: "2026-03-02", outstandingPrincipal: 100000 - split.principal })
     const s2 = collectionSummary(d2, { principal: 0, interest: 0, penal: 0 })
-    // 80,986.30 × 12% × 30/365 = 798.77
-    expect(s2).toMatchObject({ outstanding_principal: 80986.3, interest_from: "2026-01-31", applicable_interest: 798.77, total_outstanding: 81785.07 })
+    // 80,986 × 12% × 30/365 = 798.77 → ₹799
+    expect(s2).toMatchObject({ outstanding_principal: 80986, interest_from: "2026-01-31", applicable_interest: 799, total_outstanding: 81785 })
   })
 })
 
@@ -366,20 +369,20 @@ describe("collection summary", () => {
     const d = computeLoanDues(rows, cfg)
     const split = splitCollection(d, 20000)
     const s = collectionSummary(d, split)
-    // 1,00,000 × 12% × 30/365 = 986.30
+    // 1,00,000 × 12% × 30/365 = 986.30 → ₹986
     expect(s).toMatchObject({
       outstanding_principal: 100000,
       interest_rate: 12,
       interest_from: "2026-01-01",
       collection_date: "2026-01-31",
-      applicable_interest: 986.3,
+      applicable_interest: 986,
       other_charges: 0,
-      total_outstanding: 100986.3,
+      total_outstanding: 100986,
       collection_amount: 20000,
       excess: 0,
     })
     // interest first, then principal
-    expect(s.remaining).toEqual({ principal: 80986.3, interest: 0, penal: 0, total: 80986.3 })
+    expect(s.remaining).toEqual({ principal: 80986, interest: 0, penal: 0, total: 80986 })
   })
 
   it("starts interest from the last collection and reports an excess", () => {
@@ -387,8 +390,8 @@ describe("collection summary", () => {
     const part = collect(rows, d1, splitCollection(d1, 20000))
     const d2 = computeLoanDues(part, { ...cfg, asOf: "2026-03-02" })
     const s = collectionSummary(d2, { principal: 0, interest: 0, penal: 0 })
-    // 80,986.30 × 12% × 30/365 = 798.77
-    expect(s).toMatchObject({ outstanding_principal: 80986.3, interest_from: "2026-01-31", applicable_interest: 798.77 })
+    // ₹986 charged + 80,986 × 12% × 30/365 (798.77) = 1784.77 → ₹1,785, less ₹986 paid = ₹799
+    expect(s).toMatchObject({ outstanding_principal: 80986, interest_from: "2026-01-31", applicable_interest: 799 })
     expect(collectionSummary(d2, { principal: 90000, interest: 0, penal: 0 }).excess).toBeGreaterThan(0)
   })
 })
@@ -411,14 +414,14 @@ describe("On Maturity", () => {
 
   it("accrues interest on the principal outstanding after a part-payment", () => {
     const d1 = computeLoanDues(rows, cfg)
-    // 10,000 × 12% × 90/365 = 295.89
-    expect(d1.installments[0]).toMatchObject({ stage: "RUNNING", interest_days: 90, interest_due: 295.89 })
-    const part = collect(rows, d1, { principal: 4000, interest: 295.89, penal: 0 })
+    // 10,000 × 12% × 90/365 = 295.89 → ₹296
+    expect(d1.installments[0]).toMatchObject({ stage: "RUNNING", interest_days: 90, interest_due: 296 })
+    const part = collect(rows, d1, { principal: 4000, interest: 296, penal: 0 })
     expect(part[0].payment_status).toBe("PENDING")
 
     const d2 = computeLoanDues(part, { ...cfg, asOf: "2026-07-01" })
-    // 6,000 × 12% × 91/365 = 179.51
-    expect(d2.installments[0]).toMatchObject({ interest_from: "2026-04-01", interest_days: 91, interest_base: 6000, interest_due: 179.51 })
+    // ₹296 charged + 6,000 × 12% × 91/365 (179.51) = 475.51 → ₹476, less ₹296 paid
+    expect(d2.installments[0]).toMatchObject({ interest_from: "2026-04-01", interest_days: 91, interest_base: 6000, interest_due: 180 })
 
     const closed = collect(part, d2, splitCollection(d2, d2.totals.payoff_amount))
     expect(closed[0].payment_status).toBe("PAID")
@@ -426,16 +429,16 @@ describe("On Maturity", () => {
 
   it("carries penal interest not collected and adds only the new days", () => {
     const d1 = computeLoanDues(rows, { ...cfg, asOf: "2027-01-31" })
-    // 10,000 × 2% × 30/365 = 16.44
-    expect(d1.installments[0]).toMatchObject({ interest_due: 1200, overdue_days: 30, penal_due: 16.44 })
+    // 10,000 × 2% × 30/365 = 16.44 → ₹16
+    expect(d1.installments[0]).toMatchObject({ interest_due: 1200, overdue_days: 30, penal_due: 16 })
     const part = collect(rows, d1, { principal: 0, interest: 1200, penal: 10 })
 
     const same = computeLoanDues(part, { ...cfg, asOf: "2027-01-31" })
-    expect(same.installments[0]).toMatchObject({ interest_due: 0, penal_carried: 6.44, penal_days: 0, penal_due: 6.44 })
+    expect(same.installments[0]).toMatchObject({ interest_due: 0, penal_carried: 6, penal_days: 0, penal_due: 6 })
 
     const later = computeLoanDues(part, { ...cfg, asOf: "2027-02-10" })
-    // 6.44 carried + 10,000 × 2% × 10/365 (5.48)
-    expect(later.installments[0]).toMatchObject({ penal_days: 10, penal_accrued: 5.48, penal_due: 11.92 })
+    // ₹16 charged + 10,000 × 2% × 10/365 (5.48) = 21.48 → ₹21, less ₹10 paid
+    expect(later.installments[0]).toMatchObject({ penal_days: 10, penal_accrued: 5, penal_charged: 21, penal_due: 11 })
   })
 })
 

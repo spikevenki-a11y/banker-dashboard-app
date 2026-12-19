@@ -19,7 +19,7 @@ export type Queryable = { query: (text: string, params?: any[]) => Promise<{ row
 const CONTEXT_COLUMNS = `la.loan_application_id,
             la.application_status,
             la.loan_outstanding,
-            COALESCE(NULLIF(la.interest_rate, 0), lsd.interest_rate, sch.interest_rate) AS interest_rate,
+            COALESCE(NULLIF(la.interest_rate, 0), lsd.interest_rate) AS interest_rate,
             lsd.repayment_method,
             lsd.repayment_type AS repayment_frequency,
             sch.penal_interest_rate,
@@ -41,7 +41,7 @@ const contextFrom = (loanNoSql: string) => `FROM loan_transaction_details ref
      ) sch ON true
      LEFT JOIN LATERAL (
        SELECT * FROM loan_sanction_details s
-       WHERE s.loan_application_id = la.loan_application_id
+       WHERE s.loan_application_id = la.loan_application_id and s.branch_id = la.branch_id
        ORDER BY s.sanction_date DESC NULLS LAST, s.created_at DESC NULLS LAST
        LIMIT 1
      ) lsd ON true

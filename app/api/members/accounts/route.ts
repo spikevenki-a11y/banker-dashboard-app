@@ -232,7 +232,12 @@ export async function GET(req: NextRequest) {
           emi_amount: Number(row.emi_amount || 0),
           tenure_months: row.loan_tenure_months,
           overdue_installments: row.overdue_installments || 0,
+          // earliest instalment not fully paid (PENDING / OVERDUE in the repayment schedule)
           next_due_date: row.next_due_date,
+          // display only: that instalment's due date is before the ERP business date
+          next_due_overdue:
+            status !== "CLOSED" && !!row.next_due_date && !!session.businessDate &&
+            String(row.next_due_date) < String(session.businessDate).slice(0, 10),
         },
       }
     })

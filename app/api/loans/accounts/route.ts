@@ -1,6 +1,7 @@
 import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { loanTxnInBalanceSql } from "@/lib/loan-transaction-status"
 
 // GET: Fetch active loan accounts
 export async function GET(request: NextRequest) {
@@ -31,13 +32,15 @@ export async function GET(request: NextRequest) {
         c.full_name as member_name,
         c.mobile_no,
         ltd.loan_account_no,
-        (SELECT COALESCE(SUM(credit_principal_amount + credit_interest_amount), 0) FROM loan_transaction_details WHERE loan_account_no = ltd.loan_account_no AND transaction_type = 'REPAYMENT') as total_paid,
-        (SELECT balance_after_transaction FROM loan_transaction_details WHERE loan_account_no = ltd.loan_account_no ORDER BY created_at DESC LIMIT 1) as outstanding_balance,
+        -- collections count once applied to the loan (verified); rejected ones never count
+        (SELECT COALESCE(SUM(t.credit_principal_amount + t.credit_interest_amount), 0) FROM loan_transaction_details t WHERE t.loan_account_no = ltd.loan_account_no AND t.transaction_type = 'REPAYMENT' AND ${loanTxnInBalanceSql("t")}) as total_paid,
+        (SELECT t.balance_after_transaction FROM loan_transaction_details t WHERE t.loan_account_no = ltd.loan_account_no AND ${loanTxnInBalanceSql("t")} ORDER BY t.created_at DESC LIMIT 1) as outstanding_balance,
         (SELECT COUNT(*) FROM loan_repayment_schedule_details WHERE loan_account_no = ltd.loan_account_no AND payment_status = 'PAID') as paid_installments,
         (SELECT COUNT(*) FROM loan_repayment_schedule_details WHERE loan_account_no = ltd.loan_account_no) as total_installments,
         (SELECT COUNT(*) FROM loan_repayment_schedule_details WHERE loan_account_no = ltd.loan_account_no AND payment_status = 'OVERDUE') as overdue_installments
       FROM loan_applications la
       JOIN loan_sanction_details ls ON la.loan_application_id = ls.loan_application_id
+        and ls.branch_id = la.branch_id
       JOIN loan_schemes lscheme ON la.scheme_id = lscheme.scheme_id
       JOIN memberships m ON la.membership_no = CAST(m.membership_no AS VARCHAR)
       JOIN customers c ON m.customer_code = c.customer_code

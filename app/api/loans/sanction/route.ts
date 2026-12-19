@@ -181,6 +181,7 @@ export async function POST(request: NextRequest) {
         method: repayment_method,
         frequency: repaymentFrequency,
         startDate: businessDate,
+        wholeRupees: true, // member loans: instalments in whole rupees
       })
       if (schedule.length === 0) {
         await client.query("ROLLBACK")

@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
 
     const baseFrom = `
       FROM loan_applications la
-      LEFT JOIN loan_sanction_details lsd ON lsd.loan_application_id = la.loan_application_id
+      LEFT JOIN loan_sanction_details lsd ON lsd.loan_application_id = la.loan_application_id A
       LEFT JOIN loan_schemes ls ON ls.scheme_id = la.scheme_id AND ls.branch_id = la.branch_id
       LEFT JOIN memberships m ON m.membership_no::text = la.membership_no::text AND m.branch_id = la.branch_id
       LEFT JOIN customers c ON c.customer_code = m.customer_code

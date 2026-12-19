@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
 import { getSession } from "@/lib/auth/session"
 
 export async function GET() {
@@ -145,6 +146,7 @@ export async function GET() {
       LEFT JOIN loan_transaction_details ltd ON date_trunc('month', ltd.transaction_date) = m.month
         AND ltd.transaction_type = 'disbursement'
         AND ltd.branch_id = $1
+        AND ${loanTxnNotRejectedSql("ltd")}
       GROUP BY m.month
       ORDER BY m.month
     `, [branchId])

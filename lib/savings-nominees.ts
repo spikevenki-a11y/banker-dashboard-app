@@ -26,6 +26,7 @@ export type SavingsNomineeInput = {
   address: string | null
   phone: string | null // nominee phone number; member nominees default to the member's mobile number
   percentage: number | null // share of the nominee, > 0 and <= 100
+  guardian_name?: string | null // guardian of a minor nominee (Enroll Member requires it under 18)
 }
 
 // Nominee phone number: 10 digits (same rule as member mobile numbers). Spaces,
@@ -61,6 +62,7 @@ export function cleanNominees(nominees: unknown): SavingsNomineeInput[] {
         address: str(n?.address) || null,
         phone: normaliseNomineePhone(n?.phone) || null,
         percentage: pct,
+        guardian_name: str(n?.guardian_name) || null,
       }
     })
     .filter((n) => n.relation && (n.is_member ? n.membership_id : n.name))
@@ -75,6 +77,22 @@ export function formatMemberAddress(a: Record<string, any>): string {
     .join(", ")
 }
 
+// Guardian of a minor nominee: required under 18 with the enrollment rules, kept only for a minor.
+function guardianFor(
+  label: string,
+  age: number | null,
+  given: string | null | undefined,
+  required: boolean | undefined,
+): { value: string | null; error?: string } {
+  const minor = age !== null && age >= 0 && age < MINOR_NOMINEE_AGE
+  const name = (given ?? "").trim()
+  if (!minor) return { value: null }
+  if (!name && required) return { value: null, error: `${label}: guardian name is required for a nominee under ${MINOR_NOMINEE_AGE}` }
+  return { value: name || null }
+}
+
+export const MINOR_NOMINEE_AGE = 18
+
 // Replaces the account's nominees. Must run inside the caller's transaction.
 // Returns an error message (caller rolls back and responds 400) or null on success.
 export async function saveSavingsNominees(
@@ -87,6 +105,12 @@ export async function saveSavingsNominees(
     nominees: SavingsNomineeInput[]
     requirePercentage?: boolean // new accounts must give every nominee a percentage
     requireTotal100?: boolean // when nominees are given, their percentages must total exactly 100
+    /**
+     * Membership > Enroll Member rules (lib/member-nominee-rules.ts): a non-member nominee needs
+     * name, date of birth, gender, a 10-digit phone and address; a member nominee's details are
+     * always taken from the member record; a nominee under 18 needs a guardian name.
+     */
+    enrollRules?: boolean
   }
 ): Promise<string | null> {
   const branchId = String(opts.branchId)
@@ -98,11 +122,12 @@ export async function saveSavingsNominees(
   const rows: {
     is_member: boolean; member_id: string | null; name: string; relation: string
     dob: string | null; gender: string | null; age: number; address: string | null
-    phone: string | null; percentage: number
+    phone: string | null; percentage: number; guardian_name: string | null
   }[] = []
   const seenMembers = new Set<string>()
 
-  for (const [idx, n] of opts.nominees.entries()) {
+  for (const [idx, given] of opts.nominees.entries()) {
+    let n = given
     const label = `Nominee ${idx + 1}`
 
     let percentage = 0
@@ -134,6 +159,10 @@ export async function saveSavingsNominees(
       if (found.length === 0) return `${label}: member ${memberId} not found in this branch`
 
       const m = found[0]
+      if (opts.enrollRules) {
+        // Member-sourced details cannot be edited: always the member's record
+        n = { ...n, name: "", dob: null, gender: null, address: null, phone: null, age: null }
+      }
       // Details as entered (screens may let the user edit the member's details),
       // otherwise from the member's record. The member reference is always kept.
       const dob = n.dob || m.date_of_birth || null
@@ -156,7 +185,10 @@ export async function saveSavingsNominees(
       if (phone && phone !== memberMobile && !isValidNomineePhone(phone)) {
         return `${label}: phone number must be 10 digits`
       }
+      const guardian = guardianFor(label, age, n.guardian_name, opts.enrollRules)
+      if (guardian.error) return guardian.error
       rows.push({
+        guardian_name: guardian.value,
         is_member: true,
         member_id: memberId,
         name: n.name || String(m.full_name || "").trim(),
@@ -170,6 +202,12 @@ export async function saveSavingsNominees(
       })
     } else {
       if (!n.name) return `${label}: nominee name is required`
+      if (opts.enrollRules) {
+        if (!n.dob) return `${label}: date of birth is required`
+        if (!n.gender) return `${label}: gender is required`
+        if (!n.phone) return `${label}: phone number is required`
+        if (!n.address) return `${label}: address is required`
+      }
       let age = n.age
       if (n.dob) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(n.dob) || isNaN(new Date(n.dob).getTime())) {
@@ -185,7 +223,10 @@ export async function saveSavingsNominees(
       if (n.phone && !isValidNomineePhone(n.phone)) {
         return `${label}: phone number must be 10 digits`
       }
+      const guardian = guardianFor(label, age, n.guardian_name, opts.enrollRules)
+      if (guardian.error) return guardian.error
       rows.push({
+        guardian_name: guardian.value,
         is_member: false,
         member_id: null,
         name: n.name,
@@ -218,17 +259,21 @@ export async function saveSavingsNominees(
   )
 
   for (const r of rows) {
+    // guardian_name (scripts/104_nominee_guardian.sql) is written only when there is one,
+    // so screens without guardians keep working on a database without the column.
+    const withGuardian = r.guardian_name !== null
     // clock_timestamp() (not NOW()) so rows inserted in one transaction keep their entry order
     await client.query(
       `INSERT INTO nominee_details (
          branch_id, account_number, is_member, member_id,
          nominee_name, nominee_relation, nominee_dob, nominee_gender,
-         nominee_age, nominee_address, nominee_percentage, nominee_phone, created_at, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, clock_timestamp(), clock_timestamp())`,
+         nominee_age, nominee_address, nominee_percentage, nominee_phone,${withGuardian ? " guardian_name," : ""} created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,${withGuardian ? " $13," : ""} clock_timestamp(), clock_timestamp())`,
       [
         branchId, accountNumber, r.is_member, r.member_id ? r.member_id.slice(0, 20) : null,
         r.name.slice(0, 100), r.relation.slice(0, 50), r.dob, r.gender ? r.gender.slice(0, 10) : null,
         r.age, r.address, r.percentage, r.phone ? r.phone.slice(0, 15) : null,
+        ...(withGuardian ? [r.guardian_name!.slice(0, 100)] : []),
       ]
     )
   }

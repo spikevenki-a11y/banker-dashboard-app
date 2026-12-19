@@ -34,6 +34,7 @@
 import { initialsOf } from "./proforma-1"
 import { memberClosureReasonLabel } from "@/lib/member-closure-shared"
 import { REGISTER_MODULES, remarkText, type RegisterAccount, type RegisterModule } from "./accounts-register"
+import { loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
 
 export type SourceRow = {
   account_no: string
@@ -139,7 +140,7 @@ SELECT la.loan_application_id::text AS account_no, la.membership_no::text AS mem
   LEFT JOIN LATERAL (
     SELECT t.transaction_date, t.voucher_no FROM loan_transaction_details t
      WHERE t.branch_id = la.branch_id AND t.loan_account_no = la.loan_application_id::text
-       AND t.transaction_type = 'REPAYMENT'
+       AND t.transaction_type = 'REPAYMENT' AND ${loanTxnNotRejectedSql("t")}
      ORDER BY t.transaction_date DESC, t.created_at DESC LIMIT 1
   ) cl ON UPPER(TRIM(COALESCE(la.application_status, ''))) = 'CLOSED'
   ${checkerOf("ou", "g.branch_id = la.branch_id AND g.business_date = op.transaction_date AND g.voucher_id = op.voucher_no")}

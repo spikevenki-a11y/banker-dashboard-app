@@ -225,10 +225,10 @@ export function MemberSummaryCard({ memberInfo }: { memberInfo: MemberSummaryInf
                 <p className="text-xs text-muted-foreground">Father's Name</p>
                 <p className="text-sm font-semibold">{memberInfo.father_name || "---"}</p>
               </div>
-              <div>
+              {/* <div>
                 <p className="text-xs text-muted-foreground">Religion</p>
                 <p className="text-sm font-semibold">{memberInfo.religion || "---"}</p>
-              </div>
+              </div> */}
               <div>
                 <p className="text-xs text-muted-foreground">Aadhaar Number</p>
                 <p className="text-sm font-mono font-semibold">{memberInfo.aadhaar_no || "---"}</p>

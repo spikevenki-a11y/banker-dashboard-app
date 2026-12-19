@@ -278,18 +278,21 @@ export async function POST(request: NextRequest) {
     }
 
     // Same calculation as Loan Sanction / Disbursement, on the sanctioned amount from
-    // the disbursement date
-    const schedule = buildRepaymentSchedule({
-      principal: Number(loan.sanctioned_amount),
-      annualRate: Number(loan.interest_rate),
-      tenureMonths: tenure,
-      moratoriumMonths: moratorium,
-      moratoriumInterestPayable,
-      method,
-      frequency,
-      startDate: loan.disbursement_date,
-      firstInstallmentDate: repayment_start_date,
-    })
+    // the disbursement date, in whole rupees (member loans)
+    const build = (wholeRupees: boolean) =>
+      buildRepaymentSchedule({
+        principal: Number(loan.sanctioned_amount),
+        annualRate: Number(loan.interest_rate),
+        tenureMonths: tenure,
+        moratoriumMonths: moratorium,
+        moratoriumInterestPayable,
+        method,
+        frequency,
+        startDate: loan.disbursement_date,
+        firstInstallmentDate: repayment_start_date,
+        wholeRupees,
+      })
+    let schedule = build(true)
     if (schedule.length === 0) {
       await client.query("ROLLBACK")
       return NextResponse.json({ error: "Could not build the repayment schedule — check amount, rate and tenure" }, { status: 400 })
@@ -308,7 +311,18 @@ export async function POST(request: NextRequest) {
        FOR UPDATE`,
       [loan_account_no]
     )
-    const plan = planScheduleUpdate(saved as SavedScheduleRow[], schedule)
+    let plan = planScheduleUpdate(saved as SavedScheduleRow[], schedule)
+    // A schedule saved before whole-rupee rounding whose instalments already have
+    // collections: rounding would alter those instalments, so the schedule is kept on the
+    // paisa calculation it was built with (the due dates are the same either way).
+    if (plan.status === "CONFLICT") {
+      const paisaSchedule = build(false)
+      const paisaPlan = planScheduleUpdate(saved as SavedScheduleRow[], paisaSchedule)
+      if (paisaPlan.status !== "CONFLICT") {
+        schedule = paisaSchedule
+        plan = paisaPlan
+      }
+    }
 
     if (plan.status === "CONFLICT") {
       await client.query("ROLLBACK")

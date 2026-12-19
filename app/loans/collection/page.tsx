@@ -57,6 +57,8 @@ import { Progress } from "@/components/ui/progress"
 import { MemberSearchDialog } from "@/components/member-search-dialog"
 import { MemberSummaryCard, type MemberSummaryInfo } from "@/components/member-summary-card"
 import { formatCurrency } from "@/lib/number-format"
+import { sum, toPaise, toRupees } from "@/lib/money"
+import { voucherVerification, VOUCHER_VERIFICATION_LABEL, type VoucherVerification } from "@/lib/voucher-verification"
 import {
   allocateCollection,
   collectionBasis,
@@ -125,6 +127,20 @@ type Transaction = {
   credit_penal_interest_amount?: number
   balance_after_transaction: number
   remarks: string
+  /** gl_batches.status of the transaction's voucher (null when no voucher was found) */
+  voucher_status?: string | null
+}
+
+// Verification status badge, and the highlight for rows not yet verified
+const VERIFICATION_BADGE: Record<VoucherVerification, string> = {
+  VERIFIED: "border-teal-200 bg-teal-50 text-teal-700 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-300",
+  NOT_VERIFIED: "border-amber-300 bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300",
+  REJECTED: "border-red-300 bg-red-100 text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300",
+  NO_VOUCHER: "border-muted-foreground/30 text-muted-foreground",
+}
+const VERIFICATION_ROW: Partial<Record<VoucherVerification, string>> = {
+  NOT_VERIFIED: "bg-amber-50 hover:bg-amber-100/70 dark:bg-amber-950/20 dark:hover:bg-amber-950/30",
+  REJECTED: "bg-red-50 hover:bg-red-100/70 dark:bg-red-950/20 dark:hover:bg-red-950/30",
 }
 
 // Number inputs on this screen: no spinner buttons, and no stepping with the
@@ -181,6 +197,8 @@ function LoanCollectionContent() {
   const [businessDate, setBusinessDate] = useState("")
   const [collectionDate, setCollectionDate] = useState("")
   const [penalGlConfigured, setPenalGlConfigured] = useState(true)
+  // A collection saved but awaiting voucher verification (not yet applied to the loan)
+  const [pendingCollection, setPendingCollection] = useState<{ voucher_no: number | null; transaction_date: string } | null>(null)
   // principal outstanding on the loan account (latest posted balance)
   const [accountBalance, setAccountBalance] = useState<number | null>(null)
 
@@ -412,6 +430,7 @@ function LoanCollectionContent() {
         setLoanSummary(data.summary || {})
         setDues(data.dues || null)
         setPenalGlConfigured(data.penal_gl_configured !== false)
+        setPendingCollection(data.pending_collection ?? null)
         setAccountBalance(typeof data.account_balance === "number" ? data.account_balance : null)
         if (data.business_date) setBusinessDate(data.business_date)
         if (!asOf && data.dues?.as_of) setCollectionDate(data.dues.as_of)
@@ -477,13 +496,14 @@ function LoanCollectionContent() {
 
       if (data.error) throw new Error(data.error)
 
-      setSuccessTitle("Payment Recorded")
+      setSuccessTitle("Collection Saved — Pending Verification")
       setSuccessMessage(
-        `Repayment of ${formatCurrency(collectionAmount)} recorded successfully!\n` +
+        `Collection of ${formatCurrency(collectionAmount)} saved under voucher ${data.voucher_no}.\n` +
         `Principal: ${formatCurrency(data.principal_paid)}, Interest: ${formatCurrency(data.interest_paid)}` +
         `, Penal Interest: ${formatCurrency(data.penal_interest_paid || 0)}\n` +
-        (data.penal_interest_waived > 0 ? `Penal interest waived: ${formatCurrency(data.penal_interest_waived)}\n` : "") +
-        `Voucher: ${data.voucher_no}, Outstanding: ${formatCurrency(data.outstanding_balance)}`
+        (data.penal_interest_waived > 0 ? `Penal interest to be waived: ${formatCurrency(data.penal_interest_waived)}\n` : "") +
+        `The repayment schedule and loan outstanding are updated when the voucher is verified ` +
+        `(outstanding then ${formatCurrency(data.outstanding_after_verification)}).`
       )
       setSuccessOpen(true)
 
@@ -632,6 +652,17 @@ function LoanCollectionContent() {
   const calcRows = (dues?.installments || []).filter(
     (x) => x.stage !== "PAID" && (x.interest_due > 0 || x.penal_due > 0 || x.overdue_days > 0)
   )
+  // Totals of the rows shown in the interest / penal table (summed in paise to avoid float drift)
+  const sumRupees = (pick: (x: InstallmentDues) => number) =>
+    toRupees(sum(calcRows.map((x) => toPaise(pick(x)))))
+  const calcTotals = {
+    interest_days: calcRows.reduce((n, x) => n + (x.interest_days || 0), 0),
+    overdue_days: calcRows.reduce((n, x) => n + (x.overdue_days || 0), 0),
+    penal_days: calcRows.reduce((n, x) => n + (x.penal_days || 0), 0),
+    interest_due: sumRupees((x) => x.interest_due),
+    principal_unpaid: sumRupees((x) => (x.overdue_days > 0 ? x.principal_unpaid : 0)),
+    penal_due: sumRupees((x) => x.penal_due),
+  }
 
   return (
     <DashboardWrapper>
@@ -838,7 +869,7 @@ function LoanCollectionContent() {
                   </div>
 
                   {/* Progress */}
-                  <div className="border-t pt-4">
+                  {/* <div className="border-t pt-4">
                     <div className="flex justify-between text-sm mb-2">
                       <span className="text-muted-foreground">Repayment Progress</span>
                       <span className="font-medium">
@@ -854,7 +885,7 @@ function LoanCollectionContent() {
                         {accountInfo.overdue_installments} overdue installment(s)
                       </p>
                     )}
-                  </div>
+                  </div> */}
                 </CardContent>
               </Card>
             )}
@@ -888,11 +919,14 @@ function LoanCollectionContent() {
                             <TableHead>Interest</TableHead>
                             <TableHead>Penal</TableHead>
                             <TableHead>Balance</TableHead>
+                            <TableHead>Status</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {transactions.map((txn) => (
-                            <TableRow key={txn.id}>
+                          {transactions.map((txn) => {
+                            const verification = voucherVerification(txn.voucher_status)
+                            return (
+                            <TableRow key={txn.id} className={VERIFICATION_ROW[verification]}>
                               <TableCell>{formatDate(txn.transaction_date)}</TableCell>
                               <TableCell className="font-mono">{txn.voucher_no}</TableCell>
                               <TableCell>
@@ -911,8 +945,18 @@ function LoanCollectionContent() {
                                 {parseFloat(txn.credit_penal_interest_amount?.toString() || "0") > 0 ? formatCurrency(txn.credit_penal_interest_amount || 0) : '---'}
                               </TableCell>
                               <TableCell className="font-mono">{formatCurrency(txn.balance_after_transaction)}</TableCell>
+                              <TableCell>
+                                <Badge
+                                  variant="outline"
+                                  className={`whitespace-nowrap ${VERIFICATION_BADGE[verification]}`}
+                                  title={txn.voucher_status ? `Voucher status: ${txn.voucher_status}` : "No GL voucher found for this transaction"}
+                                >
+                                  {VOUCHER_VERIFICATION_LABEL[verification]}
+                                </Badge>
+                              </TableCell>
                             </TableRow>
-                          ))}
+                            )
+                          })}
                         </TableBody>
                       </Table>
                     </div>
@@ -979,7 +1023,7 @@ function LoanCollectionContent() {
                     )}
 
                     {/* Outstanding-based calculation: principal + interest + charges = total */}
-                    {summary && dues && (
+                    {/* {summary && dues && (
                       <div className="rounded-lg border p-3 space-y-3">
                         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                           Collection Calculation
@@ -1059,7 +1103,7 @@ function LoanCollectionContent() {
                           </p>
                         )}
                       </div>
-                    )}
+                    )} */}
 
                     {/* Principal / Interest / Penal Interest breakup */}
                     {hasBreakup && (
@@ -1131,7 +1175,7 @@ function LoanCollectionContent() {
                           <p className="text-xs text-muted-foreground">
                             Interest {dues.interest_rate}% p.a. · Penal {dues.penal_rate}% p.a.
                             {dues.penalty_grace_days > 0 ? ` after ${dues.penalty_grace_days} grace day(s)` : ""}
-                            {" "}· days/{dues.days_in_year}
+                            {/* {" "}· days/{dues.days_in_year} */}
                           </p>
                         </div>
                         {calcRows.length === 0 ? (
@@ -1185,6 +1229,15 @@ function LoanCollectionContent() {
                                     </TableCell>
                                   </TableRow>
                                 ))}
+                                <TableRow className="border-t font-semibold">
+                                  <TableCell colSpan={3} className="text-right">Total</TableCell>
+                                  <TableCell className="text-right">{calcTotals.interest_days || "---"}</TableCell>
+                                  <TableCell className="text-right">{formatCurrency(calcTotals.interest_due)}</TableCell>
+                                  <TableCell className="text-right">{calcTotals.overdue_days || "---"}</TableCell>
+                                  <TableCell className="text-right">{calcTotals.penal_days || "---"}</TableCell>
+                                  <TableCell className="text-right">{formatCurrency(calcTotals.principal_unpaid)}</TableCell>
+                                  <TableCell className="text-right">{formatCurrency(calcTotals.penal_due)}</TableCell>
+                                </TableRow>
                               </TableBody>
                             </Table>
                           </div>
@@ -1212,6 +1265,13 @@ function LoanCollectionContent() {
                       </p>
                     )}
 
+                    {pendingCollection && (
+                      <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-sm text-amber-700 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                        Voucher {pendingCollection.voucher_no ?? "-"} of {formatDate(pendingCollection.transaction_date)} is awaiting verification.
+                        The schedule and dues shown don&apos;t include it yet — verify or reject it before recording another collection.
+                      </p>
+                    )}
+
                     {formError && (
                       <p className="text-sm text-destructive">{formError}</p>
                     )}
@@ -1230,7 +1290,7 @@ function LoanCollectionContent() {
                       </Button>
                       <Button
                         onClick={processCollection}
-                        disabled={isSubmitting || isLoadingDetails || !isBusinessDate || !isCollectible(accountInfo.application_status)}
+                        disabled={isSubmitting || isLoadingDetails || !isBusinessDate || !!pendingCollection || !isCollectible(accountInfo.application_status)}
                       >
                         {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                         <CreditCard className="mr-2 h-4 w-4" />

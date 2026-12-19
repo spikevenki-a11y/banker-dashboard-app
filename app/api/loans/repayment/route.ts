@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
 import { duesFor, loadLoanContext } from "@/lib/loan-dues-context"
+import { loanTxnInBalanceSql, loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
+import { hasLoanPostingColumns, LOAN_POSTING_MIGRATION_HINT } from "@/lib/loan-collection-posting"
 import {
   allocateCollection,
   applyCollection,
@@ -44,11 +46,23 @@ export async function GET(request: NextRequest) {
       [loanAccountNo]
     )
 
-    // Get loan transactions
+    // Get loan transactions, pending or verified, each with its GL voucher's status
+    // (voucher numbers run per branch per business date). Rejected ones stay in the
+    // table for audit but are not listed.
     const { rows: transactions } = await pool.query(
-      `SELECT * FROM loan_transaction_details
-       WHERE loan_account_no = $1 AND branch_id = $2
-       ORDER BY transaction_date DESC, created_at DESC`,
+      `SELECT t.*, gb.status AS voucher_status
+       FROM loan_transaction_details t
+       LEFT JOIN LATERAL (
+         SELECT b.status FROM gl_batches b
+         WHERE b.branch_id = t.branch_id
+           AND b.business_date = t.transaction_date
+           AND b.voucher_id = t.voucher_no
+         ORDER BY b.created_at DESC
+         LIMIT 1
+       ) gb ON TRUE
+       WHERE t.loan_account_no = $1 AND t.branch_id = $2
+         AND ${loanTxnNotRejectedSql("t")}
+       ORDER BY t.transaction_date DESC, t.created_at DESC`,
       [loanAccountNo, branchId]
     )
 
@@ -71,6 +85,19 @@ export async function GET(request: NextRequest) {
     const ctx = await loadLoanContext(pool, loanAccountNo, branchId)
     const dues = ctx ? duesFor(schedule, ctx, asOf) : null
 
+    // A collection saved but not yet verified: the schedule and dues don't include it yet
+    let pendingCollection: { voucher_no: number | null; transaction_date: string } | null = null
+    if (await hasLoanPostingColumns(pool)) {
+      const { rows: [p] } = await pool.query(
+        `SELECT voucher_no, TO_CHAR(transaction_date, 'YYYY-MM-DD') AS transaction_date
+         FROM loan_transaction_details
+         WHERE loan_account_no = $1 AND branch_id = $2 AND posting_status = 'PENDING'
+         ORDER BY created_at DESC LIMIT 1`,
+        [loanAccountNo, branchId]
+      )
+      if (p) pendingCollection = { voucher_no: p.voucher_no, transaction_date: p.transaction_date }
+    }
+
     return NextResponse.json({
       schedule,
       transactions,
@@ -80,6 +107,7 @@ export async function GET(request: NextRequest) {
       // principal outstanding on the loan account (loan_applications.loan_outstanding)
       account_balance: dues?.account_outstanding ?? null,
       penal_gl_configured: !!ctx?.penal_interest_gl_account,
+      pending_collection: pendingCollection,
     })
   } catch (error: any) {
     console.error("Failed to fetch repayment details:", error)
@@ -96,6 +124,9 @@ function optionalAmount(v: unknown) {
 // POST: Record loan repayment. Interest and penal interest are worked out here from the
 // repayment schedule as on the business date; the amounts collected are checked against
 // them so nothing is charged twice or more than is due.
+// The collection is saved PENDING with its GL voucher: the repayment schedule and the
+// loan application are updated only when the voucher is verified, and never when it is
+// rejected (lib/loan-collection-posting, FAS → Verify Vouchers).
 export async function POST(request: NextRequest) {
   const session = await getSession()
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
@@ -171,6 +202,10 @@ export async function POST(request: NextRequest) {
     const dayendErr = await checkDayEndRestriction(branchId, businessDate)
     if (dayendErr) return dayendErr
 
+    if (!(await hasLoanPostingColumns(client))) {
+      return NextResponse.json({ error: LOAN_POSTING_MIGRATION_HINT }, { status: 500 })
+    }
+
     await client.query("BEGIN")
 
     const ctx = await loadLoanContext(client, loan_account_no, branchId)
@@ -200,6 +235,26 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: `Collection is not allowed on a ${String(loanRow.application_status).toLowerCase()} loan` },
         { status: 400 }
+      )
+    }
+
+    // One collection at a time: the next is worked out once the last is verified or rejected
+    const { rows: [pendingTxn] } = await client.query(
+      `SELECT voucher_no, TO_CHAR(transaction_date, 'YYYY-MM-DD') AS transaction_date
+       FROM loan_transaction_details
+       WHERE loan_account_no = $1 AND posting_status = 'PENDING'
+       LIMIT 1`,
+      [loan_account_no]
+    )
+    if (pendingTxn) {
+      await client.query("ROLLBACK")
+      return NextResponse.json(
+        {
+          error:
+            `A collection on this loan (voucher ${pendingTxn.voucher_no ?? "-"} of ${pendingTxn.transaction_date}) is awaiting verification. ` +
+            `Verify or reject that voucher before recording another collection.`,
+        },
+        { status: 409 }
       )
     }
 
@@ -264,12 +319,12 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Get current balance (tracks remaining principal only)
+    // Get current balance (tracks remaining principal only) — rejected collections don't count
     const { rows: balanceRows } = await client.query(
-      `SELECT COALESCE(balance_after_transaction, 0) as balance
-       FROM loan_transaction_details
-       WHERE loan_account_no = $1
-       ORDER BY created_at DESC LIMIT 1`,
+      `SELECT COALESCE(t.balance_after_transaction, 0) as balance
+       FROM loan_transaction_details t
+       WHERE t.loan_account_no = $1 AND ${loanTxnInBalanceSql("t")}
+       ORDER BY t.created_at DESC LIMIT 1`,
       [loan_account_no]
     )
     const currentBalance = toPaise(balanceRows[0]?.balance || "0")
@@ -340,94 +395,39 @@ export async function POST(request: NextRequest) {
       await insertLine(penalGL, loan_account_no, "0", toSql(finalPenalPaid), "Penal Interest Receipt")
     }
 
-    // Record what was collected against each instalment, and the interest / penal
-    // interest charged up to today, so the next collection starts from here
+    // What the collection will do to the instalments once its voucher is verified (the
+    // schedule itself is updated then, not now)
     const updates = applyCollection(dues, allocations)
-    if (updates.length > 0) {
-      await client.query(
-        `UPDATE loan_repayment_schedule_details s
-         SET principal_paid           = u.principal_paid,
-             interest_paid            = u.interest_paid,
-             interest_charged         = u.interest_charged,
-             interest_calculated_upto = u.interest_upto,
-             penal_interest_charged   = u.penal_charged,
-             penal_interest_paid      = u.penal_paid,
-             penal_calculated_upto    = COALESCE(u.penal_upto, s.penal_calculated_upto),
-             payment_status           = CASE WHEN u.settled THEN 'PAID' ELSE s.payment_status END,
-             last_payment_date        = CASE WHEN u.paid_now THEN $2::date ELSE s.last_payment_date END
-         FROM unnest(
-           $3::int[], $4::numeric[], $5::numeric[], $6::numeric[], $7::date[],
-           $8::numeric[], $9::numeric[], $10::date[], $11::boolean[], $12::boolean[]
-         ) AS u(installment_no, principal_paid, interest_paid, interest_charged, interest_upto,
-                penal_charged, penal_paid, penal_upto, settled, paid_now)
-         WHERE s.loan_account_no = $1 AND s.installment_no = u.installment_no`,
-        [
-          loan_account_no,
-          businessDate,
-          updates.map((u) => u.installment_no),
-          updates.map((u) => u.principal_paid),
-          updates.map((u) => u.interest_paid),
-          updates.map((u) => u.interest_charged),
-          updates.map((u) => u.interest_calculated_upto),
-          updates.map((u) => u.penal_interest_charged),
-          updates.map((u) => u.penal_interest_paid),
-          updates.map((u) => u.penal_calculated_upto),
-          updates.map((u) => u.settled),
-          updates.map((u) => u.paid_now),
-        ]
-      )
-    }
     const paidInstallments = updates.filter((u) => u.settled).map((u) => u.installment_no)
     // Penal interest not collected on an instalment settled now is waived
     const penalWaived = toRupees(
       add(...updates.filter((u) => u.settled).map((u) => sub(toPaise(u.penal_interest_charged), toPaise(u.penal_interest_paid))))
     )
 
-    // Insert loan transaction with split principal, interest and penal interest
+    // Insert the loan transaction, pending verification, with its split, its voucher's
+    // batch and the instalments it was taken against
     await client.query(`
       INSERT INTO loan_transaction_details (
         transaction_date, branch_id, voucher_no, loan_account_no,
         transaction_type, debit_amount, credit_principal_amount, credit_interest_amount,
-        credit_penal_interest_amount, balance_after_transaction, remarks, created_at
-      ) VALUES ($1, $2, $3, $4, 'REPAYMENT', 0, $5, $6, $7, $8, $9, NOW())
+        credit_penal_interest_amount, balance_after_transaction, remarks, created_at,
+        posting_status, gl_batch_id, collection_installments
+      ) VALUES ($1, $2, $3, $4, 'REPAYMENT', 0, $5, $6, $7, $8, $9, NOW(), 'PENDING', $10, $11::int[])
     `, [
       businessDate, branchId, voucherNo, loan_account_no,
       toSql(finalPrincipalPaid), toSql(finalInterestPaid), toSql(finalPenalPaid),
       toSql(newBalance),
       narration || (paidInstallments.length ? `Repayment - EMI ${paidInstallments.join(',')}` : "Repayment"),
+      batchId,
+      selected,
     ])
-
-    // Update loan outstanding balance (principal only — interest is income, not principal reduction).
-    // A loan whose outstanding was never recorded starts from its ledger balance, so the
-    // next collection's interest runs on the right amount.
-    await client.query(`
-      UPDATE loan_applications
-      SET loan_outstanding = COALESCE(loan_outstanding, $3::numeric) - $1, updated_at = NOW()
-      WHERE loan_application_id = $2
-    `, [toSql(finalPrincipalPaid), loanApplicationId, toSql(currentBalance)])
-
-    // Check if loan is fully paid
-    const { rows: pendingCheck } = await client.query(
-      `SELECT COUNT(*) as pending FROM loan_repayment_schedule_details
-       WHERE loan_account_no = $1 AND payment_status IN ('PENDING', 'OVERDUE')`,
-      [loan_account_no]
-    )
-
-    if (parseInt(pendingCheck[0].pending) === 0) {
-      // Update loan application to CLOSED
-      await client.query(
-        `UPDATE loan_applications
-         SET application_status = 'CLOSED', updated_at = NOW()
-         WHERE loan_application_id = $1`,
-        [loanApplicationId]
-      )
-    }
 
     await client.query("COMMIT")
 
     return NextResponse.json({
       success: true,
-      message: "Repayment recorded successfully",
+      message: "Collection saved. It is applied to the loan when its voucher is verified.",
+      pending_verification: true,
       voucher_no: voucherNo,
       batch_id: batchId,
       principal_paid: toRupees(finalPrincipalPaid),
@@ -435,8 +435,10 @@ export async function POST(request: NextRequest) {
       penal_interest_paid: toRupees(finalPenalPaid),
       penal_interest_waived: penalWaived,
       installments_paid: paidInstallments,
-      outstanding_balance: toRupees(newBalance),
-      loan_status: parseInt(pendingCheck[0].pending) === 0 ? 'CLOSED' : 'ACTIVE'
+      // the loan is unchanged until the voucher is verified
+      outstanding_balance: toRupees(currentBalance),
+      outstanding_after_verification: toRupees(newBalance),
+      loan_status: String(loanRow.application_status).toUpperCase(),
     })
 
   } catch (error: any) {
@@ -444,7 +446,7 @@ export async function POST(request: NextRequest) {
     console.error("Failed to record repayment:", error)
     // undefined_column: the schedule / transaction columns from migration 093 are missing
     if (error?.code === "42703") {
-      return NextResponse.json({ error: MIGRATION_HINT }, { status: 500 })
+      return NextResponse.json({ error: `${MIGRATION_HINT} ${LOAN_POSTING_MIGRATION_HINT}` }, { status: 500 })
     }
     return NextResponse.json({ error: error.message }, { status: 500 })
   } finally {

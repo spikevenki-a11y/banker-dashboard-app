@@ -4,6 +4,7 @@ import { activatePendingDepositAccount } from "@/lib/deposit-account-status"
 import { getSession } from "@/lib/auth/session"
 import { applyApprovedShareTransactions } from "@/lib/share-balance"
 import { closeSavingsAccountsForApprovedBatch } from "@/lib/savings-closure"
+import { postLoanCollectionsForBatch, rejectLoanCollectionsForBatch } from "@/lib/loan-collection-posting"
 
 export async function POST(req: Request) {
   const u = await getSession()
@@ -149,6 +150,10 @@ export async function POST(req: Request) {
           }
         }
       }
+
+      // ── 7. Loan collections: PENDING → POSTED, applied to the repayment schedule and
+      //       the loan application now (not when they were saved). Throws → rollback.
+      await postLoanCollectionsForBatch(client, batch.batch_id, u.branch)
 
     // ═══════════════════════════════════════════════════════════════
     // REJECT
@@ -356,6 +361,10 @@ export async function POST(req: Request) {
         }
         // CLOSURE: deposit_account was never touched at posting time — nothing to reverse.
       }
+
+      // ── 8. Loan collections: PENDING → REJECTED. They never touched the repayment
+      //       schedule or the loan application, so there is nothing to reverse.
+      await rejectLoanCollectionsForBatch(client, batch.batch_id, u.branch)
     }
 
     await client.query("COMMIT")

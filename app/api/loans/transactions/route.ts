@@ -1,6 +1,8 @@
 import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+// Rejected loan transactions are kept for audit but not listed
+import { loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
 
 // GET: Fetch loan transactions
 export async function GET(request: NextRequest) {
@@ -17,8 +19,9 @@ export async function GET(request: NextRequest) {
     const offset = parseInt(searchParams.get("offset") || "0")
 
     let query = `
-      SELECT * FROM loan_transaction_details 
+      SELECT * FROM loan_transaction_details t
       WHERE branch_id = $1
+        AND ${loanTxnNotRejectedSql("t")}
     `
     const params: any[] = [branchId]
 
@@ -38,7 +41,7 @@ export async function GET(request: NextRequest) {
     const { rows: transactions } = await pool.query(query, params)
 
     // Get total count
-    let countQuery = `SELECT COUNT(*) as total FROM loan_transaction_details WHERE branch_id = $1`
+    let countQuery = `SELECT COUNT(*) as total FROM loan_transaction_details t WHERE branch_id = $1 AND ${loanTxnNotRejectedSql("t")}`
     const countParams: any[] = [branchId]
     
     if (loanAccountNo) {

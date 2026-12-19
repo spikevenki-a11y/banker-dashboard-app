@@ -10,6 +10,8 @@ import {
 import { readSectionSnapshot, recordSectionChanges } from "@/lib/member-edit-history"
 import { withPermanentFromCurrent } from "@/lib/customer-required-fields"
 import { loadPanIncomeLimit } from "@/lib/customer-kyc-settings"
+import { loadCustomerAgeLimits } from "@/lib/customer-age-settings"
+import { businessDay } from "@/lib/customer-age"
 
 // Empty strings from the form are stored as NULL.
 const v = (x: unknown) => (x === undefined || x === null || String(x).trim() === "" ? null : String(x).trim())
@@ -62,7 +64,25 @@ export async function PUT(req: NextRequest) {
     panIncomeLimit = await loadPanIncomeLimit(pool, session.branch)
   }
 
-  const validationError = validateMemberSection(section, d, holderName, { sameAsCurrent, annualIncome, panIncomeLimit })
+  // Personal: date of birth not after the business date, age within the configured limits.
+  // An unchanged stored date is accepted as it is (historical records are not re-judged).
+  let dobRules: { asOf?: string; ageLimits?: Awaited<ReturnType<typeof loadCustomerAgeLimits>>; savedDob?: string | null } = {}
+  if (section === "personal") {
+    const asOf = businessDay(session.businessDate)
+    if (!asOf) {
+      return NextResponse.json({ error: "The business date is not set. Log in again and retry." }, { status: 400 })
+    }
+    const { rows: [saved] } = await pool.query(
+      `SELECT TO_CHAR(c.date_of_birth, 'YYYY-MM-DD') AS date_of_birth
+       FROM memberships m
+       JOIN customers c ON c.customer_code = m.customer_code
+       WHERE m.membership_no = $1 AND m.branch_id = $2`,
+      [membership_no, session.branch]
+    )
+    dobRules = { asOf, ageLimits: await loadCustomerAgeLimits(pool), savedDob: saved?.date_of_birth ?? null }
+  }
+
+  const validationError = validateMemberSection(section, d, holderName, { sameAsCurrent, annualIncome, panIncomeLimit, ...dobRules })
   if (validationError) {
     return NextResponse.json({ error: validationError }, { status: 400 })
   }
