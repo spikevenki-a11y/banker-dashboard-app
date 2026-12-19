@@ -267,7 +267,8 @@ export function DashboardSidebar() {
           <div className="flex flex-col items-center gap-2 text-center">
             <SidebarLogo className="h-32" />
             <p className="text-xl font-bold leading-7 text-ardb-ink">TNSCARDB</p>
-            <p className="text-xs leading-4 text-ardb-muted">People · Agriculture · Prosperity</p>
+            <p className="text-xs leading-4 text-ardb-muted">People · Agriculture · Vengatesh</p>
+            {/* <p className="text-xs leading-4 text-ardb-muted">People · Agriculture · Prosperity</p> */}
           </div>
           <div className="mt-6 h-px bg-ardb-border" />
 
