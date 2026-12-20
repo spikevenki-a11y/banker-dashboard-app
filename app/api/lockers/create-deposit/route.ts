@@ -64,15 +64,64 @@ export async function POST(req: Request) {
     openDate.setFullYear(openDate.getFullYear() + years)
     const expiryDate = openDate.toISOString().split("T")[0]
 
-    // If a locker was selected, verify it is available (skip when locker is pre-allocated via allocation wizard)
-    if (locker_id && !already_allocated) {
-      const lockerCheck = await client.query(
-        `SELECT id, status FROM lockers WHERE id = $1 AND branch_id = $2`,
+    // Validate the selected locker. The row lock (FOR UPDATE) makes concurrent requests for
+    // the same locker queue up, so only one of them can allocate it.
+    let locker: { id: string; locker_no: string; status: string; annual_rent: string } | null = null
+    let preAllocatedAssignmentId: string | null = null
+    if (locker_id) {
+      const { rows: lockerRows } = await client.query(
+        `SELECT l.id, l.locker_no, l.status, lt.annual_rent
+         FROM lockers l
+         JOIN locker_types lt ON lt.locker_type_id = l.locker_type_id
+         WHERE l.id = $1 AND l.branch_id = $2
+         FOR UPDATE OF l`,
         [locker_id, branchId]
       )
-      if (lockerCheck.rows.length === 0 || lockerCheck.rows[0].status !== "AVAILABLE") {
+      if (lockerRows.length === 0) {
         await client.query("ROLLBACK")
-        return NextResponse.json({ error: "Selected locker is not available" }, { status: 400 })
+        return NextResponse.json({ error: "Selected locker was not found in this branch" }, { status: 404 })
+      }
+      locker = lockerRows[0]
+
+      // A locker can back only one active deposit account
+      const { rows: linkedDeposits } = await client.query(
+        `SELECT account_number FROM locker_deposits
+         WHERE locker_id = $1 AND status = 'ACTIVE'
+         LIMIT 1`,
+        [locker_id]
+      )
+      if (linkedDeposits.length > 0) {
+        await client.query("ROLLBACK")
+        return NextResponse.json(
+          { error: `Locker ${locker!.locker_no} is already linked to deposit account ${linkedDeposits[0].account_number}` },
+          { status: 409 }
+        )
+      }
+
+      const { rows: activeAssignments } = await client.query(
+        `SELECT id, membership_no FROM locker_assignments
+         WHERE locker_id = $1 AND status = 'ACTIVE'`,
+        [locker_id]
+      )
+
+      if (already_allocated) {
+        // Allocation wizard: /api/lockers/allocate has already allocated the locker. Check
+        // that the allocation is real and belongs to this member before trusting it.
+        const own = activeAssignments.find((a) => String(a.membership_no) === String(membership_no))
+        if (locker!.status !== "ALLOCATED" || !own) {
+          await client.query("ROLLBACK")
+          return NextResponse.json(
+            { error: `Locker ${locker!.locker_no} is not allocated to member ${membership_no}` },
+            { status: 409 }
+          )
+        }
+        preAllocatedAssignmentId = own.id
+      } else if (locker!.status !== "AVAILABLE" || activeAssignments.length > 0) {
+        await client.query("ROLLBACK")
+        return NextResponse.json(
+          { error: `Locker ${locker!.locker_no} is not available (status: ${locker!.status})` },
+          { status: 409 }
+        )
       }
     }
 
@@ -99,9 +148,41 @@ export async function POST(req: Request) {
       ]
     )
 
-    // Mark locker as ALLOCATED (skip when already allocated via allocation wizard)
-    if (locker_id && !already_allocated) {
-      await client.query(`UPDATE lockers SET status = 'ALLOCATED' WHERE id = $1`, [locker_id])
+    // Allocate the locker to the member in the same transaction as the deposit, using the
+    // same records as /api/lockers/allocate. Any failure here rolls the deposit back too.
+    let assignmentId: string | null = null
+    if (locker) {
+      if (preAllocatedAssignmentId) {
+        // Wizard path: keep its assignment and record the real deposit amount on it
+        await client.query(
+          `UPDATE locker_assignments SET deposit_amount = $1, updated_at = NOW() WHERE id = $2`,
+          [Number(deposit_amount), preAllocatedAssignmentId]
+        )
+        assignmentId = preAllocatedAssignmentId
+      } else {
+        const { rows: [assignment] } = await client.query(
+          `INSERT INTO locker_assignments
+             (locker_id, membership_no, assigned_date, expiry_date, annual_rent, deposit_amount, created_by, branch_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           RETURNING id`,
+          [locker.id, membership_no, opening_date, expiryDate, locker.annual_rent, Number(deposit_amount), session.userId, branchId]
+        )
+        assignmentId = assignment.id
+
+        // Conditional update guards against the status changing under us
+        const { rowCount } = await client.query(
+          `UPDATE lockers SET status = 'ALLOCATED' WHERE id = $1 AND status = 'AVAILABLE'`,
+          [locker.id]
+        )
+        if (rowCount !== 1) throw new Error(`Locker ${locker.locker_no} could not be allocated`)
+
+        await client.query(
+          `INSERT INTO locker_assignment_history
+             (locker_id, membership_no, assigned_date, annual_rent, deposit_amount, action, performed_by, branch_id)
+           VALUES ($1, $2, $3, $4, $5, 'ASSIGNED', $6, $7)`,
+          [locker.id, membership_no, opening_date, locker.annual_rent, Number(deposit_amount), session.userId, branchId]
+        )
+      }
     }
 
     /* --- GL Batch ID --- */
@@ -172,7 +253,10 @@ export async function POST(req: Request) {
       account_number: depositResult.rows[0].account_number,
       deposit_id: depositResult.rows[0].id,
       expiry_date: expiryDate,
-      locker_assigned: !!locker_id,
+      locker_assigned: !!locker,
+      locker_id: locker?.id ?? null,
+      locker_no: locker?.locker_no ?? null,
+      assignment_id: assignmentId,
       voucher_no: voucherNo,
       batch_id: batchId,
     })

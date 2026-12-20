@@ -5,6 +5,7 @@ import { PoolClient } from "pg"
 import { getSession } from "@/lib/auth/session"
 import { applyApprovedShareTransactions } from "@/lib/share-balance"
 import { closeSavingsAccountsForApprovedBatch } from "@/lib/savings-closure"
+import { postLoanCollectionsForBatch, rejectLoanCollectionsForBatch } from "@/lib/loan-collection-posting"
 
 // ── Core logic extracted so it can run per-batch ─────────────────────────
 async function processBatch(
@@ -125,6 +126,10 @@ async function processBatch(
         }
       }
     }
+
+    // 5. Loan collections: PENDING → POSTED, applied to the repayment schedule and the loan
+    //    application now — the same step as single verify. Throws → this batch rolls back.
+    await postLoanCollectionsForBatch(client, batch.batch_id, branchId)
 
   // ══════════════════════════════════════════════════════════════════
   // REJECT
@@ -290,6 +295,10 @@ async function processBatch(
       }
       // CLOSURE: deposit_account was never touched at posting time — nothing to reverse.
     }
+
+    // 8. Loan collections: PENDING → REJECTED. They never touched the repayment schedule
+    //    or the loan application, so there is nothing to reverse.
+    await rejectLoanCollectionsForBatch(client, batch.batch_id, branchId)
   }
 
   await client.query("COMMIT")

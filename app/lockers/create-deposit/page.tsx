@@ -107,6 +107,7 @@ export default function CreateLockerDepositPage() {
     account_number: string
     expiry_date: string
     locker_assigned: boolean
+    locker_no: string | null
   } | null>(null)
 
   useEffect(() => {
@@ -261,9 +262,21 @@ export default function CreateLockerDepositPage() {
           account_number: data.account_number,
           expiry_date: data.expiry_date,
           locker_assigned: data.locker_assigned,
+          locker_no: data.locker_no ?? null,
         })
+        // The allocated locker is no longer available: drop it now and re-sync with the server
+        if (data.locker_id) {
+          setAvailableLockers((prev) => prev.filter((l) => l.id !== data.locker_id))
+        }
+        setSelectedLockerId("")
+        fetchLockerData()
       } else {
         popup.error(data.error || "Failed to create locker deposit")
+        // Someone else took the locker: refresh the list so the user can pick another
+        if (res.status === 409) {
+          setSelectedLockerId("")
+          fetchLockerData()
+        }
       }
     } catch {
       popup.error("Network error. Please try again.")
@@ -938,7 +951,7 @@ export default function CreateLockerDepositPage() {
                       <span className="text-muted-foreground">Locker Assigned</span>
                       <span className={`font-medium ${successInfo?.locker_assigned ? "text-teal-600" : "text-muted-foreground"}`}>
                         {successInfo?.locker_assigned
-                          ? `${selectedLocker?.locker_no} ✓`
+                          ? `${successInfo?.locker_no ?? ""} ✓`
                           : "Not assigned yet"}
                       </span>
                     </div>

@@ -103,6 +103,13 @@ export type RegisterSection = {
   thead: string
   /** Table rows */
   lines: string[]
+  /** Column widths (% of the table), for estimating row heights */
+  widths: readonly number[]
+  /**
+   * Rows that may not start a page: they always take the row before them along (a folio's
+   * closing blank row, the summary's Grand Total), so no page carries only a filler or a total.
+   */
+  keepWithPrevious: number[]
   /** HTML under the table, on the section's last page */
   tail: string
 }
@@ -138,7 +145,7 @@ export function registerSections(d: AccountsRegisterData): RegisterSection[] {
   const info = REGISTER_MODULES[d.module]
   const all = allTypesLabel(d.module)
   const sections: RegisterSection[] = []
-  const base = { title: "", tableClass: "reg", colgroup: cols(REGISTER_WIDTHS), thead: REGISTER_THEAD }
+  const base = { title: "", tableClass: "reg", colgroup: cols(REGISTER_WIDTHS), thead: REGISTER_THEAD, widths: REGISTER_WIDTHS }
 
   for (const f of foliosWithLines(d)) {
     sections.push({
@@ -147,6 +154,7 @@ export function registerSections(d: AccountsRegisterData): RegisterSection[] {
       label: f.typeName,
       newPage: true,
       lines: [...f.lines.map(lineHtml), BLANK_LINE],
+      keepWithPrevious: [f.lines.length],
       tail: folioTotalsHtml(d, f) + noteHtml,
     })
   }
@@ -157,6 +165,7 @@ export function registerSections(d: AccountsRegisterData): RegisterSection[] {
       label: all,
       newPage: true,
       lines: [`<tr class="none"><td colspan="8">No ${esc(info.name.toLowerCase())} accounts were opened or closed in this period.</td></tr>`],
+      keepWithPrevious: [],
       tail: noteHtml,
     })
   }
@@ -165,6 +174,12 @@ export function registerSections(d: AccountsRegisterData): RegisterSection[] {
   const sumRow = (cells: string[], cls = "") => `<tr${cls}>${cells.join("")}</tr>`
   const counts = (c: { broughtForward: number; opened: number; closed: number; subsisting: number }) =>
     [c.broughtForward, c.opened, c.closed, c.subsisting].map((v) => `<td class="r">${n(v)}</td>`)
+  const sumLines = [
+    ...(d.folios.length
+      ? d.folios.map((f, i) => sumRow([`<td class="r">${i + 1}</td>`, `<td>${esc(f.typeName)}</td>`, ...counts(f)]))
+      : [sumRow([`<td colspan="6" class="c">No ${esc(info.name.toLowerCase())} accounts are recorded up to the To Date.</td>`])]),
+    sumRow([`<td></td>`, `<td>Grand Total</td>`, ...counts(d.total)], ' class="tot"'),
+  ]
   sections.push({
     kind: "summary",
     label: all,
@@ -173,12 +188,9 @@ export function registerSections(d: AccountsRegisterData): RegisterSection[] {
     tableClass: "sum",
     colgroup: cols(SUMMARY_WIDTHS),
     thead: `<thead><tr>${sh.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>`,
-    lines: [
-      ...(d.folios.length
-        ? d.folios.map((f, i) => sumRow([`<td class="r">${i + 1}</td>`, `<td>${esc(f.typeName)}</td>`, ...counts(f)]))
-        : [sumRow([`<td colspan="6" class="c">No ${esc(info.name.toLowerCase())} accounts are recorded up to the To Date.</td>`])]),
-      sumRow([`<td></td>`, `<td>Grand Total</td>`, ...counts(d.total)], ' class="tot"'),
-    ],
+    lines: sumLines,
+    widths: SUMMARY_WIDTHS,
+    keepWithPrevious: [sumLines.length - 1],
     tail: "",
   })
 
@@ -194,6 +206,8 @@ export function registerSections(d: AccountsRegisterData): RegisterSection[] {
       lines: d.exceptions.map((x, i) =>
         `<tr><td class="r">${i + 1}</td><td class="r">${esc(x.accountNo)}</td><td>${esc(x.holderName)}</td><td>${esc(x.typeName)}</td><td>${esc(x.reason)}</td></tr>`
       ),
+      widths: EXCEPTION_WIDTHS,
+      keepWithPrevious: [],
       tail: "",
     })
   }
@@ -267,6 +281,8 @@ const STYLE = `<style>
   .reg tr.blank td { height: 5.2mm; }
   .reg tr.none td { text-align: center; font-style: italic; }
   .sum tr.tot td { font-weight: 700; border-top: 1.5px solid #808080; }
+  /* Summary: every heading and value centred both ways */
+  .sum th, .sum td, .sum td.r, .sum td.c { text-align: center; vertical-align: middle; }
   .r { text-align: right; }
   .c { text-align: center; }
 
@@ -320,8 +336,15 @@ export function estimateRegisterLayout(d: AccountsRegisterData): AccountsRegiste
     sections: registerSections(d).map((s) => ({
       headMm: (s.title ? 7 : 0) + (s.kind === "folio" || s.kind === "empty" ? 17 : 12),
       lineMm: s.lines.map((html) => {
-        const cells = [...html.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1].replace(/<[^>]+>/g, ""))
-        return rowMm(cells.map((t) => [t, 14] as [string, number]))
+        // Each cell at its own column's width (a cell spanning columns gets their sum)
+        let col = 0
+        const cells = [...html.matchAll(/<td([^>]*)>([\s\S]*?)<\/td>/g)].map((m): [string, number] => {
+          const span = Number(/colspan="(\d+)"/.exec(m[1])?.[1] ?? 1)
+          const pct = s.widths.slice(col, col + span).reduce((t, w) => t + w, 0) || 100
+          col += span
+          return [m[2].replace(/<[^>]+>/g, ""), pct]
+        })
+        return rowMm(cells.length ? cells : [["", 100]])
       }),
       tailMm: s.tail ? (s.kind === "folio" ? 16 : 9) : 0,
     })),
@@ -332,7 +355,8 @@ export function estimateRegisterLayout(d: AccountsRegisterData): AccountsRegiste
  * Splits the sections into pages. A folio starts on a new page; the summary and the exception
  * list follow on the same page when their title, headings and first row fit. Rows carried to a
  * new page get the headings (and title) again. The block under a table never sits alone: it
- * takes the table's last row with it. The Generated On / By block goes under the last block,
+ * takes the table's last row with it. A row in keepWithPrevious (a folio's closing blank row,
+ * the Grand Total) never starts a page: the row before it goes along. The Generated On / By block goes under the last block,
  * or on a page of its own.
  */
 export function paginateRegister(sections: RegisterSection[], layout: AccountsRegisterLayout): RegisterPage[] {
@@ -362,14 +386,23 @@ export function paginateRegister(sections: RegisterSection[], layout: AccountsRe
       used = L.headMm + carry.reduce((t, i) => t + h(i), 0)
     }
 
+    const keep = new Set(s.keepWithPrevious)
     s.lines.forEach((_, i) => {
-      if (used + h(i) > room && seg.lines.length) moveTo([], true)
+      if (used + h(i) > room && seg.lines.length) {
+        // A filler or total row never starts a page: the row before it goes along
+        moveTo(keep.has(i) && seg.lines.length > 1 ? [seg.lines.pop()!] : [], true)
+      }
       seg.lines.push(i)
       used += h(i)
     })
     // The block under the table never sits alone: it takes the table's last row with it
     if (L.tailMm && used + L.tailMm > room) {
-      if (seg.lines.length > 1) moveTo([seg.lines.pop()!], true)
+      if (seg.lines.length > 1) {
+        // …and a filler row is not "the last row": the real row before it goes too
+        const carry = [seg.lines.pop()!]
+        if (keep.has(carry[0]) && seg.lines.length > 1) carry.unshift(seg.lines.pop()!)
+        moveTo(carry, true)
+      }
       else if (seg.lines.length === 1 && current()!.segments.length > 1) {
         const only = seg.lines.pop()!
         current()!.segments.pop()

@@ -1,6 +1,8 @@
 "use client"
 
 import { formatDate as formatDisplayDate } from "@/lib/date-format"
+import { InstallmentStatusBadge } from "@/components/installment-status-badge"
+import type { InstallmentStatus } from "@/lib/loan-collection-dues"
 import { useState, useEffect } from "react"
 import { useRouter, useParams } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
@@ -56,6 +58,8 @@ type EMISchedule = {
   balance_principal: number
   payment_status: string
   installment_type?: string // REGULAR | MORATORIUM_INTEREST
+  /** status on the business date (GET /api/loans/repayment) */
+  installment_status?: InstallmentStatus
 }
 
 type LoanTransaction = {
@@ -883,17 +887,7 @@ export default function LoanDetailsPage() {
                                 <TableCell>{formatCurrency(emi.interest_amount)}</TableCell>
                                 <TableCell className="font-mono">{formatCurrency(emi.balance_principal)}</TableCell>
                                 <TableCell>
-                                  <Badge
-                                    className={
-                                      emi.payment_status === "PAID"
-                                        ? "bg-teal-100 text-teal-700"
-                                        : emi.payment_status === "OVERDUE"
-                                          ? "bg-red-100 text-red-700"
-                                          : "bg-orange-100 text-orange-700"
-                                    }
-                                  >
-                                    {emi.payment_status}
-                                  </Badge>
+                                  <InstallmentStatusBadge status={emi.installment_status} />
                                 </TableCell>
                               </TableRow>
                             ))}

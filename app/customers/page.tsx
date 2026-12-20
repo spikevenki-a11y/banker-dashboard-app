@@ -190,6 +190,43 @@ function FormRow({ children, cols = 4 }: { children: React.ReactNode; cols?: num
   )
 }
 
+// Value of the "Select One" option. Select items can't use "" as a value, so this stands in for
+// "nothing selected" inside the dropdown only: the form always stores "" for it, which the
+// mandatory-field rules treat as not selected.
+const SELECT_ONE = "__select_one__"
+
+/* Dropdown whose first option is "Select One" (the default: no real option is pre-selected) */
+function ChoiceSelect({
+  id, value, onValueChange, ariaLabel, invalid, triggerClassName, children,
+}: {
+  id?: string
+  value: string | null | undefined
+  /** Receives "" when "Select One" is chosen */
+  onValueChange: (value: string) => void
+  ariaLabel?: string
+  invalid?: boolean
+  triggerClassName?: string
+  children: React.ReactNode
+}) {
+  const selected = typeof value === "string" && value !== ""
+  return (
+    <Select value={selected ? value : SELECT_ONE} onValueChange={(v) => onValueChange(v === SELECT_ONE ? "" : v)}>
+      <SelectTrigger
+        id={id}
+        aria-label={ariaLabel}
+        aria-invalid={invalid ? true : undefined}
+        className={`${triggerClassName ?? ""} ${selected ? "" : "text-muted-foreground"} ${invalid ? "border-destructive" : ""}`}
+      >
+        <SelectValue placeholder="Select One" />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={SELECT_ONE} className="text-muted-foreground">Select One</SelectItem>
+        {children}
+      </SelectContent>
+    </Select>
+  )
+}
+
 // Red border on the field's input / select trigger when it has an error
 const INVALID_CHILD =
   "[&_input]:border-destructive [&_input]:focus-visible:ring-destructive [&_[role=combobox]]:border-destructive"
@@ -351,13 +388,15 @@ export default function CustomerPage() {
 
   const [isEnrollOpen, setIsEnrollOpen] = useState(false)
   const [enrollForm, setEnrollForm] = useState({
-    member_type: "member",
+    member_type: "", // "Select One" until the user chooses
     board_resolution_number: "",
     board_resolution_date: "",
     ledger_folio_number: "",
   })
   const [isEnrolling, setIsEnrolling] = useState(false)
   const [enrollError, setEnrollError] = useState<string | null>(null)
+  // Enroll was clicked: show "Please select Account Type." if none chosen
+  const [enrollTried, setEnrollTried] = useState(false)
   const [enrolledMembership, setEnrolledMembership] = useState<{ membership_no: string } | null>(null)
 
   useEffect(() => {
@@ -528,21 +567,27 @@ export default function CustomerPage() {
   const handleOpenEnroll = () => {
     if (!createdCustomer) return
     setEnrollForm({
-      member_type: "member",
+      member_type: "", // "Select One": the user must choose
+
       board_resolution_number: "",
       board_resolution_date: "",
       ledger_folio_number: "",
     })
     setEnrolledMembership(null)
     setEnrollError(null)
+    setEnrollTried(false)
     setIsSuccessOpen(false)
     setIsEnrollOpen(true)
   }
 
-  const canEnrollSubmit = !isEnrolling && enrollForm.member_type.length > 0
+  const canEnrollSubmit = !isEnrolling
+  // Shown once Enroll was clicked without choosing an Account Type
+  const memberTypeError = enrollTried && !enrollForm.member_type ? "Please select Account Type." : undefined
 
   const handleEnrollSubmit = async () => {
     if (!createdCustomer?.customer_code) return
+    setEnrollTried(true)
+    if (!enrollForm.member_type) return
     setIsEnrolling(true)
     setEnrollError(null)
     try {
@@ -639,18 +684,15 @@ export default function CustomerPage() {
               {/* Identity fields */}
               <div className="flex-1 grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <Field id="customer_type" label="Customer Type">
-                  <Select
-                    value={c.customer_type as string}
-                    onValueChange={(v) => up({ customer_type: v })}
+                  <ChoiceSelect
+                    id="customer_type"
+                    value={c.customer_type as string | undefined}
+                    // "Select One" leaves it unset, as before anything was chosen
+                    onValueChange={(v) => up({ customer_type: v || undefined })}
                   >
-                    <SelectTrigger id="customer_type">
-                      <SelectValue placeholder="Select category" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="individual">Individual</SelectItem>
-                      <SelectItem value="organization">Organization</SelectItem>
-                    </SelectContent>
-                  </Select>
+                    <SelectItem value="individual">Individual</SelectItem>
+                    <SelectItem value="organization">Organization</SelectItem>
+                  </ChoiceSelect>
                 </Field>
 
                 <Field id="full_name" label="Full Name" required error={errors.full_name}>
@@ -733,25 +775,19 @@ export default function CustomerPage() {
                       />
                     </Field>
                     <Field id="gender" label="Gender" required error={errors.gender}>
-                      <Select value={c.gender} onValueChange={(v) => up({ gender: v })}>
-                        <SelectTrigger id="gender"><SelectValue placeholder="Select" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="male">Male</SelectItem>
-                          <SelectItem value="female">Female</SelectItem>
-                          <SelectItem value="others">Others</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <ChoiceSelect id="gender" value={c.gender} onValueChange={(v) => up({ gender: v })}>
+                        <SelectItem value="male">Male</SelectItem>
+                        <SelectItem value="female">Female</SelectItem>
+                        <SelectItem value="others">Others</SelectItem>
+                      </ChoiceSelect>
                     </Field>
                     <Field id="marital_status" label="Marital Status" required error={errors.marital_status}>
-                      <Select value={c.marital_status} onValueChange={(v) => up({ marital_status: v })}>
-                        <SelectTrigger id="marital_status"><SelectValue placeholder="Select" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="single">Single</SelectItem>
-                          <SelectItem value="married">Married</SelectItem>
-                          <SelectItem value="divorced">Divorced</SelectItem>
-                          <SelectItem value="widowed">Widowed</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <ChoiceSelect id="marital_status" value={c.marital_status} onValueChange={(v) => up({ marital_status: v })}>
+                        <SelectItem value="single">Single</SelectItem>
+                        <SelectItem value="married">Married</SelectItem>
+                        <SelectItem value="divorced">Divorced</SelectItem>
+                        <SelectItem value="widowed">Widowed</SelectItem>
+                      </ChoiceSelect>
                     </Field>
                     {/* <Field id="blood_group" label="Blood Group">
                       <Select value={c.blood_group} onValueChange={(v) => up({ blood_group: v })}>
@@ -776,31 +812,25 @@ export default function CustomerPage() {
                       />
                     </Field>
                     <Field id="religion" label="Religion">
-                      <Select value={c.religion} onValueChange={(v) => up({ religion: v })}>
-                        <SelectTrigger id="religion"><SelectValue placeholder="Select" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="Hinduism">Hinduism</SelectItem>
-                          <SelectItem value="Christianity">Christianity</SelectItem>
-                          <SelectItem value="Islam">Islam</SelectItem>
-                          <SelectItem value="Buddhism">Buddhism</SelectItem>
-                          <SelectItem value="Sikhism">Sikhism</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <ChoiceSelect id="religion" value={c.religion} onValueChange={(v) => up({ religion: v })}>
+                        <SelectItem value="Hinduism">Hinduism</SelectItem>
+                        <SelectItem value="Christianity">Christianity</SelectItem>
+                        <SelectItem value="Islam">Islam</SelectItem>
+                        <SelectItem value="Buddhism">Buddhism</SelectItem>
+                        <SelectItem value="Sikhism">Sikhism</SelectItem>
+                      </ChoiceSelect>
                     </Field>
                     <Field id="caste_category" label="Caste Category">
-                      <Select value={c.caste_category} onValueChange={(v) => up({ caste_category: v })}>
-                        <SelectTrigger id="caste_category"><SelectValue placeholder="Select" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="General">General</SelectItem>
-                          <SelectItem value="BC">BC</SelectItem>
-                          <SelectItem value="DNC">DNC</SelectItem>
-                          <SelectItem value="MBC">MBC</SelectItem>
-                          <SelectItem value="OC">OC</SelectItem>
-                          <SelectItem value="SC">SC</SelectItem>
-                          <SelectItem value="ST">ST</SelectItem>
-                          <SelectItem value="N/A">N/A</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <ChoiceSelect id="caste_category" value={c.caste_category} onValueChange={(v) => up({ caste_category: v })}>
+                        <SelectItem value="General">General</SelectItem>
+                        <SelectItem value="BC">BC</SelectItem>
+                        <SelectItem value="DNC">DNC</SelectItem>
+                        <SelectItem value="MBC">MBC</SelectItem>
+                        <SelectItem value="OC">OC</SelectItem>
+                        <SelectItem value="SC">SC</SelectItem>
+                        <SelectItem value="ST">ST</SelectItem>
+                        <SelectItem value="N/A">N/A</SelectItem>
+                      </ChoiceSelect>
                     </Field>
                     {/* <Field id="caste" label="Caste">
                       <Select value={c.caste as string} onValueChange={(v) => up({ caste: v })}>
@@ -819,21 +849,18 @@ export default function CustomerPage() {
                         value={c.occupation}
                         onChange={(e) => up({ occupation: e.target.value })}
                       /> */}
-                      <Select value={c.occupation} onValueChange={(v) => up({ occupation: v })}>
-                        <SelectTrigger id="occupation"><SelectValue placeholder="Select" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="Farmer">Farmer</SelectItem>
-                          <SelectItem value="Cooperative">Cooperative</SelectItem>
-                          <SelectItem value="Goverment/Public Sector">Goverment/Public Sector</SelectItem>
-                          <SelectItem value="Salaried">Salaried</SelectItem>
-                          <SelectItem value="Professional">Professional</SelectItem>
-                          <SelectItem value="Self Employed / Business">Self Employed / Business</SelectItem>
-                          <SelectItem value="Student">Student</SelectItem>
-                          <SelectItem value="Retired">Retired</SelectItem>
-                          <SelectItem value="Others">Others</SelectItem>
-                          <SelectItem value="N/A">N/A</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <ChoiceSelect id="occupation" value={c.occupation} onValueChange={(v) => up({ occupation: v })}>
+                        <SelectItem value="Farmer">Farmer</SelectItem>
+                        <SelectItem value="Cooperative">Cooperative</SelectItem>
+                        <SelectItem value="Goverment/Public Sector">Goverment/Public Sector</SelectItem>
+                        <SelectItem value="Salaried">Salaried</SelectItem>
+                        <SelectItem value="Professional">Professional</SelectItem>
+                        <SelectItem value="Self Employed / Business">Self Employed / Business</SelectItem>
+                        <SelectItem value="Student">Student</SelectItem>
+                        <SelectItem value="Retired">Retired</SelectItem>
+                        <SelectItem value="Others">Others</SelectItem>
+                        <SelectItem value="N/A">N/A</SelectItem>
+                      </ChoiceSelect>
                     </Field>
                   </FormRow>
                 </FieldGroup>
@@ -841,19 +868,16 @@ export default function CustomerPage() {
                 <FieldGroup title="Education & Income">
                   <FormRow cols={3}>
                     <Field id="qualification" label="Qualification">
-                      <Select value={c.qualification} onValueChange={(v) => up({ qualification: v })}>
-                        <SelectTrigger id="qualification"><SelectValue placeholder="Select" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="No Formal Education">No Formal Education</SelectItem>
-                          <SelectItem value="Higher Secondery">Higher Secondery</SelectItem>
-                          <SelectItem value="SSLC">SSLC</SelectItem>
-                          <SelectItem value="Diploma /ITI">Diploma /ITI</SelectItem>
-                          <SelectItem value="Graduate">Graduate</SelectItem>
-                          <SelectItem value="Post graduate">Post graduate</SelectItem>
-                          <SelectItem value="Professional / Doctoral">Professional / Doctoral</SelectItem>
-                          <SelectItem value="Others">Others</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <ChoiceSelect id="qualification" value={c.qualification} onValueChange={(v) => up({ qualification: v })}>
+                        <SelectItem value="No Formal Education">No Formal Education</SelectItem>
+                        <SelectItem value="Higher Secondery">Higher Secondery</SelectItem>
+                        <SelectItem value="SSLC">SSLC</SelectItem>
+                        <SelectItem value="Diploma /ITI">Diploma /ITI</SelectItem>
+                        <SelectItem value="Graduate">Graduate</SelectItem>
+                        <SelectItem value="Post graduate">Post graduate</SelectItem>
+                        <SelectItem value="Professional / Doctoral">Professional / Doctoral</SelectItem>
+                        <SelectItem value="Others">Others</SelectItem>
+                      </ChoiceSelect>
                     </Field>
                     <Field id="qualification_details" label="Qualification Details">
                       <Input
@@ -1135,19 +1159,17 @@ export default function CustomerPage() {
                           </div>
                         ) : type === "select" ? (
                           <div className="max-w-xs space-y-1">
-                          <Select value={value ?? ""} onValueChange={(v) => onChange(v)}>
-                            <SelectTrigger
-                              aria-invalid={error ? true : undefined}
-                              className={`h-8 text-sm ${error ? "border-destructive" : ""}`}
-                            >
-                              <SelectValue placeholder={placeholder} />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {options?.map((opt: string) => (
-                                <SelectItem key={opt} value={opt}>{opt}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                          <ChoiceSelect
+                            value={value}
+                            onValueChange={(v) => onChange(v)}
+                            ariaLabel={label}
+                            invalid={!!error}
+                            triggerClassName="h-8 text-sm"
+                          >
+                            {options?.map((opt: string) => (
+                              <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                            ))}
+                          </ChoiceSelect>
                           {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
                           </div>
                         ) : (
@@ -1320,19 +1342,15 @@ export default function CustomerPage() {
               </DialogHeader>
 
               <div className="space-y-4 py-1">
-                <Field id="enroll_member_type" label="Account Type" required>
-                  <Select
+                <Field id="enroll_member_type" label="Account Type" required error={memberTypeError}>
+                  <ChoiceSelect
+                    id="enroll_member_type"
                     value={enrollForm.member_type}
                     onValueChange={(v) => setEnrollForm((p) => ({ ...p, member_type: v }))}
                   >
-                    <SelectTrigger id="enroll_member_type">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="member">Member</SelectItem>
-                      <SelectItem value="associate">Nominal Member</SelectItem>
-                    </SelectContent>
-                  </Select>
+                    <SelectItem value="member">Member</SelectItem>
+                    <SelectItem value="associate">Nominal Member</SelectItem>
+                  </ChoiceSelect>
                 </Field>
 
                 <FormRow cols={2}>

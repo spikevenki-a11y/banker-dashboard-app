@@ -44,8 +44,8 @@ import {
   ChevronsRight,
   AlertCircle,
   History,
+  Lock,
 } from "lucide-react"
-import { Ledger } from "next/font/google"
 import {
   CUSTOMER_IMAGE_ACCEPT,
   CustomerImageFrame,
@@ -141,9 +141,9 @@ type MemberData = {
   voter_id?: string | null
 }
 
-// Annual income as ₹ with Indian digit grouping; N/A when not recorded
+// Annual income as ₹ with Indian digit grouping; empty (shown as "—") when not recorded
 function formatAnnualIncome(v?: string | number | null) {
-  if (v === null || v === undefined || String(v).trim() === "") return "N/A"
+  if (v === null || v === undefined || String(v).trim() === "") return ""
   const n = Number(v)
   return Number.isFinite(n) ? `${formatCurrency(n)}` : String(v)
 }
@@ -197,7 +197,6 @@ type SearchFields = {
   membership_no: string
   member_name: string
   father_name: string
-  spouse_name: string
   phone_number: string
   aadhaar_number: string
   ledger_folio_number: string
@@ -212,7 +211,6 @@ export default function ViewMemberPage() {
     membership_no: membershipNoFromParams || "",
     member_name: "",
     father_name: "",
-    spouse_name: "",
     phone_number: "",
     aadhaar_number: "",
     ledger_folio_number: "",
@@ -235,10 +233,8 @@ export default function ViewMemberPage() {
 
   // Photo & signature of the selected member (customer_documents)
   const memberDocs = useCustomerDocuments(selectedMember?.customer_code)
-  // Enlarged photo/signature: one viewer for the member card, one inside the Edit dialog
-  // (so it opens above that dialog)
+  // Enlarged photo/signature
   const [viewingImage, setViewingImage] = useState<{ src: string; kind: "photo" | "signature" } | null>(null)
-  const [editViewingImage, setEditViewingImage] = useState<{ src: string; kind: "photo" | "signature" } | null>(null)
   const [docUploading, setDocUploading] = useState<"PHOTO" | "SIGNATURE" | null>(null)
   const [docMsg, setDocMsg] = useState<{ type: "success" | "error"; text: string } | null>(null)
 
@@ -256,14 +252,13 @@ export default function ViewMemberPage() {
     setDocUploading(null)
   }
 
-  const [editOpen, setEditOpen] = useState(false)
-  const [editSection, setEditSection] = useState<MemberEditSection>("personal")
+  // Edit unlocks the fields in place (same form as the read-only view)
+  const [isEditing, setIsEditing] = useState(false)
   const [editForm, setEditForm] = useState<any>({})
-  // Each tab saves on its own: which tab is saving, and each tab's last result message
-  const [savingSection, setSavingSection] = useState<MemberEditSection | null>(null)
-  const [sectionMsg, setSectionMsg] = useState<
-    Partial<Record<MemberEditSection, { type: "success" | "error"; text: string }>>
-  >({})
+  // Values when Edit was clicked (updated as sections save): Save sends only changed sections
+  const [editBaseline, setEditBaseline] = useState<any>({})
+  const [isSaving, setIsSaving] = useState(false)
+  const [editMsg, setEditMsg] = useState<{ type: "success" | "error"; text: string } | null>(null)
   // Mandatory fields: tabs whose Update was tried show their missing fields in red
   const panIncomeLimit = usePanIncomeLimit()
   // Date of birth rules: business date and Customer Age Validation limits (Settings → Configurations)
@@ -298,10 +293,87 @@ export default function ViewMemberPage() {
   const isMissing = (k: string) =>
     missingBySection.personal.includes(k) || missingBySection.address.includes(k) || missingBySection.kyc.includes(k)
 
-  const editErrors: FieldErrors = checkedEditSections.reduce<FieldErrors>(
-    (acc, sec) => ({ ...acc, ...memberSectionRequiredErrors(sec, pickSectionFields(sec, editForm), editRuleOptions) }),
-    {}
-  )
+  // Mandatory-field errors of these sections, keyed by field. An empty field reads
+  // "Please enter <field>." / "Please select <field>."; other rule errors keep their own text.
+  const requiredErrorsFor = (sections: MemberEditSection[]): FieldErrors => {
+    const out: FieldErrors = {}
+    for (const sec of sections) {
+      const errs = memberSectionRequiredErrors(sec, pickSectionFields(sec, editForm), editRuleOptions)
+      for (const [k, msg] of Object.entries(errs)) {
+        const empty = String(editForm[k] ?? "").trim() === ""
+        out[k] = (empty && missingFieldMessage(k)) || msg
+      }
+    }
+    return out
+  }
+  const editErrors: FieldErrors = requiredErrorsFor(checkedEditSections)
+
+  // Field to focus once its tab has rendered (first missing field on Save)
+  const [focusField, setFocusField] = useState<string | null>(null)
+  useEffect(() => {
+    if (!focusField) return
+    const el = document.getElementById(fieldId(focusField))
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" })
+      el.focus({ preventScroll: true })
+    }
+    setFocusField(null)
+  }, [focusField, activeTab])
+
+  // One form field: a read-only box, or (in Edit, unless locked) the input in the same place
+  const field = (p: FieldSpec) => {
+    if (isEditing && !p.locked) {
+      const error = p.error ?? editErrors[p.k]
+      return p.options ? (
+        <EditSelect key={p.k} label={p.label} k={p.k} form={editForm} onChange={ef} options={p.options} required={p.required} error={error} />
+      ) : (
+        <EditInput
+          key={p.k} label={p.label} k={p.k} form={editForm} onChange={ef}
+          type={p.type} digits={p.digits} max={p.max} required={p.required} error={error}
+        />
+      )
+    }
+    const value = p.view !== undefined ? p.view : (selectedMember as unknown as Record<string, unknown> | null)?.[p.k]
+    return (
+      <ViewField
+        key={p.k}
+        label={p.label}
+        value={value === null || value === undefined ? "" : String(value)}
+        mono={p.mono}
+        capitalize={p.capitalize}
+        missing={!isEditing && isMissing(p.k)}
+        locked={isEditing}
+      />
+    )
+  }
+
+  // Number input of a KYC row (only in Edit)
+  const kycInput = (
+    k: string,
+    o: {
+      mono?: boolean; maxLength?: number; placeholder?: string; transform?: (v: string) => string
+      ariaLabel?: string; invalid?: boolean; keepSpaces?: boolean
+    } = {}
+  ) => {
+    if (!isEditing) return undefined
+    const invalid = o.invalid ?? !!editErrors[k]
+    return (
+      <Input
+        id={fieldId(k)}
+        aria-label={o.ariaLabel ?? MEMBER_FIELD_LABELS[k] ?? k}
+        aria-invalid={invalid ? true : undefined}
+        placeholder={o.placeholder}
+        maxLength={o.maxLength}
+        value={editForm[k] ?? ""}
+        onChange={(e) => {
+          // Document numbers carry no spaces (same as Enroll Member)
+          const v = o.keepSpaces ? e.target.value : e.target.value.replace(/\s/g, "")
+          ef(k, o.transform ? o.transform(v) : v)
+        }}
+        className={`h-8 text-sm ${o.mono ? "font-mono" : ""} ${invalid ? "border-destructive focus-visible:ring-destructive" : ""}`}
+      />
+    )
+  }
 
   // Edit history (read-only)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -331,14 +403,14 @@ export default function ViewMemberPage() {
     }
   }
 
-  const openHistory = (section: MemberEditSection | "" = editSection) => {
+  const openHistory = (section: MemberEditSection | "" = "") => {
     setHistoryOpen(true)
     loadHistory(section)
   }
 
 
   const openEdit = (member: MemberData) => {
-    setEditForm({
+    const form = {
       // personal
       full_name: member.full_name || "",
       father_name: member.father_name || "",
@@ -388,28 +460,31 @@ export default function ViewMemberPage() {
       ledger_folio_number: member.ledger_folio_number || "",
       board_resolution_number: member.board_resolution_number || "",
       board_resolution_date: member.board_resolution_date || "",
-    })
-    setEditSection("personal")
-    setSavingSection(null)
-    setSectionMsg({})
+    }
+    setEditForm(form)
+    setEditBaseline(form)
+    setEditMsg(null)
     setCheckedEditSections([])
     setEditSameAddress(permanentMatchesCurrent(member as unknown as Record<string, unknown>))
     setDocMsg(null)
-    setEditOpen(true)
+    setIsEditing(true)
+    // Editable fields are on these three tabs
+    if (activeTab === "nominees" || activeTab === "accounts") setActiveTab("personal")
+  }
+
+  const cancelEdit = () => {
+    setIsEditing(false)
+    setEditMsg(null)
+    setCheckedEditSections([])
   }
 
   const ef = (key: string, value: string) => {
     setEditForm((prev: any) => ({ ...prev, [key]: value }))
-    // Editing a field clears that tab's previous success/error message
-    const owner = (Object.keys(MEMBER_EDIT_SECTIONS) as MemberEditSection[]).find((s) =>
-      MEMBER_EDIT_SECTIONS[s].fields.includes(key)
-    )
-    if (owner) setSectionMsg((prev) => (prev[owner] ? { ...prev, [owner]: undefined } : prev))
+    setEditMsg((prev) => (prev?.type === "error" ? null : prev))
   }
 
-  // Saves only the fields of one Edit Member tab
-  const handleSectionSave = async (section: MemberEditSection) => {
-    if (!selectedMember || savingSection) return
+  // What one section would send to /api/members/profile
+  const sectionPayload = (section: MemberEditSection) => {
     let data = pickSectionFields(section, editForm)
     const sameAsCurrent = section === "address" && editSameAddress
     if (sameAsCurrent) data = withPermanentFromCurrent(data)
@@ -418,46 +493,89 @@ export default function ViewMemberPage() {
       data.passport_no = data.passport_no.toUpperCase()
       data.voter_id = data.voter_id.toUpperCase()
     }
+    return { data, sameAsCurrent }
+  }
 
-    // KYC: the PAN 5th character is checked against the member's saved name (same as the server)
-    setCheckedEditSections((prev) => (prev.includes(section) ? prev : [...prev, section]))
-    const validationError = validateMemberSection(section, data, selectedMember.full_name, editRuleOptions)
-    if (validationError) {
-      setSectionMsg((prev) => ({ ...prev, [section]: { type: "error", text: validationError } }))
+  // Save: each section with a change is validated, then saved in order (personal first, so the
+  // KYC PAN check on the server sees the new name). A section that fails stops the save and
+  // opens its tab; sections already saved stay saved.
+  const handleSave = async () => {
+    if (!selectedMember || isSaving) return
+    const changed = EDIT_TAB_ORDER.filter((sec) => {
+      const { data } = sectionPayload(sec)
+      return JSON.stringify(data) !== JSON.stringify(pickSectionFields(sec, editBaseline))
+    })
+    if (changed.length === 0) {
+      setIsEditing(false)
+      setEditMsg({ type: "success", text: "No changes to save." })
       return
     }
 
-    setSavingSection(section)
-    setSectionMsg((prev) => ({ ...prev, [section]: undefined }))
-    try {
-      const res = await fetch("/api/members/profile", {
-        method: "PUT",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ membership_no: selectedMember.membership_no, section, data, same_as_current: sameAsCurrent }),
-      })
-      const result = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(result.error || `Failed to update ${MEMBER_EDIT_SECTIONS[section].label.toLowerCase()}.`)
+    setCheckedEditSections(changed)
 
-      // Reflect this tab's saved values locally (field keys match MemberData)
-      setEditForm((prev: any) => ({ ...prev, ...data }))
-      setSelectedMember((prev) => (prev ? { ...prev, ...data } : prev))
-      setMembers((prev) =>
-        prev.map((m) => (m.membership_no === selectedMember.membership_no ? { ...m, ...data } : m))
-      )
-      setSectionMsg((prev) => ({
-        ...prev,
-        [section]: { type: "success", text: result.message || `${MEMBER_EDIT_SECTIONS[section].label} updated successfully.` },
-      }))
+    // Mandatory fields first: name the first missing field, open its tab and focus it
+    // (every missing field is outlined in red)
+    for (const sec of changed) {
+      const [firstKey, message] = Object.entries(requiredErrorsFor([sec]))[0] ?? []
+      if (firstKey) {
+        setEditMsg({ type: "error", text: message })
+        setActiveTab(SECTION_TAB[sec])
+        setFocusField(firstKey)
+        return
+      }
+    }
+
+    const holderName = changed.includes("personal") ? editForm.full_name : selectedMember.full_name
+    for (const sec of changed) {
+      const error = validateMemberSection(sec, sectionPayload(sec).data, holderName, editRuleOptions)
+      if (error) {
+        setEditMsg({ type: "error", text: error })
+        setActiveTab(SECTION_TAB[sec])
+        return
+      }
+    }
+
+    setIsSaving(true)
+    setEditMsg(null)
+    const saved: string[] = []
+    try {
+      for (const sec of changed) {
+        const { data, sameAsCurrent } = sectionPayload(sec)
+        const res = await fetch("/api/members/profile", {
+          method: "PUT",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ membership_no: selectedMember.membership_no, section: sec, data, same_as_current: sameAsCurrent }),
+        })
+        const result = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          setActiveTab(SECTION_TAB[sec])
+          throw new Error(result.error || `Failed to update ${MEMBER_EDIT_SECTIONS[sec].label.toLowerCase()}.`)
+        }
+        // Reflect the saved values locally (field keys match MemberData)
+        setEditBaseline((prev: any) => ({ ...prev, ...data }))
+        setSelectedMember((prev) => (prev ? { ...prev, ...data } : prev))
+        setMembers((prev) =>
+          prev.map((m) => (m.membership_no === selectedMember.membership_no ? { ...m, ...data } : m))
+        )
+        saved.push(MEMBER_EDIT_SECTIONS[sec].label)
+      }
+      setIsEditing(false)
+      setCheckedEditSections([])
+      setEditMsg({ type: "success", text: `${saved.join(", ")} updated successfully.` })
     } catch (err: any) {
-      setSectionMsg((prev) => ({
-        ...prev,
-        [section]: { type: "error", text: err?.message || "Update failed. Please try again." },
-      }))
+      const done = saved.length ? ` (${saved.join(", ")} saved.)` : ""
+      setEditMsg({ type: "error", text: `${err?.message || "Update failed. Please try again."}${done}` })
     } finally {
-      setSavingSection(null)
+      setIsSaving(false)
     }
   }
+
+  // Leaving the member (Back, another member, new search) ends editing
+  useEffect(() => {
+    setIsEditing(false)
+    setEditMsg(null)
+  }, [selectedMember?.membership_no])
 
   const handleSearch = async () => {
     setIsSearching(true)
@@ -502,7 +620,6 @@ export default function ViewMemberPage() {
             membership_no: no,
             member_name: "",
             father_name: "",
-            spouse_name: "",
             phone_number: "",
             aadhaar_number: "",
             ledger_folio_number: "",
@@ -608,21 +725,6 @@ export default function ViewMemberPage() {
     return `${val.slice(0, 4)} ${val.slice(4, 8)} ${val.slice(8)}`
   }
 
-  const buildPermanentAddress = (m: MemberData) => {
-    const parts = [
-      m.permanent_house_no, m.permanent_street, m.permanent_village,
-      m.permanent_thaluk, m.permanent_district, m.permanent_state,
-    ].filter(Boolean)
-    const address = parts.join(", ")
-    return m.permanent_pincode ? `${address} - ${m.permanent_pincode}` : address || "---"
-  }
-
-  const buildAddress = (m: MemberData) => {
-    const parts = [m.house_no, m.street, m.village, m.thaluk, m.district, m.state].filter(Boolean)
-    const address = parts.join(", ")
-    return m.pincode ? `${address} - ${m.pincode}` : address || "---"
-  }
-
   return (
     <DashboardWrapper>
       <div className="mx-auto max-w-7xl space-y-6">
@@ -650,7 +752,8 @@ export default function ViewMemberPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-4 lg:grid-cols-8">
+            {/* 6 fields + Search: 3 per row on tablets (button on its own row), one row of 7 on desktop */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-7">
               <div className="space-y-1.5">
                 <Label className="text-xs font-medium text-muted-foreground">Membership No.</Label>
                 <Input
@@ -675,15 +778,6 @@ export default function ViewMemberPage() {
                   placeholder="Enter father name"
                   value={searchFields.father_name}
                   onChange={(e) => setSearchFields({ ...searchFields, father_name: e.target.value })}
-                  onKeyDown={(e) => e.key === "Enter" && handleSearch()}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs font-medium text-muted-foreground">Spouse Name</Label>
-                <Input
-                  placeholder="Enter spouse name"
-                  value={searchFields.spouse_name}
-                  onChange={(e) => setSearchFields({ ...searchFields, spouse_name: e.target.value })}
                   onKeyDown={(e) => e.key === "Enter" && handleSearch()}
                 />
               </div>
@@ -714,10 +808,7 @@ export default function ViewMemberPage() {
                   onKeyDown={(e) => e.key === "Enter" && handleSearch()}
                 />
               </div>
-              {/* <div className="space-y-1.5"></div>
-              <div className="space-y-1.5"></div>
-              <div className="space-y-1.5"></div> */}
-              <div className="flex items-end">
+              <div className="flex items-end sm:col-span-3 lg:col-span-1">
                 <Button onClick={handleSearch} disabled={isSearching} className="w-full gap-2">
                   <Search className="h-4 w-4" />
                   {isSearching ? "Searching..." : "Search"}
@@ -737,17 +828,7 @@ export default function ViewMemberPage() {
                 Back to results
               </Button>
               <div className="flex flex-wrap items-center gap-3">
-                <Badge
-                  variant={selectedMember.status?.toUpperCase() === "ACTIVE" ? "default" : "secondary"}
-                  className={
-                    selectedMember.status?.toUpperCase() === "ACTIVE"
-                      ? "bg-emerald-100 text-emerald-700 border-emerald-200"
-                      : "bg-gray-100 text-gray-600"
-                  }
-                >
-                  {selectedMember.status || "---"}
-                </Badge>
-                <Button size="sm" variant="outline" className="gap-1.5" onClick={() => openEdit(selectedMember)}>
+                <Button size="sm" variant="outline" className="gap-1.5" onClick={() => openEdit(selectedMember)} disabled={isEditing}>
                   <Pencil className="h-3.5 w-3.5" />
                   Edit
                 </Button>
@@ -758,232 +839,409 @@ export default function ViewMemberPage() {
               </div>
             </div>
 
-            {/* Member Summary Header */}
-            <Card className="border-l-4 border-l-primary">
+            {/* Member header: membership no, class, phone, email and status are shown here only */}
+            <Card>
               <CardContent className="py-5">
-                <div className="flex flex-col gap-5 md:flex-row md:items-start md:gap-6">
-                 <div className="flex min-w-0 flex-1 items-start gap-6">
-                  <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-primary/10">
-                    <User className="h-8 w-8 text-primary" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h2 className="break-words text-xl font-semibold text-foreground">{selectedMember.full_name}</h2>
-                    <p className="text-sm text-muted-foreground">
-                      {"S/o D/o"} {selectedMember.father_name || "---"}
-                    </p>
-                    <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
-                      <span className="flex items-center gap-1.5">
-                        <Hash className="h-3.5 w-3.5" />
-                        {selectedMember.membership_no}
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <Phone className="h-3.5 w-3.5" />
-                        {selectedMember.phone_no || selectedMember.mobile_no || "---"}
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <Mail className="h-3.5 w-3.5" />
-                        {selectedMember.email || "---"}
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <Building2 className="h-3.5 w-3.5" />
-                        Class {selectedMember.membership_class || "---"}
-                      </span>
+                <div className="flex flex-col gap-5 md:flex-row md:items-center md:gap-6">
+                  <div className="flex min-w-0 flex-1 items-start gap-5">
+                    <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-amber-50 text-2xl font-semibold text-amber-600">
+                      {String((isEditing ? editForm.full_name : selectedMember.full_name) || "").trim().charAt(0).toUpperCase() || (
+                        <User className="h-7 w-7" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      {isEditing ? (
+                        <div className="grid max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+                          <EditInput label="Member Name" k="full_name" form={editForm} onChange={ef} required error={editErrors.full_name} />
+                          <EditInput label="Father's Name" k="father_name" form={editForm} onChange={ef} />
+                        </div>
+                      ) : (
+                        <>
+                          <h2 className="break-words text-xl font-semibold text-foreground">{selectedMember.full_name || "—"}</h2>
+                          <p className="text-sm text-muted-foreground">
+                            {relationPrefix(selectedMember.gender)} {selectedMember.father_name || "—"}
+                          </p>
+                        </>
+                      )}
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <HeaderChip mono>#&nbsp;{selectedMember.membership_no}</HeaderChip>
+                        <HeaderChip>Class {selectedMember.membership_class || "—"}</HeaderChip>
+                        <HeaderChip icon={Phone} mono>{selectedMember.mobile_no || selectedMember.phone_no || "—"}</HeaderChip>
+                        <HeaderChip icon={Mail}>{selectedMember.email || selectedMember.address_email || "—"}</HeaderChip>
+                        <StatusChip status={selectedMember.status} />
+                      </div>
                     </div>
                   </div>
-                 </div>
 
-                  {/* Photo & Signature */}
-                  <div className="flex shrink-0 flex-wrap items-end gap-4 border-t pt-4 md:border-t-0 md:border-l md:pl-6 md:pt-0">
-                    <CustomerImageFrame
-                      kind="photo"
-                      doc={memberDocs.docs.photo}
-                      loading={memberDocs.loading}
-                      onEnlarge={(src) => setViewingImage({ src, kind: "photo" })}
-                    />
-                    <CustomerImageFrame
-                      kind="signature"
-                      doc={memberDocs.docs.signature}
-                      loading={memberDocs.loading}
-                      onEnlarge={(src) => setViewingImage({ src, kind: "signature" })}
-                    />
+                  {/* Photo & Signature (Edit adds Upload / Replace) */}
+                  <div className="flex shrink-0 flex-col gap-2 border-t pt-4 md:border-t-0 md:border-l md:pl-6 md:pt-0">
+                    <div className="flex flex-wrap items-end gap-4">
+                      {(
+                        [
+                          { type: "PHOTO", kind: "photo", doc: memberDocs.docs.photo },
+                          { type: "SIGNATURE", kind: "signature", doc: memberDocs.docs.signature },
+                        ] as const
+                      ).map(({ type, kind, doc }) => (
+                        <div key={type} className="flex flex-col items-center gap-2">
+                          <CustomerImageFrame
+                            kind={kind}
+                            doc={doc}
+                            loading={memberDocs.loading}
+                            onEnlarge={(src) => setViewingImage({ src, kind })}
+                          />
+                          {isEditing && (
+                            <Button asChild variant="outline" size="sm" className="h-7 text-xs" disabled={docUploading !== null}>
+                              <label className={docUploading !== null ? "pointer-events-none opacity-50" : "cursor-pointer"}>
+                                {docUploading === type ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Pencil className="h-3.5 w-3.5" />
+                                )}
+                                {docUploading === type ? "Uploading..." : doc ? "Replace" : "Upload"}
+                                <input
+                                  type="file"
+                                  accept={CUSTOMER_IMAGE_ACCEPT}
+                                  hidden
+                                  onChange={(e) => {
+                                    handleDocUpload(type, e.target.files?.[0])
+                                    e.target.value = ""
+                                  }}
+                                />
+                              </label>
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    {isEditing && (
+                      <p className="text-[11px] text-muted-foreground">JPEG, PNG or WebP, up to 2 MB. Uploads are saved immediately.</p>
+                    )}
+                    {docMsg && (
+                      <p
+                        role={docMsg.type === "error" ? "alert" : "status"}
+                        className={`flex max-w-xs items-start gap-1.5 text-xs ${docMsg.type === "success" ? "text-emerald-600" : "text-destructive"}`}
+                      >
+                        {docMsg.type === "success" ? (
+                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        )}
+                        {docMsg.text}
+                      </p>
+                    )}
                     <CustomerImageViewer image={viewingImage} onClose={() => setViewingImage(null)} />
                   </div>
                 </div>
               </CardContent>
             </Card>
 
-            {/* Stats Row */}
-            {/* <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <Card>
-                <CardContent className="py-4">
-                  <p className="text-xs font-medium text-muted-foreground">Customer Type</p>
-                  <p className="mt-1 text-sm font-semibold capitalize text-foreground">
-                    {selectedMember.customer_type || "---"}
-                  </p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="py-4">
-                  <p className="text-xs font-medium text-muted-foreground">Member Type</p>
-                  <p className="mt-1 text-sm font-semibold capitalize text-foreground">
-                    {selectedMember.member_type || "---"}
-                  </p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="py-4">
-                  <p className="text-xs font-medium text-muted-foreground">Ledger Folio No.</p>
-                  <p className="mt-1 text-sm font-semibold font-mono text-foreground">
-                    {selectedMember.ledger_folio_number || "---"}
-                  </p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="py-4">
-                  <p className="text-xs font-medium text-muted-foreground">Gender</p>
-                  <p className="mt-1 text-sm font-semibold capitalize text-foreground">
-                    {selectedMember.gender || "---"}
-                  </p>
-                </CardContent>
-              </Card>
-            </div> */}
-
-            {/* Tabbed Details */}
-            <Card>
-              <CardHeader className="pb-0">
-                <div className="flex gap-1 overflow-x-auto border-b">
-                  {(
-                    [
-                      { key: "personal", label: "Personal Details", icon: User },
-                      { key: "address", label: "Address", icon: MapPin },
-                      { key: "kyc", label: "KYC Details", icon: Shield },
-                      { key: "nominees", label: "Nominees", icon: Users },
-                      { key: "accounts", label: "Assets & Liabilities", icon: Wallet },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.key}
-                      onClick={() => setActiveTab(tab.key)}
-                      className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
-                        activeTab === tab.key
-                          ? "border-primary text-primary"
-                          : "border-transparent text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      <tab.icon className="h-4 w-4" />
-                      {tab.label}
-                      {(tab.key === "personal" || tab.key === "address" || tab.key === "kyc") &&
-                        missingBySection[tab.key].length > 0 && (
+            {/* Tabs as steps, same as Enroll Member */}
+            <nav aria-label="Member details" className="overflow-x-auto px-1">
+              <div className="flex min-w-max items-center md:min-w-0">
+                {DETAIL_TABS.map((tab, i) => {
+                  const active = activeTab === tab.key
+                  const missing =
+                    tab.key === "personal" || tab.key === "address" || tab.key === "kyc"
+                      ? missingBySection[tab.key].length
+                      : 0
+                  return (
+                    <div key={tab.key} className="flex flex-1 items-center last:flex-none">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab(tab.key)}
+                        aria-current={active ? "step" : undefined}
+                        className="group flex shrink-0 items-center gap-2.5 rounded-md py-1 pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <span
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
+                            active
+                              ? "border-amber-500 bg-amber-50 text-amber-600"
+                              : "border-muted-foreground/25 bg-background text-muted-foreground group-hover:border-amber-300"
+                          }`}
+                        >
+                          <tab.icon className="h-4 w-4" />
+                        </span>
+                        <span
+                          className={`whitespace-nowrap text-sm ${
+                            active ? "font-semibold text-foreground" : "font-medium text-muted-foreground group-hover:text-foreground"
+                          }`}
+                        >
+                          {tab.label}
+                        </span>
+                        {missing > 0 && (
                           <span
                             className="rounded-full bg-destructive/10 px-1.5 text-[10px] font-semibold text-destructive"
-                            title={`${missingBySection[tab.key].length} mandatory field(s) not provided`}
+                            title={`${missing} mandatory field(s) not provided`}
                           >
-                            {missingBySection[tab.key].length}
+                            {missing}
                           </span>
                         )}
-                    </button>
+                      </button>
+                      {i < DETAIL_TABS.length - 1 && <div className="mx-3 h-px min-w-6 flex-1 bg-border" />}
+                    </div>
+                  )
+                })}
+              </div>
+            </nav>
+
+            {/* Tab content: read-only form; Edit unlocks the same fields */}
+            <Card>
+              <CardContent className="space-y-8 p-6">
+                {(activeTab === "personal" || activeTab === "address" || activeTab === "kyc") &&
+                  (isEditing ? (
+                    <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm text-amber-800">
+                      <Pencil className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>
+                        Editing. Change fields on the Personal Details, Address and KYC Details tabs, then click{" "}
+                        <b>Save</b> at the bottom. Grey fields can&apos;t be changed here.
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2.5 rounded-lg border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+                      <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>
+                        Read-only. Click <b className="text-foreground">Edit</b> to unlock these fields (Save / Cancel appear at the bottom).
+                      </span>
+                    </div>
                   ))}
-                </div>
-              </CardHeader>
-              <CardContent className="pt-6">
+                {!isEditing && editMsg && (
+                  <p
+                    role={editMsg.type === "error" ? "alert" : "status"}
+                    className={`flex items-start gap-1.5 text-sm ${editMsg.type === "success" ? "text-emerald-600" : "text-destructive"}`}
+                  >
+                    {editMsg.type === "success" ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    )}
+                    {editMsg.text}
+                  </p>
+                )}
+
                 {activeTab === "personal" && (
-                  <div className="space-y-6">
-                    <DetailSection title="Personal Information">
-                      <DetailField icon={User} label="Full Name" value={selectedMember.full_name} required missing={isMissing("full_name")} />
-                      <DetailField icon={Users} label="Father Name" value={selectedMember.father_name} />
-                      <DetailField icon={Users} label="Spouse Name" value={selectedMember.spouse_name}
-                        required={isSpouseRequired(selectedMember.marital_status)} missing={isMissing("spouse_name")} />
-                      <DetailField icon={Calendar} label="Date of Birth" value={selectedMember.date_of_birth} required missing={isMissing("date_of_birth")} />
-                      <DetailField icon={Calendar} label="Age" value={calcAge(selectedMember.date_of_birth, businessDate)} />
-                      <DetailField icon={User} label="Gender" value={selectedMember.gender} capitalize required missing={isMissing("gender")} />
-                      <DetailField icon={Users} label="Marital Status" value={selectedMember.marital_status} capitalize required missing={isMissing("marital_status")} />
-                      <DetailField icon={Book} label="Caste Category" value={selectedMember.caste_category} />
-                      <DetailField icon={Book} label="Religion" value={selectedMember.religion || "N/A"} />
-                      <DetailField icon={User} label="Customer Type" value={selectedMember.customer_type} capitalize />
-                      <DetailField icon={Hash} label="Customer Code" value={selectedMember.customer_code?.trim()} mono />
-                    </DetailSection>
+                  <>
+                    <FormSection title="Basic Information">
+                      <FormGrid cols={4}>
+                        {field({
+                          k: "date_of_birth", label: "Date of Birth", required: true, type: "date",
+                          max: businessDate || undefined,
+                          view: formatDate(selectedMember.date_of_birth, ""),
+                          error:
+                            editErrors.date_of_birth ||
+                            (editForm.date_of_birth && ageLimits
+                              ? dobError(editForm.date_of_birth, { asOf: businessDate, limits: ageLimits, unchangedFrom: selectedMember.date_of_birth })
+                              : null) ||
+                            undefined,
+                        })}
+                        <ViewField
+                          label="Age"
+                          value={calcAge(isEditing ? editForm.date_of_birth : selectedMember.date_of_birth, businessDate)}
+                          locked={isEditing}
+                        />
+                        {field({ k: "gender", label: "Gender", required: true, options: GENDER_OPTIONS, capitalize: true })}
+                        {field({ k: "marital_status", label: "Marital Status", required: true, options: MARITAL_STATUS_OPTIONS, capitalize: true })}
+                      </FormGrid>
+                    </FormSection>
 
-                    <DetailSection title="Occupation & Education">
-                      <DetailField icon={Building2} label="Occupation" value={selectedMember.occupation} capitalize required missing={isMissing("occupation")} />
-                      <DetailField icon={Book} label="Qualification" value={selectedMember.qualification} />
-                      <DetailField icon={FileText} label="Qualification Details" value={selectedMember.qualification_details} />
-                      <DetailField icon={CreditCard} label="Annual Income" value={formatAnnualIncome(selectedMember.annual_income)} />
-                      <DetailField icon={Landmark} label="DCCB Account Number" value={selectedMember.dccb_account_number} mono />
-                      <DetailField icon={Landmark} label="DCCB Branch" value={selectedMember.dccb_branch || "N/A"} />
-                    </DetailSection>
+                    <FormSection title="Socio-Economic Details">
+                      <FormGrid cols={4}>
+                        {isSpouseRequired(isEditing ? editForm.marital_status : selectedMember.marital_status) ? (
+                          field({ k: "spouse_name", label: "Spouse Name", required: true })
+                        ) : (
+                          <HiddenField label="Spouse Name" text="Hidden – shown only when Married" />
+                        )}
+                        {field({ k: "religion", label: "Religion", options: RELIGION_OPTIONS })}
+                        {field({ k: "caste_category", label: "Caste Category", options: CASTE_CATEGORY_OPTIONS })}
+                        {field({ k: "occupation", label: "Occupation", required: true, options: OCCUPATION_OPTIONS })}
+                      </FormGrid>
+                    </FormSection>
 
-                    <DetailSection title="Contact Details">
-                      <DetailField icon={Phone} label="Mobile" value={selectedMember.mobile_no || selectedMember.phone_no} />
-                      <DetailField icon={Phone} label="Alternate Mobile" value={selectedMember.alt_mobile_no} />
-                      <DetailField icon={Mail} label="Email" value={selectedMember.email || selectedMember.address_email} />
-                    </DetailSection>
+                    <FormSection title="Education & Income">
+                      <FormGrid cols={3}>
+                        {field({ k: "qualification", label: "Qualification", options: QUALIFICATION_OPTIONS })}
+                        {field({ k: "qualification_details", label: "Qualification Details" })}
+                        {field({ k: "annual_income", label: "Annual Income (₹)", locked: true, view: formatAnnualIncome(selectedMember.annual_income) })}
+                      </FormGrid>
+                    </FormSection>
 
-                    <DetailSection title="Membership Details">
-                      <DetailField icon={Hash} label="Membership No." value={selectedMember.membership_no} mono />
-                      <DetailField icon={Building2} label="Membership Class" value={selectedMember.membership_class} />
-                      <DetailField icon={User} label="Member Type" value={selectedMember.member_type} capitalize />
-                      <DetailField icon={CheckCircle2} label="Status" value={selectedMember.status} />
-                      <DetailField icon={Calendar} label="Join Date" value={formatDate(selectedMember.join_date, "")} />
-                      <DetailField icon={Book} label="Ledger Folio No." value={selectedMember.ledger_folio_number} mono />
-                      <DetailField icon={FileText} label="Board Resolution No." value={selectedMember.board_resolution_number} />
-                      <DetailField icon={Calendar} label="Board Resolution Date" value={formatDate(selectedMember.board_resolution_date, "")} />
-                    </DetailSection>
-                  </div>
+                    <FormSection title="Bank Account Details">
+                      <FormGrid cols={3}>
+                        {field({ k: "dccb_account_number", label: "DCCB Account Number", mono: true })}
+                        {field({ k: "dccb_branch", label: "DCCB Branch", locked: true })}
+                      </FormGrid>
+                    </FormSection>
+
+                    <FormSection title="Membership Details">
+                      <FormGrid cols={4}>
+                        {field({ k: "member_type", label: "Member Type", locked: true, capitalize: true })}
+                        {field({ k: "customer_code", label: "Customer Code", locked: true, mono: true, view: selectedMember.customer_code?.trim() })}
+                        {field({ k: "join_date", label: "Join Date", locked: true, view: formatDate(selectedMember.join_date, "") })}
+                        {field({ k: "ledger_folio_number", label: "Ledger Folio No.", mono: true })}
+                        {field({ k: "board_resolution_number", label: "Board Resolution No." })}
+                        {field({
+                          k: "board_resolution_date", label: "Board Resolution Date", type: "date",
+                          view: formatDate(selectedMember.board_resolution_date, ""),
+                        })}
+                      </FormGrid>
+                    </FormSection>
+                  </>
                 )}
 
                 {activeTab === "address" && (
-                  <div className="space-y-6">
-                    <DetailSection title="Current Address">
-                      <DetailField icon={MapPin} label="House / Door No." value={selectedMember.house_no} required missing={isMissing("house_no")} />
-                      <DetailField icon={MapPin} label="Street / Area" value={selectedMember.street} required missing={isMissing("street")} />
-                      <DetailField icon={MapPin} label="Revenue Village" value={selectedMember.village} required missing={isMissing("village")} />
-                      <DetailField icon={MapPin} label="Taluk" value={selectedMember.thaluk} required missing={isMissing("thaluk")} />
-                      <DetailField icon={MapPin} label="District" value={selectedMember.district} required missing={isMissing("district")} />
-                      <DetailField icon={MapPin} label="State" value={selectedMember.state} required missing={isMissing("state")} />
-                      <DetailField icon={Hash} label="PIN Code" value={selectedMember.pincode} required missing={isMissing("pincode")} />
-                      <DetailField icon={Phone} label="Phone" value={selectedMember.phone_no} required missing={isMissing("phone_no")} />
-                    </DetailSection>
-                    <div className="rounded-lg border bg-muted/30 p-4">
-                      <p className="text-xs font-medium text-muted-foreground">Full Current Address</p>
-                      <p className="mt-1 text-sm text-foreground">{buildAddress(selectedMember)}</p>
-                    </div>
+                  <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
+                    <AddressCard title="Current Address">
+                      <FormGrid cols={2}>
+                        {ADDRESS_FIELDS_UI.map(([k, label, digits]) => field({ k, label, required: true, digits, mono: !!digits }))}
+                      </FormGrid>
+                      <div className="h-px bg-border" />
+                      <FormGrid cols={2}>
+                        {isEditing && field({ k: "mobile_no", label: "Mobile No", digits: 10 })}
+                        {field({ k: "alt_mobile_no", label: "Alternate Mobile", digits: 10, mono: true })}
+                        {isEditing && field({ k: "email", label: "Email Address", type: "email" })}
+                      </FormGrid>
+                    </AddressCard>
 
-                    <DetailSection title="Permanent Address">
-                      <DetailField icon={MapPin} label="House / Door No." value={selectedMember.permanent_house_no} required missing={isMissing("permanent_house_no")} />
-                      <DetailField icon={MapPin} label="Street / Area" value={selectedMember.permanent_street} required missing={isMissing("permanent_street")} />
-                      <DetailField icon={MapPin} label="Revenue Village" value={selectedMember.permanent_village} required missing={isMissing("permanent_village")} />
-                      <DetailField icon={MapPin} label="Taluk" value={selectedMember.permanent_thaluk} required missing={isMissing("permanent_thaluk")} />
-                      <DetailField icon={MapPin} label="District" value={selectedMember.permanent_district} required missing={isMissing("permanent_district")} />
-                      <DetailField icon={MapPin} label="State" value={selectedMember.permanent_state} required missing={isMissing("permanent_state")} />
-                      <DetailField icon={Hash} label="PIN Code" value={selectedMember.permanent_pincode} required missing={isMissing("permanent_pincode")} />
-                      <DetailField icon={Phone} label="Phone" value={selectedMember.permanent_phone_no} required missing={isMissing("permanent_phone_no")} />
-                    </DetailSection>
-                    <div className="rounded-lg border bg-muted/30 p-4">
-                      <p className="text-xs font-medium text-muted-foreground">Full Permanent Address</p>
-                      <p className="mt-1 text-sm text-foreground">{buildPermanentAddress(selectedMember)}</p>
-                    </div>
+                    <AddressCard
+                      title="Permanent Address"
+                      action={
+                        isEditing ? (
+                          <label className="flex cursor-pointer items-center gap-2 rounded-md border border-amber-200 bg-amber-50/60 px-2.5 py-1.5 text-xs font-medium text-amber-800">
+                            <Checkbox
+                              checked={editSameAddress}
+                              onCheckedChange={(checked) => {
+                                const on = checked === true
+                                setEditSameAddress(on)
+                                // Unticking keeps the copied values so they can be edited
+                                if (!on) setEditForm((prev: any) => withPermanentFromCurrent(prev))
+                                setEditMsg(null)
+                              }}
+                            />
+                            Same as Current Address
+                          </label>
+                        ) : permanentMatchesCurrent(selectedMember as unknown as Record<string, unknown>) ? (
+                          <Badge variant="outline" className="border-amber-200 bg-amber-50/60 text-xs font-medium text-amber-800">
+                            Same as Current Address
+                          </Badge>
+                        ) : null
+                      }
+                    >
+                      <FormGrid cols={2}>
+                        {ADDRESS_FIELDS_UI.map(([k, label, digits]) => {
+                          const pk = `permanent_${k}`
+                          return isEditing && editSameAddress ? (
+                            <EditInput key={pk} label={label} k={pk} form={withPermanentFromCurrent(editForm)} onChange={ef} digits={digits} disabled />
+                          ) : (
+                            field({ k: pk, label, required: true, digits, mono: !!digits })
+                          )
+                        })}
+                      </FormGrid>
+                    </AddressCard>
                   </div>
                 )}
 
                 {activeTab === "kyc" && (
-                  <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
-                    <DetailField icon={CreditCard} label="Aadhaar" value={selectedMember.aadhaar_no ? formatAadhaar(selectedMember.aadhaar_no) : ""} mono required missing={isMissing("aadhaar_no")} />
-                    <DetailField icon={CreditCard} label="PAN Card" value={selectedMember.pan_no} mono
-                      required={isPanRequired(selectedMember.annual_income, panIncomeLimit)} missing={isMissing("pan_no")} />
-                    <DetailField icon={FileText} label="Ration Card" value={selectedMember.ration_no} />
-                    <DetailField icon={FileText} label="Ration Card Type" value={selectedMember.ration_card_type}
-                      required={isRationCardTypeRequired(selectedMember.ration_no)} missing={isMissing("ration_card_type")} />
-                    <DetailField icon={CreditCard} label="Driving License No." value={selectedMember.driving_license_no} />
-                    <DetailField icon={CreditCard} label="Voter ID" value={selectedMember.voter_id || "N/A"} mono />
-                    <DetailField icon={CreditCard} label="Passport No." value={selectedMember.passport_no} mono />
-                    <DetailField icon={FileText} label="EB Bill No." value={selectedMember.eb_bill_no} />
-                    <DetailField
-                      icon={FileText}
-                      label={selectedMember.other_document_name ? `Others (${selectedMember.other_document_name})` : "Others"}
-                      value={selectedMember.other_document_no}
-                      required={isOtherDocumentNoRequired(selectedMember.other_document_name)}
-                      missing={isMissing("other_document_no")}
-                    />
+                  <div className="overflow-x-auto rounded-xl border">
+                    <div className="min-w-[560px]">
+                      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_96px] gap-4 border-b bg-muted/60 px-5 py-3">
+                        <span className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Document</span>
+                        <span className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Number</span>
+                        <span className="text-center text-xs font-semibold uppercase tracking-widest text-muted-foreground">Status</span>
+                      </div>
+                      <KycRow
+                        label="Aadhaar"
+                        required
+                        value={selectedMember.aadhaar_no}
+                        display={selectedMember.aadhaar_no ? formatAadhaar(selectedMember.aadhaar_no) : ""}
+                        mono
+                        missing={isMissing("aadhaar_no")}
+                        note={isEditing ? "Cannot be modified after enrollment" : undefined}
+                      />
+                      <KycRow
+                        label="PAN Card"
+                        required={isPanRequired(selectedMember.annual_income, panIncomeLimit)}
+                        value={isEditing ? editForm.pan_no : selectedMember.pan_no}
+                        mono
+                        missing={isMissing("pan_no")}
+                        error={isEditing ? editErrors.pan_no ?? validatePan(editForm.pan_no, editForm.full_name || selectedMember.full_name) ?? undefined : undefined}
+                        editor={kycInput("pan_no", { mono: true, maxLength: 10, placeholder: "ABCDE1234F", transform: normalizePan })}
+                      />
+                      <KycRow
+                        label="Ration Card"
+                        value={isEditing ? editForm.ration_no : selectedMember.ration_no}
+                        editor={kycInput("ration_no", { placeholder: "Enter ration number" })}
+                      />
+                      <KycRow
+                        label="Ration Card Type"
+                        required={isRationCardTypeRequired(isEditing ? editForm.ration_no : selectedMember.ration_no)}
+                        value={isEditing ? editForm.ration_card_type : selectedMember.ration_card_type}
+                        missing={isMissing("ration_card_type")}
+                        error={isEditing ? editErrors.ration_card_type : undefined}
+                        editor={
+                          isEditing ? (
+                            <Select value={editForm.ration_card_type || ""} onValueChange={(v) => ef("ration_card_type", v)}>
+                              <SelectTrigger
+                                id={fieldId("ration_card_type")}
+                                aria-label="Ration Card Type"
+                                aria-invalid={editErrors.ration_card_type ? true : undefined}
+                                className={`h-8 text-sm ${editErrors.ration_card_type ? "border-destructive" : ""}`}
+                              >
+                                <SelectValue placeholder="Select One" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {withCurrentOption(RATION_CARD_TYPE_OPTIONS, editForm.ration_card_type).map((opt) => (
+                                  <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          ) : undefined
+                        }
+                      />
+                      <KycRow
+                        label="Voter ID"
+                        value={isEditing ? editForm.voter_id : selectedMember.voter_id}
+                        mono
+                        editor={kycInput("voter_id", {
+                          mono: true, maxLength: 20, placeholder: "e.g. ABC1234567",
+                          transform: (v) => v.toUpperCase().replace(/[^A-Z0-9/-]/g, ""),
+                        })}
+                      />
+                      <KycRow
+                        label="Driving License"
+                        value={isEditing ? editForm.driving_license_no : selectedMember.driving_license_no}
+                        mono
+                        editor={kycInput("driving_license_no", { mono: true, placeholder: "e.g. TN0120230012345", transform: (v) => v.toUpperCase() })}
+                      />
+                      <KycRow
+                        label="Passport"
+                        value={isEditing ? editForm.passport_no : selectedMember.passport_no}
+                        mono
+                        editor={kycInput("passport_no", { mono: true, maxLength: 8, placeholder: "e.g. A1234567", transform: (v) => v.toUpperCase() })}
+                      />
+                      <KycRow
+                        label="EB Bill"
+                        value={isEditing ? editForm.eb_bill_no : selectedMember.eb_bill_no}
+                        editor={kycInput("eb_bill_no", { maxLength: 30, placeholder: "EB service / consumer number" })}
+                      />
+                      <KycRow
+                        last
+                        label={!isEditing && selectedMember.other_document_name ? `Others (${selectedMember.other_document_name})` : "Others"}
+                        required={isOtherDocumentNoRequired(isEditing ? editForm.other_document_name : selectedMember.other_document_name)}
+                        value={isEditing ? editForm.other_document_no : selectedMember.other_document_no}
+                        missing={isMissing("other_document_no")}
+                        error={isEditing ? editErrors.other_document_no : undefined}
+                        editor={
+                          isEditing ? (
+                            <div className="flex flex-col gap-2 sm:flex-row">
+                              {kycInput("other_document_name", { maxLength: 100, placeholder: "Document name", ariaLabel: "Other document name", keepSpaces: true })}
+                              {kycInput("other_document_no", {
+                                maxLength: 50, placeholder: "Document number", ariaLabel: "Other document number",
+                                invalid: !!editErrors.other_document_no,
+                              })}
+                            </div>
+                          ) : undefined
+                        }
+                      />
+                    </div>
                   </div>
                 )}
 
@@ -1180,7 +1438,7 @@ export default function ViewMemberPage() {
                                           </div>
                                         )}
                                       </TableCell>
-                                      <TableCell className="text-right font-mono text-sm font-semibold text-emerald-700">
+                                      <TableCell className="text-right  text-sm font-semibold ">
                                         {formatCurrency(acc.balance)}
                                       </TableCell>
                                       <TableCell>
@@ -1191,7 +1449,7 @@ export default function ViewMemberPage() {
                                           {acc.status}
                                         </Badge>
                                       </TableCell>
-                                      <TableCell className="text-right">
+                                      <TableCell className="text-right text-blue-700">
                                         {accountViewHref(acc) && (
                                           <Button
                                             size="sm"
@@ -1271,7 +1529,7 @@ export default function ViewMemberPage() {
                                           ? formatDate(acc.opening_date)
                                           : "---"}
                                       </TableCell>
-                                      <TableCell className="text-right font-mono text-sm font-semibold text-red-700">
+                                      <TableCell className="text-right text-sm font-semibold">
                                         {formatCurrency(acc.balance)}
                                       </TableCell>
                                       <TableCell>
@@ -1282,7 +1540,7 @@ export default function ViewMemberPage() {
                                           {acc.status}
                                         </Badge>
                                       </TableCell>
-                                      <TableCell className="text-right">
+                                      <TableCell className="text-right text-blue-700">
                                         {accountViewHref(acc) && (
                                           <Button
                                             size="sm"
@@ -1304,6 +1562,29 @@ export default function ViewMemberPage() {
                         </div>
                       </>
                     )}
+                  </div>
+                )}
+
+                {/* Save / Cancel for Edit */}
+                {isEditing && (
+                  <div className="-mx-6 -mb-6 flex flex-col gap-3 rounded-b-xl border-t bg-muted/20 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 text-sm">
+                      {editMsg?.type === "error" && (
+                        <span role="alert" className="flex items-start gap-1.5 text-destructive">
+                          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                          {editMsg.text}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 justify-end gap-2">
+                      <Button variant="outline" onClick={cancelEdit} disabled={isSaving}>
+                        Cancel
+                      </Button>
+                      <Button onClick={handleSave} disabled={isSaving} className="gap-2">
+                        {isSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                        {isSaving ? "Saving..." : "Save"}
+                      </Button>
+                    </div>
                   </div>
                 )}
               </CardContent>
@@ -1473,360 +1754,6 @@ export default function ViewMemberPage() {
         )}
       </div>
 
-      {/* ── Edit Member Dialog ───────────────────────────────────────── */}
-      <Dialog open={editOpen} onOpenChange={setEditOpen}>
-        <DialogContent className="flex h-[min(720px,calc(100dvh-2rem))] w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
-          <DialogHeader className="shrink-0 px-6 pt-6 pb-3 pr-12">
-            <DialogTitle className="flex items-center gap-2">
-              <Pencil className="h-4 w-4 shrink-0" />
-              Edit Member — {selectedMember?.membership_no}
-            </DialogTitle>
-          </DialogHeader>
-
-          {/* Section tabs */}
-          <div className="mx-6 flex shrink-0 gap-1 overflow-x-auto border-b">
-            {(
-              [
-                { key: "personal", label: "Personal" },
-                { key: "address", label: "Address" },
-                { key: "kyc", label: "KYC" },
-                { key: "membership", label: "Membership" },
-              ] as const
-            ).map((s) => (
-              <button
-                key={s.key}
-                onClick={() => setEditSection(s.key)}
-                className={`shrink-0 whitespace-nowrap px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
-                  editSection === s.key
-                    ? "border-primary text-primary"
-                    : "border-transparent text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Section content */}
-          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-6 py-4">
-            {editSection === "personal" && (
-              <div className="space-y-5">
-                <div className="space-y-3">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Photo &amp; Signature</p>
-                  <div className="flex flex-wrap items-end gap-6">
-                    {(
-                      [
-                        { type: "PHOTO", kind: "photo", doc: memberDocs.docs.photo },
-                        { type: "SIGNATURE", kind: "signature", doc: memberDocs.docs.signature },
-                      ] as const
-                    ).map(({ type, kind, doc }) => (
-                      <div key={type} className="flex flex-col items-center gap-2">
-                        <CustomerImageFrame
-                          kind={kind}
-                          doc={doc}
-                          loading={memberDocs.loading}
-                          onEnlarge={(src) => setEditViewingImage({ src, kind })}
-                        />
-                        <Button asChild variant="outline" size="sm" className="h-7 text-xs" disabled={docUploading !== null}>
-                          <label className={docUploading !== null ? "pointer-events-none opacity-50" : "cursor-pointer"}>
-                            {docUploading === type ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Pencil className="h-3.5 w-3.5" />
-                            )}
-                            {docUploading === type ? "Uploading..." : doc ? "Replace" : "Upload"}
-                            <input
-                              type="file"
-                              accept={CUSTOMER_IMAGE_ACCEPT}
-                              hidden
-                              onChange={(e) => {
-                                handleDocUpload(type, e.target.files?.[0])
-                                e.target.value = ""
-                              }}
-                            />
-                          </label>
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                  <CustomerImageViewer image={editViewingImage} onClose={() => setEditViewingImage(null)} />
-                  <p className="text-[11px] text-muted-foreground">JPEG, PNG or WebP, up to 2 MB. Uploads are saved immediately.</p>
-                  {docMsg && (
-                    <p
-                      role={docMsg.type === "error" ? "alert" : "status"}
-                      className={`flex items-start gap-1.5 text-sm ${docMsg.type === "success" ? "text-emerald-600" : "text-destructive"}`}
-                    >
-                      {docMsg.type === "success" ? (
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                      ) : (
-                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                      )}
-                      {docMsg.text}
-                    </p>
-                  )}
-                </div>
-
-                <EditGroup title="Personal Information">
-                  <EditInput label="Full Name" k="full_name" form={editForm} onChange={ef} required error={editErrors.full_name} />
-                  <EditInput label="Father Name" k="father_name" form={editForm} onChange={ef} />
-                  <EditInput label="Spouse Name" k="spouse_name" form={editForm} onChange={ef}
-                    required={isSpouseRequired(editForm.marital_status)} error={editErrors.spouse_name} />
-                  <EditInput
-                    label="Date of Birth" k="date_of_birth" type="date" form={editForm} onChange={ef} required max={businessDate || undefined}
-                    error={
-                      editErrors.date_of_birth ||
-                      (editForm.date_of_birth && ageLimits
-                        ? dobError(editForm.date_of_birth, { asOf: businessDate, limits: ageLimits, unchangedFrom: selectedMember?.date_of_birth })
-                        : null) ||
-                      undefined
-                    }
-                  />
-                  <EditSelect
-                    label="Gender" k="gender" form={editForm} onChange={ef} required error={editErrors.gender}
-                    options={[["male", "Male"], ["female", "Female"], ["others", "Others"]]}
-                  />
-                  <EditSelect
-                    label="Marital Status" k="marital_status" form={editForm} onChange={ef} required error={editErrors.marital_status}
-                    options={[["single", "Single"], ["married", "Married"], ["divorced", "Divorced"], ["widowed", "Widowed"]]}
-                  />
-                  <EditSelect
-                    label="Caste Category" k="caste_category" form={editForm} onChange={ef}
-                    options={CASTE_CATEGORY_OPTIONS}
-                  />
-                  <EditSelect
-                    label="Religion" k="religion" form={editForm} onChange={ef}
-                    options={RELIGION_OPTIONS}
-                  />
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">Customer Type</Label>
-                    <Input value={selectedMember?.customer_type || "---"} disabled className="bg-muted/50 capitalize" />
-                  </div>
-                </EditGroup>
-
-                <EditGroup title="Occupation & Education">
-                  <EditSelect label="Occupation" k="occupation" form={editForm} onChange={ef} options={OCCUPATION_OPTIONS} required error={editErrors.occupation} />
-                  <EditSelect label="Qualification" k="qualification" form={editForm} onChange={ef} options={QUALIFICATION_OPTIONS} />
-                  <EditInput label="Qualification Details" k="qualification_details" form={editForm} onChange={ef} />
-                  <EditInput label="DCCB Account Number" k="dccb_account_number" form={editForm} onChange={ef} />
-                </EditGroup>
-
-                <EditGroup title="Contact Details">
-                  <EditInput label="Mobile No" k="mobile_no" form={editForm} onChange={ef} digits={10} />
-                  <EditInput label="Alternate Mobile" k="alt_mobile_no" form={editForm} onChange={ef} digits={10} />
-                  <EditInput label="Email" k="email" type="email" form={editForm} onChange={ef} />
-                </EditGroup>
-              </div>
-            )}
-
-            {editSection === "address" && (
-              <div className="space-y-5">
-                <EditGroup title="Current Address">
-                  <EditInput label="House / Door No." k="house_no" form={editForm} onChange={ef} required error={editErrors.house_no} />
-                  <EditInput label="Street / Area" k="street" form={editForm} onChange={ef} required error={editErrors.street} />
-                  <EditInput label="Revenue Village" k="village" form={editForm} onChange={ef} required error={editErrors.village} />
-                  <EditInput label="Taluk" k="thaluk" form={editForm} onChange={ef} required error={editErrors.thaluk} />
-                  <EditInput label="District" k="district" form={editForm} onChange={ef} required error={editErrors.district} />
-                  <EditInput label="State" k="state" form={editForm} onChange={ef} required error={editErrors.state} />
-                  <EditInput label="PIN Code" k="pincode" form={editForm} onChange={ef} digits={6} required error={editErrors.pincode} />
-                  <EditInput label="Phone" k="phone_no" form={editForm} onChange={ef} digits={10} required error={editErrors.phone_no} />
-                </EditGroup>
-
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Permanent Address</p>
-                    <label className="flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-medium">
-                      <Checkbox
-                        checked={editSameAddress}
-                        onCheckedChange={(checked) => {
-                          const on = checked === true
-                          setEditSameAddress(on)
-                          // Unticking keeps the copied values so they can be edited
-                          if (!on) setEditForm((prev: any) => withPermanentFromCurrent(prev))
-                          setSectionMsg((prev) => (prev.address ? { ...prev, address: undefined } : prev))
-                        }}
-                      />
-                      Same as Current Address
-                    </label>
-                  </div>
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <EditInput label="House / Door No." k="permanent_house_no" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
-                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_house_no} disabled={editSameAddress} />
-                    <EditInput label="Street / Area" k="permanent_street" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
-                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_street} disabled={editSameAddress} />
-                    <EditInput label="Revenue Village" k="permanent_village" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
-                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_village} disabled={editSameAddress} />
-                    <EditInput label="Taluk" k="permanent_thaluk" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
-                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_thaluk} disabled={editSameAddress} />
-                    <EditInput label="District" k="permanent_district" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
-                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_district} disabled={editSameAddress} />
-                    <EditInput label="State" k="permanent_state" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef}
-                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_state} disabled={editSameAddress} />
-                    <EditInput label="PIN Code" k="permanent_pincode" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef} digits={6}
-                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_pincode} disabled={editSameAddress} />
-                    <EditInput label="Phone" k="permanent_phone_no" form={editSameAddress ? withPermanentFromCurrent(editForm) : editForm} onChange={ef} digits={10}
-                      required={!editSameAddress} error={editSameAddress ? undefined : editErrors.permanent_phone_no} disabled={editSameAddress} />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {editSection === "kyc" && (
-              <div className="space-y-4">
-                <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                  Aadhaar number cannot be modified after enrollment.
-                </div>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">Aadhaar<RequiredStar show /></Label>
-                    <Input
-                      value={selectedMember?.aadhaar_no ? `${selectedMember.aadhaar_no.slice(0, 4)} ${selectedMember.aadhaar_no.slice(4, 8)} ${selectedMember.aadhaar_no.slice(8)}` : "---"}
-                      disabled
-                      className="font-mono bg-muted/50"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">
-                      PAN Card<RequiredStar show={isPanRequired(selectedMember?.annual_income, panIncomeLimit)} />
-                    </Label>
-                    <Input
-                      className={`font-mono uppercase ${editErrors.pan_no || validatePan(editForm.pan_no, selectedMember?.full_name) ? "border-destructive focus-visible:ring-destructive" : ""}`}
-                      maxLength={10}
-                      placeholder="ABCDE1234F"
-                      aria-invalid={validatePan(editForm.pan_no, selectedMember?.full_name) ? true : undefined}
-                      value={editForm.pan_no}
-                      onChange={(e) => ef("pan_no", normalizePan(e.target.value))}
-                    />
-                    <FieldError error={editErrors.pan_no ?? validatePan(editForm.pan_no, selectedMember?.full_name) ?? undefined} />
-                  </div>
-                  <EditInput label="Ration Card" k="ration_no" form={editForm} onChange={ef} />
-                  <EditSelect
-                    label="Ration Card Type" k="ration_card_type" form={editForm} onChange={ef}
-                    required={isRationCardTypeRequired(editForm.ration_no)} error={editErrors.ration_card_type}
-                    options={RATION_CARD_TYPE_OPTIONS}
-                  />
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">Voter ID</Label>
-                    <Input
-                      className="font-mono uppercase"
-                      maxLength={20}
-                      placeholder="ABC1234567"
-                      value={editForm.voter_id}
-                      onChange={(e) => ef("voter_id", e.target.value.toUpperCase().replace(/[^A-Z0-9/-]/g, ""))}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">Driving License No</Label>
-                    <Input
-                      className="uppercase"
-                      value={editForm.driving_license_no}
-                      onChange={(e) => ef("driving_license_no", e.target.value.toUpperCase())}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">Passport No</Label>
-                    <Input
-                      className="font-mono uppercase"
-                      maxLength={8}
-                      placeholder="e.g. A1234567"
-                      value={editForm.passport_no}
-                      onChange={(e) => ef("passport_no", e.target.value.toUpperCase())}
-                    />
-                  </div>
-                  <EditInput label="EB Bill No" k="eb_bill_no" form={editForm} onChange={ef} />
-                  <EditInput label="Others — Document Name" k="other_document_name" form={editForm} onChange={ef} />
-                  <EditInput label="Others — Document No" k="other_document_no" form={editForm} onChange={ef}
-                    required={isOtherDocumentNoRequired(editForm.other_document_name)} error={editErrors.other_document_no} />
-                </div>
-              </div>
-            )}
-
-            {editSection === "membership" && (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label className="text-xs">Membership No</Label>
-                  <Input value={selectedMember?.membership_no || ""} disabled className="font-mono bg-muted/50" />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs">Membership Class</Label>
-                  <Input value={selectedMember?.membership_class || ""} disabled className="bg-muted/50" />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs">Member Type</Label>
-                  <Input value={selectedMember?.member_type || ""} disabled className="bg-muted/50 capitalize" />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs">Join Date</Label>
-                  <Input value={formatDate(selectedMember?.join_date, "")} disabled className="bg-muted/50" />
-                </div>
-                <EditInput label="Ledger Folio No" k="ledger_folio_number" form={editForm} onChange={ef} />
-                <EditInput label="Board Resolution No" k="board_resolution_number" form={editForm} onChange={ef} />
-                <EditInput label="Board Resolution Date" k="board_resolution_date" type="date" form={editForm} onChange={ef} />
-              </div>
-            )}
-          </div>
-
-          <DialogFooter className="shrink-0 flex-col gap-3 border-t bg-background px-6 py-3 sm:flex-col sm:justify-start">
-            {sectionMsg[editSection] && (
-              <span
-                role={sectionMsg[editSection]!.type === "error" ? "alert" : "status"}
-                className={`flex items-start gap-1.5 text-sm ${
-                  sectionMsg[editSection]!.type === "success" ? "text-emerald-600" : "text-destructive"
-                }`}
-              >
-                {sectionMsg[editSection]!.type === "success" ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                ) : (
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                )}
-                {sectionMsg[editSection]!.text}
-              </span>
-            )}
-            <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  onClick={() => setEditSection(EDIT_TAB_ORDER[EDIT_TAB_ORDER.indexOf(editSection) - 1])}
-                  disabled={savingSection !== null || EDIT_TAB_ORDER.indexOf(editSection) === 0}
-                  className="gap-1"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  Prev
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => setEditSection(EDIT_TAB_ORDER[EDIT_TAB_ORDER.indexOf(editSection) + 1])}
-                  disabled={savingSection !== null || EDIT_TAB_ORDER.indexOf(editSection) === EDIT_TAB_ORDER.length - 1}
-                  className="gap-1"
-                >
-                  Next
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-                <Button variant="outline" onClick={() => openHistory()} disabled={savingSection !== null} className="gap-1.5">
-                  <History className="h-4 w-4" />
-                  View History
-                </Button>
-              </div>
-              <div className="ml-auto flex flex-wrap justify-end gap-2">
-                <Button variant="outline" onClick={() => setEditOpen(false)} disabled={savingSection !== null}>
-                  Close
-                </Button>
-                <Button
-                  onClick={() => handleSectionSave(editSection)}
-                  disabled={savingSection !== null}
-                  className="gap-2"
-                >
-                  {savingSection === editSection ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                  )}
-                  {savingSection === editSection ? "Updating..." : `Update ${MEMBER_EDIT_SECTIONS[editSection].label}`}
-                </Button>
-              </div>
-            </div>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
       {/* ── Edit History Dialog (read-only) ─────────────────────────── */}
       <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
         <DialogContent className="flex h-[min(680px,calc(100dvh-2rem))] w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
@@ -1937,11 +1864,263 @@ const RATION_CARD_TYPE_OPTIONS = ["PHH", "NPHH", "NPHH-S", "NPHH-NC", "PHH AAY",
 
 type EditFormProps = { k: string; form: Record<string, string>; onChange: (k: string, v: string) => void }
 
-function EditGroup({ title, children }: { title: string; children: React.ReactNode }) {
+const GENDER_OPTIONS: [string, string][] = [["male", "Male"], ["female", "Female"], ["others", "Others"]]
+const MARITAL_STATUS_OPTIONS: [string, string][] = [
+  ["single", "Single"], ["married", "Married"], ["divorced", "Divorced"], ["widowed", "Widowed"],
+]
+
+// Tab that holds each Edit Member section's fields (Membership Details sit on Personal Details)
+const SECTION_TAB: Record<MemberEditSection, "personal" | "address" | "kyc"> = {
+  personal: "personal",
+  membership: "personal",
+  address: "address",
+  kyc: "kyc",
+}
+
+const DETAIL_TABS = [
+  { key: "personal", label: "Personal Details", icon: User },
+  { key: "address", label: "Address", icon: MapPin },
+  { key: "kyc", label: "KYC Details", icon: Shield },
+  { key: "nominees", label: "Nominees", icon: Users },
+  { key: "accounts", label: "Assets & Liabilities", icon: Wallet },
+] as const
+
+// Address fields in Enroll Member order: [key, label, digits]
+const ADDRESS_FIELDS_UI: [string, string, number?][] = [
+  ["house_no", "House / Door No."],
+  ["street", "Street / Area"],
+  ["village", "Revenue Village"],
+  ["thaluk", "Taluk"],
+  ["district", "District"],
+  ["state", "State"],
+  ["pincode", "PIN Code", 6],
+  ["phone_no", "Phone", 10],
+]
+
+type FieldSpec = {
+  k: string
+  label: string
+  required?: boolean
+  options?: (string | [string, string])[]
+  type?: string
+  digits?: number
+  max?: string
+  mono?: boolean
+  capitalize?: boolean
+  /** Text shown in the read-only box (default: the member's value for k) */
+  view?: string | null
+  /** Never editable on this screen */
+  locked?: boolean
+  /** Error in Edit (default: the mandatory-field error for k) */
+  error?: string
+}
+
+/* DOM id of an Edit field, used to focus the first missing field on Save */
+const fieldId = (k: string) => `member-field-${k}`
+
+// Mandatory fields: [verb, name as shown on screen] for "Please enter Member Name."
+const MISSING_FIELD_TEXT: Record<string, ["enter" | "select", string]> = {
+  full_name: ["enter", "Member Name"],
+  date_of_birth: ["select", "Date of Birth"],
+  gender: ["select", "Gender"],
+  marital_status: ["select", "Marital Status"],
+  occupation: ["select", "Occupation"],
+  spouse_name: ["enter", "Spouse Name"],
+  mobile_no: ["enter", "Mobile Number"],
+  pan_no: ["enter", "PAN Card Number"],
+  ration_card_type: ["select", "Ration Card Type"],
+  other_document_no: ["enter", "Other Document Number"],
+}
+
+/* "Please enter …" message for an empty mandatory field, or null if the field isn't known */
+function missingFieldMessage(k: string): string | null {
+  const permanent = k.startsWith("permanent_")
+  const base = permanent ? k.slice("permanent_".length) : k
+  const address = ADDRESS_FIELDS_UI.find(([a]) => a === base)
+  if (address) return `Please enter ${address[1]} in ${permanent ? "Permanent" : "Current"} Address.`
+  const t = MISSING_FIELD_TEXT[k]
+  return t ? `Please ${t[0]} ${t[1]}.` : null
+}
+
+/* "S/o" or "D/o" from the member's gender */
+function relationPrefix(gender?: string | null) {
+  const g = String(gender ?? "").trim().toLowerCase()
+  if (g === "female") return "D/o"
+  if (g === "male") return "S/o"
+  return "S/o D/o"
+}
+
+/* Saved value that is not one of the standard options stays selectable */
+function withCurrentOption(options: string[], current?: string | null) {
+  return current && !options.includes(current) ? [current, ...options] : options
+}
+
+function HeaderChip({
+  icon: Icon, mono, children,
+}: { icon?: React.ComponentType<{ className?: string }>; mono?: boolean; children: React.ReactNode }) {
   return (
-    <div className="space-y-3">
-      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{title}</p>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">{children}</div>
+    <span className={`inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-2.5 py-1 text-xs font-medium text-foreground ${mono ? "font-mono" : ""}`}>
+      {Icon && <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+      <span className="truncate">{children}</span>
+    </span>
+  )
+}
+
+function StatusChip({ status }: { status?: string | null }) {
+  const active = String(status ?? "").toUpperCase() === "ACTIVE"
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold uppercase ${
+        active ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-600"
+      }`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${active ? "bg-emerald-500" : "bg-gray-400"}`} />
+      {status || "—"}
+    </span>
+  )
+}
+
+/* Section title with a rule, same as Enroll Member */
+function FormSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="space-y-4">
+      <div className="flex items-center gap-3">
+        <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground/80">{title}</h3>
+        <div className="h-px flex-1 bg-border" />
+      </div>
+      {children}
+    </section>
+  )
+}
+
+function FormGrid({ cols, children }: { cols: 2 | 3 | 4; children: React.ReactNode }) {
+  const colClass = { 2: "sm:grid-cols-2", 3: "sm:grid-cols-2 lg:grid-cols-3", 4: "sm:grid-cols-2 lg:grid-cols-4" }[cols]
+  return <div className={`grid grid-cols-1 gap-x-6 gap-y-4 ${colClass}`}>{children}</div>
+}
+
+function AddressCard({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <Card className="border shadow-sm">
+      <CardContent className="space-y-5 p-4 sm:p-5">
+        <div className="flex min-h-7 flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-amber-50 text-amber-600">
+              <MapPin className="h-3.5 w-3.5" />
+            </div>
+            <span className="text-sm font-semibold text-foreground">{title}</span>
+          </div>
+          {action}
+        </div>
+        {children}
+      </CardContent>
+    </Card>
+  )
+}
+
+/* Read-only field: a box the same size and place as the input it becomes in Edit */
+function ViewField({
+  label, value, mono = false, capitalize = false, missing = false, locked = false,
+}: {
+  label: string
+  value?: string | null
+  mono?: boolean
+  capitalize?: boolean
+  /** Mandatory but empty on this record: "Not provided" in red */
+  missing?: boolean
+  /** In Edit: this field can't be changed here */
+  locked?: boolean
+}) {
+  const text = String(value ?? "").trim()
+  return (
+    <div className="min-w-0 space-y-1.5">
+      <Label className="text-sm font-medium">{label}</Label>
+      {missing ? (
+        <div className="flex h-9 items-center gap-1.5 rounded-md border border-destructive/40 bg-destructive/5 px-3 text-sm font-medium text-destructive">
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          Not provided
+        </div>
+      ) : (
+        <div
+          title={locked ? "Can't be changed here" : text || undefined}
+          className={`flex h-9 min-w-0 items-center rounded-md border bg-muted/40 px-3 text-sm ${
+            text ? "text-foreground" : "text-muted-foreground"
+          } ${locked ? "cursor-not-allowed opacity-70" : ""}`}
+        >
+          <span className={`truncate ${mono && text ? "font-mono" : ""} ${capitalize ? "capitalize" : ""}`}>{text || "—"}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* Field that does not apply (e.g. Spouse Name when not married) */
+function HiddenField({ label, text }: { label: string; text: string }) {
+  return (
+    <div className="min-w-0 space-y-1.5">
+      <Label className="text-sm font-medium text-muted-foreground">{label}</Label>
+      <div className="flex h-9 items-center rounded-md border border-dashed px-3 text-xs text-muted-foreground">{text}</div>
+    </div>
+  )
+}
+
+/* One row of the KYC table: document, number (or its input in Edit), status */
+function KycRow({
+  label, value, display, required = false, missing = false, error, editor, note, mono = false, last = false,
+}: {
+  label: string
+  value?: string | null
+  /** Formatted number for the read-only view (default: value) */
+  display?: string
+  required?: boolean
+  missing?: boolean
+  error?: string
+  /** Input shown in Edit; without one the row stays read-only */
+  editor?: React.ReactNode
+  note?: string
+  mono?: boolean
+  last?: boolean
+}) {
+  const entered = String(value ?? "").trim().length > 0
+  const shown = display ?? String(value ?? "").trim()
+  return (
+    <div className={`grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_96px] items-center gap-4 px-5 py-3.5 hover:bg-muted/20 ${last ? "" : "border-b"}`}>
+      <span className="text-sm font-medium">
+        {label}
+        <RequiredStar show={required && !!editor} />
+      </span>
+      <div className="min-w-0 max-w-sm space-y-1">
+        {editor ? (
+          <>
+            {editor}
+            <FieldError error={error} />
+          </>
+        ) : missing && !note ? (
+          <span className="flex items-center gap-1 text-sm font-medium text-destructive">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            Not provided
+          </span>
+        ) : (
+          <span className={`block truncate text-sm ${entered ? "text-foreground" : "text-muted-foreground"} ${mono && entered ? "font-mono" : ""}`}>
+            {entered ? shown : "—"}
+          </span>
+        )}
+        {note && <p className="text-[11px] text-muted-foreground">{note}</p>}
+      </div>
+      <div className="flex justify-center">
+        {entered && error ? (
+          <Badge variant="outline" className="border-destructive/40 text-[10px] font-semibold text-destructive">Invalid</Badge>
+        ) : entered ? (
+          <Badge className="border-emerald-200 bg-emerald-50 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50">
+            <CheckCircle2 className="mr-1 h-2.5 w-2.5" /> Entered
+          </Badge>
+        ) : missing ? (
+          <Badge variant="outline" className="border-destructive/40 text-[10px] font-semibold text-destructive">Missing</Badge>
+        ) : (
+          <Badge variant="outline" className="text-[10px] font-medium text-muted-foreground">
+            {required ? "Required" : "Optional"}
+          </Badge>
+        )}
+      </div>
     </div>
   )
 }
@@ -1958,9 +2137,10 @@ function EditInput({
   label, k, form, onChange, type = "text", digits, required, error, disabled, max,
 }: EditFormProps & { label: string; type?: string; digits?: number; required?: boolean; error?: string; disabled?: boolean; max?: string }) {
   return (
-    <div className="space-y-1.5">
-      <Label className="text-xs">{label}<RequiredStar show={required} /></Label>
+    <div className="min-w-0 space-y-1.5">
+      <Label className="text-sm font-medium">{label}<RequiredStar show={required} /></Label>
       <Input
+        id={fieldId(k)}
         type={type}
         inputMode={digits ? "numeric" : undefined}
         maxLength={digits}
@@ -1984,10 +2164,10 @@ function EditSelect({
   // Keep a saved value visible even if it isn't one of the standard options
   if (current && !items.some(([value]) => value === current)) items.unshift([current, current])
   return (
-    <div className="space-y-1.5">
-      <Label className="text-xs">{label}<RequiredStar show={required} /></Label>
+    <div className="min-w-0 space-y-1.5">
+      <Label className="text-sm font-medium">{label}<RequiredStar show={required} /></Label>
       <Select value={current} onValueChange={(val) => onChange(k, val)}>
-        <SelectTrigger aria-invalid={error ? true : undefined} className={error ? "border-destructive" : undefined}>
+        <SelectTrigger id={fieldId(k)} aria-invalid={error ? true : undefined} className={error ? "border-destructive" : undefined}>
           <SelectValue placeholder="Select" />
         </SelectTrigger>
         <SelectContent>
@@ -2001,65 +2181,10 @@ function EditSelect({
   )
 }
 
-/* Titled group of detail fields, same grid as the original tabs */
-function DetailSection({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-4">
-      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{title}</p>
-      <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">{children}</div>
-    </div>
-  )
-}
-
 /* Age in whole years on the business date from a YYYY-MM-DD date of birth (never negative) */
 function calcAge(dob: string | null | undefined, businessDate: string): string {
   const age = customerAge(dob, businessDate)
   return age === null ? "" : String(age)
-}
-
-/* Reusable detail field component */
-function DetailField({
-  icon: Icon,
-  label,
-  value,
-  mono = false,
-  capitalize = false,
-  required = false,
-  missing = false,
-}: {
-  icon: React.ComponentType<{ className?: string }>
-  label: string
-  value?: string | null
-  mono?: boolean
-  capitalize?: boolean
-  /** Mandatory on Add / Modify Member: red * after the label */
-  required?: boolean
-  /** Mandatory but empty on this record: "Not provided" in red */
-  missing?: boolean
-}) {
-  return (
-    <div className="space-y-1">
-      <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <Icon className="h-3.5 w-3.5" />
-        <span>
-          {label}
-          <RequiredStar show={required} />
-        </span>
-      </p>
-      {missing ? (
-        <p className="flex items-center gap-1 text-sm font-medium text-destructive">
-          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-          Not provided
-        </p>
-      ) : (
-        <p
-          className={`text-sm font-medium text-foreground ${mono ? "font-mono" : ""} ${capitalize ? "capitalize" : ""}`}
-        >
-          {value || "---"}
-        </p>
-      )}
-    </div>
-  )
 }
 
 /* Icon for each account type */
@@ -2092,7 +2217,7 @@ function statusBadgeClass(status: string, side: "asset" | "liability") {
   if (s === "ACTIVE") {
     return side === "asset"
       ? "bg-emerald-100 text-emerald-700 border-emerald-200 text-[10px]"
-      : "bg-red-100 text-red-700 border-red-200 text-[10px]"
+      : "bg-green-100 text-green-700 border-green-200 text-[10px]"
   }
   if (s === "OVERDUE") return "bg-red-600 text-white border-red-700 text-[10px]"
   if (s === "MATURITY" || s === "MATURED") return "bg-orange-100 text-orange-700 border-orange-200 text-[10px]"

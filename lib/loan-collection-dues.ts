@@ -453,6 +453,45 @@ export function computeLoanDues(rows: DuesScheduleRow[], cfg: DuesConfig): LoanD
   }
 }
 
+// ── Instalment status (Repayment Schedule displays) ─────────────────────────
+
+/**
+ * UPCOMING: due date after the business date, nothing paid · DUE: due on the business date,
+ * nothing paid · OVERDUE: due date passed, nothing paid · PART_PAID: something paid, the
+ * demand not settled · PAID: the demand settled.
+ */
+export type InstallmentStatus = "UPCOMING" | "DUE" | "OVERDUE" | "PART_PAID" | "PAID"
+
+export const INSTALLMENT_STATUS_LABEL: Record<InstallmentStatus, string> = {
+  UPCOMING: "Upcoming",
+  DUE: "Due",
+  OVERDUE: "Overdue",
+  PART_PAID: "Part Paid",
+  PAID: "Paid",
+}
+
+/** Principal + interest + penal interest paid on a schedule row. */
+export function installmentPaid(row: DuesScheduleRow): number {
+  return toRupees(add(pos(toPaise(row.principal_paid)), pos(toPaise(row.interest_paid)), pos(toPaise(row.penal_interest_paid))))
+}
+
+/**
+ * Status of a repayment schedule row on the ERP business date (YYYY-MM-DD).
+ *
+ * The paid amounts on a schedule row are written only when a collection's voucher is
+ * verified (lib/loan-collection-posting), so a pending or rejected collection never
+ * counts. "Settled" is the rule verification records as payment_status PAID
+ * (applyCollection: principal and interest demanded paid; penal not collected on it is
+ * waived) — not worked out a second time here.
+ */
+export function installmentStatus(row: DuesScheduleRow, businessDate: string): InstallmentStatus {
+  if (String(row.payment_status || "").toUpperCase() === "PAID") return "PAID"
+  if (installmentPaid(row) > 0) return "PART_PAID"
+  const due = toYmd(row.due_date)
+  if (!due || due > businessDate) return "UPCOMING"
+  return due === businessDate ? "DUE" : "OVERDUE"
+}
+
 // ── Splitting and allocating a collection ───────────────────────────────────
 
 export type CollectionSplit = { principal: number; interest: number; penal: number }

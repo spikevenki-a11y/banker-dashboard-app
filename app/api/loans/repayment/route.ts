@@ -4,11 +4,17 @@ import pool from "@/lib/connection/db"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
 import { duesFor, loadLoanContext } from "@/lib/loan-dues-context"
 import { loanTxnInBalanceSql, loanTxnNotRejectedSql } from "@/lib/loan-transaction-status"
-import { hasLoanPostingColumns, LOAN_POSTING_MIGRATION_HINT } from "@/lib/loan-collection-posting"
+import {
+  hasLoanPostingColumns,
+  LOAN_POSTING_MIGRATION_HINT,
+  settleStrandedLoanCollections,
+} from "@/lib/loan-collection-posting"
 import {
   allocateCollection,
   applyCollection,
   collectionScope,
+  installmentPaid,
+  installmentStatus,
   isYmd,
   splitCollection,
   type CollectionSplit,
@@ -37,6 +43,23 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Invalid collection date" }, { status: 400 })
     }
     const asOf = asOfParam || session.businessDate
+
+    // A collection whose voucher was verified / rejected without the loan step (bulk
+    // verify before it applied loan collections) is finished first, so the schedule below
+    // includes it
+    let postingError: string | null = null
+    const client = await pool.connect()
+    try {
+      await client.query("BEGIN")
+      await settleStrandedLoanCollections(client, loanAccountNo, branchId)
+      await client.query("COMMIT")
+    } catch (e: any) {
+      await client.query("ROLLBACK").catch(() => {})
+      postingError = e?.message || "The verified collection could not be applied"
+      console.error("Failed to apply a verified loan collection:", e)
+    } finally {
+      client.release()
+    }
 
     // Get repayment schedule
     const { rows: schedule } = await pool.query(
@@ -85,8 +108,27 @@ export async function GET(request: NextRequest) {
     const ctx = await loadLoanContext(pool, loanAccountNo, branchId)
     const dues = ctx ? duesFor(schedule, ctx, asOf) : null
 
+    // Each instalment's status, amount paid and balance due on the ERP business date (not
+    // the collection date being looked at). Paid amounts are on the schedule only once a
+    // collection's voucher is verified, so pending / rejected collections don't count.
+    const businessDate = String(session.businessDate).slice(0, 10)
+    const businessDues = !ctx ? null : asOf === businessDate ? dues : duesFor(schedule, ctx, businessDate)
+    const dueByNo = new Map((businessDues?.installments ?? []).map((d) => [d.installment_no, d]))
+    const scheduleWithStatus = schedule.map((r) => {
+      const status = installmentStatus(r, businessDate)
+      const d = dueByNo.get(Number(r.installment_no))
+      return {
+        ...r,
+        installment_status: status,
+        paid_amount: installmentPaid(r),
+        // principal + interest + penal still due on the instalment as on the business date
+        balance_due:
+          status === "PAID" || !d ? 0 : toRupees(add(toPaise(d.principal_unpaid), toPaise(d.interest_due), toPaise(d.penal_due))),
+      }
+    })
+
     // A collection saved but not yet verified: the schedule and dues don't include it yet
-    let pendingCollection: { voucher_no: number | null; transaction_date: string } | null = null
+    let pendingCollection: { voucher_no: number | null; transaction_date: string; posting_error?: string } | null = null
     if (await hasLoanPostingColumns(pool)) {
       const { rows: [p] } = await pool.query(
         `SELECT voucher_no, TO_CHAR(transaction_date, 'YYYY-MM-DD') AS transaction_date
@@ -95,11 +137,14 @@ export async function GET(request: NextRequest) {
          ORDER BY created_at DESC LIMIT 1`,
         [loanAccountNo, branchId]
       )
-      if (p) pendingCollection = { voucher_no: p.voucher_no, transaction_date: p.transaction_date }
+      if (p) {
+        pendingCollection = { voucher_no: p.voucher_no, transaction_date: p.transaction_date }
+        if (postingError) pendingCollection.posting_error = postingError
+      }
     }
 
     return NextResponse.json({
-      schedule,
+      schedule: scheduleWithStatus,
       transactions,
       summary: summary[0] || {},
       business_date: session.businessDate,
@@ -207,6 +252,10 @@ export async function POST(request: NextRequest) {
     }
 
     await client.query("BEGIN")
+
+    // Finish a collection whose voucher was already verified / rejected (see GET) before
+    // this one is worked out on the schedule
+    await settleStrandedLoanCollections(client, loan_account_no, branchId)
 
     const ctx = await loadLoanContext(client, loan_account_no, branchId)
     if (!ctx) {
