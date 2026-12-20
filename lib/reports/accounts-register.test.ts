@@ -278,6 +278,50 @@ describe("Proforma 23 — printed pages", () => {
       expect(placed).toEqual(s.lines.map((_, i) => i))
     })
   })
+
+  it("never leaves a folio's blank row or the Grand Total alone on a page, at any page height", () => {
+    const d = bigRegister()
+    const sections = registerSections(d)
+    const base = estimateRegisterLayout(d)
+    for (let bodyMm = 70; bodyMm <= 180; bodyMm += 0.5) {
+      const pages = paginateRegister(sections, { ...base, bodyMm })
+      for (const p of pages) {
+        for (const seg of p.segments) {
+          // Filler and total rows, told apart by their markup (not by the paginator's own list)
+          const lines = sections[seg.section].lines
+          const keep = new Set(lines.map((h, i) => (/class="(blank|tot)"/.test(h) ? i : -1)).filter((i) => i >= 0))
+          // A segment of only filler / total rows (e.g. a page with just the blank row and the folio's totals)
+          if (seg.lines.length) expect(seg.lines.every((i) => keep.has(i)), `bodyMm ${bodyMm}`).toBe(false)
+          // The folio's totals sit under at least one real entry
+          if (seg.tail && sections[seg.section].kind === "folio") {
+            expect(seg.lines.some((i) => !keep.has(i)), `bodyMm ${bodyMm}`).toBe(true)
+          }
+        }
+      }
+      sections.forEach((s, si) => {
+        const placed = pages.flatMap((p) => p.segments.filter((g) => g.section === si).flatMap((g) => g.lines))
+        expect(placed).toEqual(s.lines.map((_, i) => i))
+      })
+    }
+  })
+})
+
+describe("Proforma 23 — Summary alignment", () => {
+  it("centres every heading and value of the Summary, and only of the Summary", () => {
+    const html = buildRegisterHtml(bigRegister())
+    expect(html).toContain(".sum th, .sum td, .sum td.r, .sum td.c { text-align: center; vertical-align: middle; }")
+    // the register's own columns keep their alignment
+    expect(html).toMatch(/\.r \{ text-align: right; \}/)
+    const x = buildRegisterWorkbook({ ...bigRegister(), generatedOn: new Date(2026, 11, 10, 13, 45, 58) })
+    const summary = x.slice(x.indexOf('<Worksheet ss:Name="Summary"'))
+    const table = summary.slice(summary.indexOf("Summary of Accounts Opened and Closed"), summary.indexOf("</Row>", summary.indexOf("Grand Total"))).split("</Row>").slice(1)
+    const styles = new Set(table.flatMap((r) => [...r.matchAll(/ss:StyleID="([^"]+)"/g)].map((m) => m[1])))
+    expect([...styles].sort()).toEqual(["hdr", "sumNum", "sumNumB", "sumTxt", "sumTxtB"])
+    for (const id of ["hdr", "sumNum", "sumNumB", "sumTxt", "sumTxtB", "sumNone"])
+      expect(x).toMatch(new RegExp(`<Style ss:ID="${id}">[^\\n]*<Alignment ss:Horizontal="Center" ss:Vertical="Center"`))
+    // the folio sheets are unchanged
+    expect(x.slice(0, x.indexOf('<Worksheet ss:Name="Summary"'))).not.toMatch(/StyleID="sum/)
+  })
 })
 
 describe("Proforma 23 — Excel", () => {

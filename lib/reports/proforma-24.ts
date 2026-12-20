@@ -183,4 +183,13 @@ export function buildRegister(input: P24Loan[], from: string, to: string, opts: 
   return { from, to, opening, rows, lodged, withdrawn, closing, excluded, noPacket, custody, reconciled, notes }
 }
 
+/**
+ * The marks of a loan's gold bags, by the CAS convention printed under the register: the loan
+ * number followed by the bag's serial out of the loan's bags ("023574 1/3", "023574 2/3", …).
+ * `bags` is the loan's gold security (packet) records, as counted by the register.
+ */
+export function bagMarks(loanNo: string, bags: number): string[] {
+  return Array.from({ length: Math.max(0, Math.floor(bags)) }, (_, i) => `${loanNo} ${i + 1}/${bags}`)
+}
+
 export const isGoldLoanType = (t: unknown) => String(t ?? "").trim().toUpperCase().replace(/[\s_-]+/g, " ") === "GOLD LOAN"

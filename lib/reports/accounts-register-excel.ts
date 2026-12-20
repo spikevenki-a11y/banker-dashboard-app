@@ -59,6 +59,11 @@ const STYLES = `<Styles>
 <Style ss:ID="totLbl">${FONT_B}<Alignment ss:Horizontal="Right"/></Style>
 <Style ss:ID="totNum">${FONT_B}<Alignment ss:Horizontal="Right"/>${COUNT}</Style>
 <Style ss:ID="sect">${FONT_B}</Style>
+<Style ss:ID="sumNum">${FONT}<Alignment ss:Horizontal="Center" ss:Vertical="Center"/>${BORDERS}${COUNT}</Style>
+<Style ss:ID="sumNumB">${FONT_B}<Alignment ss:Horizontal="Center" ss:Vertical="Center"/>${BORDERS}${COUNT}</Style>
+<Style ss:ID="sumTxt">${FONT}<Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>${BORDERS}<NumberFormat ss:Format="@"/></Style>
+<Style ss:ID="sumTxtB">${FONT_B}<Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>${BORDERS}</Style>
+<Style ss:ID="sumNone"><Font ss:FontName="Calibri" ss:Size="10" ss:Italic="1"/><Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>${BORDERS}</Style>
 </Styles>`
 
 const str = (v: unknown, style: string, extra = "") =>
@@ -119,9 +124,10 @@ function summaryRows(d: AccountsRegisterData): string[] {
     `<Row>${str(`Summary of Accounts Opened and Closed – ${info.name}`, "sect", ` ss:MergeAcross="${LAST}"`)}</Row>`,
     `<Row ss:Height="30">${str(sh[0], "hdr")}${str(sh[1], "hdr", ` ss:MergeAcross="1"`)}${str(sh[2], "hdr")}${str(sh[3], "hdr")}${str(sh[4], "hdr")}${str(sh[5], "hdr", ` ss:MergeAcross="1"`)}</Row>`,
   ]
-  if (!d.folios.length) rows.push(`<Row>${str(`No ${info.name.toLowerCase()} accounts are recorded up to the To Date.`, "none", ` ss:MergeAcross="${LAST}"`)}</Row>`)
-  d.folios.forEach((f, i) => rows.push(`<Row>${num(i + 1, "num")}${str(f.typeName, "txt", ` ss:MergeAcross="1"`)}${counts(f, "num")}</Row>`))
-  rows.push(`<Row>${str("", "cell")}${str("Grand Total", "txtB", ` ss:MergeAcross="1"`)}${counts(d.total, "numB")}</Row>`)
+  // Every summary cell centred horizontally and vertically (same as the PDF / print)
+  if (!d.folios.length) rows.push(`<Row>${str(`No ${info.name.toLowerCase()} accounts are recorded up to the To Date.`, "sumNone", ` ss:MergeAcross="${LAST}"`)}</Row>`)
+  d.folios.forEach((f, i) => rows.push(`<Row>${num(i + 1, "sumNum")}${str(f.typeName, "sumTxt", ` ss:MergeAcross="1"`)}${counts(f, "sumNum")}</Row>`))
+  rows.push(`<Row>${str("", "sumTxt")}${str("Grand Total", "sumTxtB", ` ss:MergeAcross="1"`)}${counts(d.total, "sumNumB")}</Row>`)
 
   if (d.exceptions.length) {
     rows.push(`<Row/>`, `<Row>${str("Accounts not included above – opening or closure date not recorded", "sect", ` ss:MergeAcross="${LAST}"`)}</Row>`)
