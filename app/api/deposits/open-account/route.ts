@@ -7,6 +7,8 @@ import { getMemberNotActiveError } from "@/lib/member-closure"
 import { cleanNominees, depositNomineeAccountKey, saveSavingsNominees } from "@/lib/savings-nominees"
 import { findCategory } from "@/lib/deposit-scheme-categories"
 import { computeTermMaturity, findApplicablePolicy, memberAgeOn, termPeriod, type AppliedPolicy } from "@/lib/fd-interest-policy"
+import { payoutFrequencyOptions } from "@/lib/fd-interest-chart"
+import { chartForDeposit, storeOpeningSchedule } from "@/lib/fd-interest-schedule-db"
 
 export async function POST(req: Request) {
   const session = await getSession()
@@ -93,6 +95,17 @@ export async function POST(req: Request) {
       }
     }
 
+    // Payout Frequency: stored with a term deposit; it decides compounding and the
+    // interest chart. Same choices as the Create Deposit screen offers for this term.
+    const payoutFrequency = String(interest_payout_frequency || "ON_MATURITY")
+    if (
+      deposit_type === "TERM" &&
+      !payoutFrequencyOptions(scheme.period_unit, Number(period_months) || 0).some((o) => o.value === payoutFrequency)
+    ) {
+      await client.query("ROLLBACK")
+      return NextResponse.json({ error: "This payout frequency is not available for the selected scheme and period." }, { status: 400 })
+    }
+
     // Generate account number: branch(3) + scheme(2) + seq(6) = 14 digits padded
     // Map deposit type to a code: T=10, R=20, P=30
     const typeCode = deposit_type === "T" ? "02" : deposit_type === "R" ? "02" : "02"
@@ -158,7 +171,7 @@ export async function POST(req: Request) {
         // The policy's Interest Rounding Method, applied to the final interest only
         interestRounding: appliedPolicy.interest_rounding,
         // Compounding only for cumulative deposits (interest paid at maturity)
-        cumulative: (interest_payout_frequency || "ON_MATURITY") === "ON_MATURITY",
+        cumulative: payoutFrequency === "ON_MATURITY",
       })
       maturityAmount = result.maturityAmount
       maturityDate = result.maturityDate
@@ -236,7 +249,8 @@ export async function POST(req: Request) {
           maturitydate, maturityamount, autorenewalflag,
           periodmonthsforautorenewal, perioddaysforautorenewal,
           renewalwithinterest, penalrate
-        ) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          , interest_payout_frequency
+        ) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [
           acctNum,
           amt,
@@ -249,8 +263,26 @@ export async function POST(req: Request) {
           Number(renewal_period_days) || 0,
           renewal_with_interest === true ? "Y" : "N",
           appliedPolicy ? appliedPolicy.premature_penal_rate : Number(premature_penal_rate) || 0,
+          payoutFrequency,
         ]
       )
+
+      // Interest Calculation Chart: the same chart as on the Create Deposit screen,
+      // stored with the deposit and fixed to its maturity amount
+      if (amt > 0 && Number(interest) > 0 && maturityAmount !== null) {
+        const chart = chartForDeposit({
+          depositAmount: amt,
+          rate: interest,
+          openDate: account_open_date,
+          months,
+          days,
+          maturityAmount,
+          payoutFrequency,
+          policySnapshot: appliedPolicy,
+        })
+        if (!chart) throw new Error("Could not build the interest calculation chart for this deposit")
+        await storeOpeningSchedule(client, { branchId, accountNumber: acctNum, userId, payoutFrequency, chart })
+      }
     } else if (deposit_type === "RECURRING") {
       const rdInstAmt = Number(installment_amount) || 0
       const rdInstNum = Number(number_of_installments) || months
