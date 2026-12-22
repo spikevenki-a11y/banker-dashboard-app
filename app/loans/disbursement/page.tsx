@@ -47,7 +47,9 @@ import { ArrowLeft, Loader2, CheckCircle2, Wallet, CreditCard, Search, Calendar,
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { APPRAISER_ACCOUNT_TYPES } from "@/lib/appraiser-history"
 import { APPRAISER_SHARE_PERCENT, INCOME_SHARE_PERCENT, splitAppraiserCharge } from "@/lib/appraiser-account"
+import { APPRAISER_CHARGE_GOLD_ONLY_MESSAGE, appraiserChargeApplies } from "@/lib/appraiser-charge-eligibility"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
+import { MemberSearchDialog } from "@/components/member-search-dialog"
 import { formatCurrency } from "@/lib/number-format"
 
 type LoanAppraiser = {
@@ -94,6 +96,7 @@ type SanctionedLoan = {
   sanction_date: string
   application_status: string
   appraiser_charge_allowed: boolean
+  is_gold_security: boolean
   appraiser_charge_code: string | null
   scheme_appraiser_name: string | null
   appraiser_amount_receive_account_number: string | null
@@ -120,7 +123,8 @@ export default function LoanDisbursementPage() {
   const { user } = useAuth()
 
   // URL parameter for pre-selected loan
-  const preSelectedLoanId = searchParams.get("loanId")
+  // Loan Sanction links with ?loanId=, the Loan Applications list with ?applicationId=
+  const preSelectedLoanId = searchParams.get("loanId") || searchParams.get("applicationId")
 
   // Identity for business date
   const [identity, setIdentity] = useState<{ businessDate?: string } | null>(null)
@@ -129,13 +133,24 @@ export default function LoanDisbursementPage() {
   const [sanctionedLoans, setSanctionedLoans] = useState<SanctionedLoan[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [searchQuery, setSearchQuery] = useState("")
   const [selectedLoan, setSelectedLoan] = useState<SanctionedLoan | null>(null)
+
+  // Member first, then the member's sanctioned loan — same flow as Loan Collection
+  const [membershipNo, setMembershipNo] = useState("")
+  const [loadedMemberNo, setLoadedMemberNo] = useState("") // member whose loans are listed
+  const [isSearchingMember, setIsSearchingMember] = useState(false)
+  const [memberError, setMemberError] = useState("")
+  const [searchDialogOpen, setSearchDialogOpen] = useState(false)
+  const memberLoans = loadedMemberNo
+    ? sanctionedLoans.filter((l) => String(l.membership_no ?? "").trim() === loadedMemberNo)
+    : []
+
   // Member Summary card (shared with other modules); the loan's member details show until loaded
-  const summaryMember = useMemberSummary(selectedLoan?.membership_no, selectedLoan ? {
-    full_name: selectedLoan.member_name,
-    mobile_no: selectedLoan.mobile_no,
-    aadhaar_no: selectedLoan.aadhaar_no,
+  const summaryFallback = selectedLoan ?? memberLoans[0] ?? null
+  const summaryMember = useMemberSummary(loadedMemberNo || selectedLoan?.membership_no, summaryFallback ? {
+    full_name: summaryFallback.member_name,
+    mobile_no: summaryFallback.mobile_no,
+    aadhaar_no: summaryFallback.aadhaar_no,
   } : undefined)
 
   // Disbursement form
@@ -184,7 +199,9 @@ export default function LoanDisbursementPage() {
   }, [])
 
   const selectedAppraiser = appraisers.find((a) => String(a.appraiser_id) === appraiserCharge.appraiser_id)
-  const hasAppraiserCharge = !!selectedLoan?.appraiser_charge_allowed && Number(appraiserCharge.charge_amount) > 0
+  // Appraiser charge applies only when the scheme allows it and the loan is secured by Gold
+  const appraiserChargeApplicable = !!selectedLoan && appraiserChargeApplies(selectedLoan.appraiser_charge_allowed, selectedLoan.is_gold_security)
+  const hasAppraiserCharge = appraiserChargeApplicable && Number(appraiserCharge.charge_amount) > 0
   const appraiserAccountError = hasAppraiserCharge ? getAppraiserAccountError(selectedAppraiser) : ""
   const chargeSplit = hasAppraiserCharge ? splitAppraiserCharge(Number(appraiserCharge.charge_amount)) : null
 
@@ -216,6 +233,7 @@ export default function LoanDisbursementPage() {
         sanction_date: app.sanction_date,
         application_status: app.application_status,
         appraiser_charge_allowed: app.appraiser_charge_allowed || false,
+        is_gold_security: app.is_gold_security === true,
         appraiser_charge_code: app.appraiser_charge_code || null,
         scheme_appraiser_name: app.scheme_appraiser_name || null,
         appraiser_amount_receive_account_number: app.appraiser_amount_receive_account_number || null,
@@ -227,6 +245,10 @@ export default function LoanDisbursementPage() {
       if (preSelectedLoanId) {
         const loan = formatted.find((l: SanctionedLoan) => l.loan_application_id === parseInt(preSelectedLoanId))
         if (loan) {
+          const no = String(loan.membership_no ?? "").trim()
+          setMembershipNo(no)
+          setLoadedMemberNo(no)
+          setMemberError("")
           selectLoanForDisbursement(loan)
         }
       }
@@ -244,7 +266,8 @@ export default function LoanDisbursementPage() {
 
   // Auto-calculate appraiser charge from slab when disbursement amount changes
   useEffect(() => {
-    if (!selectedLoan?.appraiser_charge_allowed || !selectedLoan?.appraiser_charge_code || !disbursementAmount) return
+    if (!selectedLoan || !appraiserChargeApplies(selectedLoan.appraiser_charge_allowed, selectedLoan.is_gold_security)) return
+    if (!selectedLoan.appraiser_charge_code || !disbursementAmount) return
     const amount = Number(disbursementAmount)
     if (!amount || amount <= 0) return
     fetch(
@@ -313,8 +336,8 @@ export default function LoanDisbursementPage() {
       charge_amount: "", charge_date: "", invoice_no: "", charge_remarks: "", payment_mode: "CASH",
     })
 
-    // Preselect the appraiser recorded on the loan's gold security
-    if (loan.appraiser_charge_allowed) {
+    // Preselect the appraiser recorded on the loan's gold security (gold loans only)
+    if (appraiserChargeApplies(loan.appraiser_charge_allowed, loan.is_gold_security)) {
       fetch(`/api/loans/disbursement?loan_application_id=${loan.loan_application_id}`, { credentials: "include" })
         .then((r) => r.json())
         .then((data) => {
@@ -458,13 +481,52 @@ export default function LoanDisbursementPage() {
     }
   }
 
-  // Filter loans
-  const filteredLoans = sanctionedLoans.filter(
-    (loan) =>
-      loan.reference_no?.toString().toLowerCase().includes(searchQuery.toLowerCase()) ||
-      loan.member_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      loan.membership_no?.toLowerCase().includes(searchQuery.toLowerCase())
-  )
+  // Load a member: check the membership number, then list their sanctioned loans
+  // (one loan → selected straight away)
+  const searchMember = async (memberNoOverride?: string) => {
+    const no = (memberNoOverride ?? membershipNo).trim()
+    if (!no) {
+      setMemberError("Please enter membership number")
+      return
+    }
+    setIsSearchingMember(true)
+    setMemberError("")
+    setLoadedMemberNo("")
+    handleReset()
+    try {
+      const res = await fetch("/api/savings/member-lookup", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ membership_no: no }),
+      })
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = res.ok ? await res.json().catch(() => null) : null
+      const loans = sanctionedLoans.filter((l) => String(l.membership_no ?? "").trim() === no)
+      if (!data?.found && loans.length === 0) {
+        setMemberError("No member found with this membership number")
+        return
+      }
+      setLoadedMemberNo(no)
+      if (loans.length === 1) selectLoanForDisbursement(loans[0])
+      else if (loans.length === 0 && !isLoading) setMemberError("No sanctioned loans pending disbursement for this member")
+    } catch {
+      setMemberError("Failed to load member details. Please try again.")
+    } finally {
+      setIsSearchingMember(false)
+    }
+  }
+
+  // Load the member when the user leaves the Membership Number field
+  // (skipped when empty, already loading, or that member is already shown)
+  const handleMembershipBlur = () => {
+    const no = membershipNo.trim()
+    if (!no || isSearchingMember || no === loadedMemberNo) return
+    searchMember(no)
+  }
 
   // Refresh
   const handleRefresh = () => {
@@ -493,7 +555,7 @@ export default function LoanDisbursementPage() {
           </Button>
           <div className="flex-1">
             <h1 className="text-2xl font-bold tracking-tight text-foreground">Loan Disbursement</h1>
-            <p className="text-sm text-muted-foreground">Disburse sanctioned loans to members</p>
+            <p className="text-sm text-muted-foreground">Enter the membership number, select the sanctioned loan and disburse it</p>
           </div>
           <Button variant="outline" onClick={handleRefresh} disabled={refreshing}>
             <RefreshCw className={`mr-2 h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
@@ -508,88 +570,119 @@ export default function LoanDisbursementPage() {
           </Alert>
         )}
 
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Left Panel: Sanctioned Loans List */}
-          <div className="lg:col-span-5">
-            <Card className="h-full">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-lg">Sanctioned Loans</CardTitle>
-                <CardDescription>{sanctionedLoans.length} loans ready for disbursement</CardDescription>
-                <div className="relative mt-2">
-                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    placeholder="Search by reference, name, membership..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="pl-9"
-                  />
-                </div>
+        <div className="grid gap-6 lg:grid-cols-3">
+          {/* Left: membership number → sanctioned loan → disbursement (same layout as Loan Collection) */}
+          <div className="space-y-6 lg:col-span-2">
+            {/* Member Information */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-lg">Member Information</CardTitle>
+                <CardDescription>Search for the member by membership number</CardDescription>
               </CardHeader>
-              <CardContent className="p-0">
-                {isLoading ? (
-                  <div className="flex h-48 items-center justify-center">
-                    <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="membership-no">Membership Number *</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="membership-no"
+                      placeholder="Enter membership number"
+                      value={membershipNo}
+                      onChange={(e) => setMembershipNo(e.target.value)}
+                      onBlur={handleMembershipBlur}
+                      onKeyDown={(e) => e.key === "Enter" && searchMember()}
+                      className="flex-1"
+                      autoFocus={!preSelectedLoanId}
+                    />
+                    <Button
+                      variant="outline"
+                      onClick={() => setSearchDialogOpen(true)}
+                      disabled={isSearchingMember}
+                      className="gap-2 bg-transparent"
+                    >
+                      <Search className="h-4 w-4" /> Search
+                    </Button>
                   </div>
-                ) : filteredLoans.length === 0 ? (
-                  <div className="flex h-48 flex-col items-center justify-center text-center p-4">
-                    <Wallet className="h-12 w-12 text-muted-foreground/50" />
-                    <p className="mt-3 text-sm text-muted-foreground">No sanctioned loans pending disbursement</p>
-                  </div>
-                ) : (
-                  <div className="max-h-[calc(100vh-22rem)] overflow-y-auto divide-y">
-                    {filteredLoans.map((loan) => (
-                      <button
-                        key={loan.id}
-                        onClick={() => selectLoanForDisbursement(loan)}
-                        className={`w-full p-4 text-left transition-colors hover:bg-muted/50 ${
-                          selectedLoan?.id === loan.id 
-                            ? "bg-primary/5 border-l-4 border-l-primary" 
-                            : ""
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <p className="font-medium text-foreground truncate">{loan.member_name}</p>
-                            <p className="text-xs text-muted-foreground">
-                              Ref: {loan.reference_no} | {loan.membership_no}
-                            </p>
-                          </div>
-                          <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
-                        </div>
-                        <div className="mt-2 flex items-center justify-between text-sm">
-                          <span className="font-semibold text-teal-600">{formatCurrency(loan.sanctioned_amount)}</span>
-                          <Badge variant="outline" className="text-xs">
-                            {loan.scheme_name}
-                          </Badge>
-                        </div>
-                        <div className="mt-1 flex items-center justify-between text-xs text-muted-foreground">
-                          <span>EMI: {formatCurrency(loan.emi_amount)}</span>
-                          <span>{loan.tenure_months} months</span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
+                  {isSearchingMember && (
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Loading member details...
+                    </div>
+                  )}
+                  {memberError && <p className="text-sm text-red-500">{memberError}</p>}
+                </div>
               </CardContent>
             </Card>
-          </div>
 
-          {/* Right Panel: Disbursement Form */}
-          <div className="lg:col-span-7">
-            {!selectedLoan ? (
-              <Card className="h-full">
-                <CardContent className="flex h-96 flex-col items-center justify-center text-center">
-                  <Banknote className="h-16 w-16 text-muted-foreground/30" />
-                  <h3 className="mt-4 text-lg font-medium text-foreground">Select a Loan</h3>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    Choose a sanctioned loan from the list to proceed with disbursement
-                  </p>
+            {/* Member's sanctioned loans */}
+            {loadedMemberNo && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <CreditCard className="h-5 w-5" />
+                    Sanctioned Loans
+                  </CardTitle>
+                  <CardDescription>Select the sanctioned loan to disburse</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {isLoading ? (
+                    <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Loading sanctioned loans...
+                    </div>
+                  ) : memberLoans.length === 0 ? (
+                    <div className="flex flex-col items-center py-6 text-center">
+                      <Wallet className="h-10 w-10 text-muted-foreground/40" />
+                      <p className="mt-2 text-sm text-muted-foreground">No sanctioned loans pending disbursement for this member</p>
+                    </div>
+                  ) : (
+                    <>
+                      <Label htmlFor="sanctioned-loan-select">Sanctioned Loan ({memberLoans.length} found)</Label>
+                      <Select
+                        value={selectedLoan?.id ?? ""}
+                        onValueChange={(id) => {
+                          const loan = memberLoans.find((l) => l.id === id)
+                          if (loan && id !== selectedLoan?.id) selectLoanForDisbursement(loan)
+                        }}
+                      >
+                        <SelectTrigger id="sanctioned-loan-select" className="h-auto min-h-10 w-full py-2 text-left">
+                          <SelectValue placeholder="Select a sanctioned loan" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {memberLoans.map((loan) => (
+                            <SelectItem key={loan.id} value={loan.id}>
+                              <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-sm font-medium">Ref {loan.reference_no}</span>
+                                  <Badge className="bg-amber-100 text-amber-700">{loan.application_status || "SANCTIONED"}</Badge>
+                                </div>
+                                <span className="truncate text-xs text-muted-foreground">
+                                  {loan.scheme_name} · Sanctioned {formatCurrency(loan.sanctioned_amount)}
+                                  {loan.sanction_date ? ` · ${formatDate(loan.sanction_date)}` : ""}
+                                </span>
+                              </div>
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </>
+                  )}
                 </CardContent>
               </Card>
+            )}
+
+            {/* Disbursement — once a loan is selected */}
+            {!selectedLoan ? (
+              loadedMemberNo && memberLoans.length > 1 ? (
+                <Card>
+                  <CardContent className="flex h-48 flex-col items-center justify-center text-center">
+                    <Banknote className="h-12 w-12 text-muted-foreground/30" />
+                    <h3 className="mt-3 text-base font-medium text-foreground">Select a Loan</h3>
+                    <p className="mt-1 text-sm text-muted-foreground">Choose one of the member&apos;s sanctioned loans to proceed with disbursement</p>
+                  </CardContent>
+                </Card>
+              ) : null
             ) : (
               <div className="space-y-4">
-                {/* Member Summary — the standard card (photo, signature, View Member Details) */}
-                <MemberSummaryCard memberInfo={summaryMember} />
 
                 {/* Loan Details Card */}
                 <Card>
@@ -840,8 +933,16 @@ export default function LoanDisbursementPage() {
                   </CardContent>
                 </Card>
 
-                {/* Appraiser Charge Details */}
-                {selectedLoan.appraiser_charge_allowed && (
+                {/* Appraiser Charge Details — Gold security loans only */}
+                {selectedLoan.appraiser_charge_allowed && !selectedLoan.is_gold_security && (
+                  <Alert>
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertDescription>
+                      {APPRAISER_CHARGE_GOLD_ONLY_MESSAGE}. This loan has no Gold security, so no appraiser charge is collected.
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {appraiserChargeApplicable && (
                   <Card>
                     <CardHeader className="pb-3">
                       <CardTitle className="text-base flex items-center gap-2">
@@ -1000,7 +1101,23 @@ export default function LoanDisbursementPage() {
               </div>
             )}
           </div>
+
+          {/* Right: Member Summary (shared with Loan Collection / New Loan Application) */}
+          <div className="space-y-6">
+            <MemberSummaryCard memberInfo={summaryMember} />
+          </div>
         </div>
+
+        {/* Member Search Dialog (shared with Loan Collection / Loan Apply / Savings) */}
+        <MemberSearchDialog
+          open={searchDialogOpen}
+          onOpenChange={setSearchDialogOpen}
+          onSelect={(member) => {
+            setSearchDialogOpen(false)
+            setMembershipNo(String(member.membership_no))
+            searchMember(String(member.membership_no))
+          }}
+        />
 
         {/* Batch Selection Dialog */}
         <Dialog open={isBatchPopupOpen} onOpenChange={setIsBatchPopupOpen}>
