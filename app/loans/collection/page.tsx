@@ -507,8 +507,8 @@ function LoanCollectionContent() {
       setSuccessTitle("Collection Saved — Pending Verification")
       setSuccessMessage(
         `Collection of ${formatCurrency(collectionAmount)} saved under voucher ${data.voucher_no}.\n` +
-        `Principal: ${formatCurrency(data.principal_paid)}, Interest: ${formatCurrency(data.interest_paid)}` +
-        `, Penal Interest: ${formatCurrency(data.penal_interest_paid || 0)}\n` +
+        `Penal Interest: ${formatCurrency(data.penal_interest_paid || 0)}, Interest: ${formatCurrency(data.interest_paid)}` +
+        `, Principal: ${formatCurrency(data.principal_paid)}\n` +
         (data.penal_interest_waived > 0 ? `Penal interest to be waived: ${formatCurrency(data.penal_interest_waived)}\n` : "") +
         `The repayment schedule and loan outstanding are updated when the voucher is verified ` +
         `(outstanding then ${formatCurrency(data.outstanding_after_verification)}).`
@@ -581,8 +581,8 @@ function LoanCollectionContent() {
     fillSplit(defaultCollection(dues, selectedInstallments))
   }, [dues, selectedInstallments]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // When user types in the total amount field: penal → overdue interest → overdue
-  // principal → accrued interest → later principal (same split as the server)
+  // When user types in the total amount field: penal interest → all interest (overdue,
+  // then accrued) → principal (overdue, then later) — same split as the server
   const handleAmountChange = (val: string) => {
     setAmount(val)
     const amt = parseFloat(val) || 0
@@ -1104,13 +1104,41 @@ function LoanCollectionContent() {
                       </div>
                     )} */}
 
-                    {/* Principal / Interest / Penal Interest breakup */}
+                    {/* Breakup in collection order: Penal Interest → Interest → Principal */}
                     {hasBreakup && (
                       <div className="rounded-lg border bg-muted/40 p-3 space-y-3">
                         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                           Amount Breakup
                         </p>
                         <div className="grid grid-cols-3 gap-3">
+                          <div className="space-y-1">
+                            <Label htmlFor="penal-amt" className="text-xs">Total Calculated Penal Interest</Label>
+                            <Input
+                              id="penal-amt"
+                              type="amount"
+                              min="0"
+                              step="0.01"
+                              placeholder="0.00"
+                              value={penalAmount}
+                              onChange={(e) => handleComponentChange("penal", e.target.value)}
+                              className={NO_SPINNER_CLASS}
+                              {...noStepProps}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label htmlFor="interest-amt" className="text-xs">Total Calculated Interest</Label>
+                            <Input
+                              id="interest-amt"
+                              type="amount"
+                              min="0"
+                              step="0.01"
+                              placeholder="0.00"
+                              value={interestAmount}
+                              onChange={(e) => handleComponentChange("interest", e.target.value)}
+                              className={NO_SPINNER_CLASS}
+                              {...noStepProps}
+                            />
+                          </div>
                           <div className="space-y-1">
                             <Label htmlFor="principal-amt" className="text-xs">Principal</Label>
                             <Input
@@ -1125,40 +1153,12 @@ function LoanCollectionContent() {
                               {...noStepProps}
                             />
                           </div>
-                          <div className="space-y-1">
-                            <Label htmlFor="interest-amt" className="text-xs">Interest</Label>
-                            <Input
-                              id="interest-amt"
-                              type="amount"
-                              min="0"
-                              step="0.01"
-                              placeholder="0.00"
-                              value={interestAmount}
-                              onChange={(e) => handleComponentChange("interest", e.target.value)}
-                              className={NO_SPINNER_CLASS}
-                              {...noStepProps}
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <Label htmlFor="penal-amt" className="text-xs">Penal Interest</Label>
-                            <Input
-                              id="penal-amt"
-                              type="amount"
-                              min="0"
-                              step="0.01"
-                              placeholder="0.00"
-                              value={penalAmount}
-                              onChange={(e) => handleComponentChange("penal", e.target.value)}
-                              className={NO_SPINNER_CLASS}
-                              {...noStepProps}
-                            />
-                          </div>
                         </div>
                         {breakupError ? (
                           <p className="text-xs text-destructive">{breakupError}</p>
                         ) : (
                           <p className="text-xs text-muted-foreground">
-                            Principal + Interest + Penal Interest = {formatCurrency(pNum + iNum + penNum)}
+                            Penal Interest + Interest + Principal = {formatCurrency(penNum + iNum + pNum)}
                           </p>
                         )}
                       </div>
@@ -1355,8 +1355,8 @@ function LoanCollectionContent() {
                               <TableHead>Due Amount</TableHead>
                               <TableHead>Principal</TableHead>
                               <TableHead>Interest</TableHead>
-                              <TableHead>Collected</TableHead>
-                              <TableHead>Balance Due</TableHead>
+                              <TableHead>Principal Collected</TableHead>
+                              <TableHead>Principal Balance Due</TableHead>
                               <TableHead>Status</TableHead>
                             </TableRow>
                           </TableHeader>

@@ -117,13 +117,18 @@ describe("Fixed Principal, monthly", () => {
     const d1 = computeLoanDues(rows, { ...cfg, asOf: "2026-02-25" })
     // instalment 1: 100 interest + 3333.33 principal; penal 3333.33 × 2% × 10/365 = 1.83 → ₹2
     expect(d1.installments[0]).toMatchObject({ interest_due: 100, penal_due: 2 })
-    const part = collect(rows, d1, splitCollection(d1, 1500))
-    expect(part[0]).toMatchObject({ payment_status: "PENDING", penal_interest_charged: 2, penal_interest_paid: 2, interest_paid: 100, principal_paid: 1398 })
+    // instalment 2 is running with ₹22 accrued (6666.67 × 12% × 10/365 = 21.92 → ₹22): all
+    // interest is taken before principal, so ₹1,500 = penal 2 + interest 122 + principal 1376
+    const split = splitCollection(d1, 1500)
+    expect(split).toEqual({ penal: 2, interest: 122, principal: 1376, excess: 0 })
+    const part = collect(rows, d1, split)
+    expect(part[0]).toMatchObject({ payment_status: "PENDING", penal_interest_charged: 2, penal_interest_paid: 2, interest_paid: 100, principal_paid: 1376 })
+    expect(part[1]).toMatchObject({ payment_status: "PENDING", interest_paid: 22, interest_calculated_upto: "2026-02-25" })
 
     // ten days later: penal only on the principal still unpaid, for the new days
     const d2 = computeLoanDues(part, { ...cfg, asOf: "2026-03-07" })
-    // ₹2 charged + 1935.33 × 2% × 10/365 (1.06) = 3.06 → ₹3, less ₹2 paid
-    expect(d2.installments[0]).toMatchObject({ principal_unpaid: 1935.33, interest_due: 0, penal_days: 10, penal_charged: 3, penal_due: 1 })
+    // ₹2 charged + 1957.33 × 2% × 10/365 (1.07) = 3.07 → ₹3, less ₹2 paid
+    expect(d2.installments[0]).toMatchObject({ principal_unpaid: 1957.33, interest_due: 0, penal_days: 10, penal_charged: 3, penal_due: 1 })
   })
 
   it("refuses more interest or penal than is due", () => {
@@ -469,5 +474,56 @@ describe("rounding", () => {
     expect(accrueInterest(p, 12, 26, "FLOOR")).toBe(8547)
     expect(accrueInterest(p, 12, 26, "CEIL")).toBe(8548)
     expect(accrueInterest(p, 0, 26, "NEAREST")).toBe(0)
+  })
+})
+
+describe("collection amount split: penal → interest → principal", () => {
+  // As on 20 Mar (schedule basis): instalments 1 and 2 overdue (interest 100 + 67, penal 6 + 1,
+  // principal 3333.33 each), instalment 3 running (interest 5) → penal 7, interest 172
+  const rows = toRows(
+    buildRepaymentSchedule({ principal: 10000, annualRate: 12, tenureMonths: 3, method: "FIXED_PRINCIPAL", frequency: "MONTHLY", startDate: "2026-01-15" })
+  )
+  const cfg: DuesConfig = {
+    asOf: "2026-03-20",
+    disbursementDate: "2026-01-15",
+    annualRate: 12,
+    penalRate: 2,
+    penaltyGraceDays: 0,
+    periodMonths: 1,
+    interestMethod: "REDUCING_BALANCE",
+    rounding: "NEAREST",
+  }
+  const d = computeLoanDues(rows, cfg)
+
+  it("takes all interest, the running instalment's included, before any principal", () => {
+    expect(d.totals).toMatchObject({ penal_due: 7, interest_due: 172, principal_overdue: 6666.66 })
+    expect(splitCollection(d, 3500)).toEqual({ penal: 7, interest: 172, principal: 3321, excess: 0 })
+    // exactly penal + all interest: nothing left for principal
+    expect(splitCollection(d, 179)).toEqual({ penal: 7, interest: 172, principal: 0, excess: 0 })
+  })
+
+  it("part-allocates to the priority the amount runs out in", () => {
+    expect(splitCollection(d, 5)).toEqual({ penal: 5, interest: 0, principal: 0, excess: 0 })
+    expect(splitCollection(d, 100)).toEqual({ penal: 7, interest: 93, principal: 0, excess: 0 })
+  })
+
+  it("allocates each component oldest instalment first and carries the rest forward", () => {
+    const split = splitCollection(d, 3500)
+    const { allocations, error } = allocateCollection(d, split)
+    expect(error).toBeNull()
+    expect(allocations).toEqual([
+      { installment_no: 1, penal: 6, interest: 100, principal: 3321 },
+      { installment_no: 2, penal: 1, interest: 67, principal: 0 },
+      { installment_no: 3, penal: 0, interest: 5, principal: 0 },
+    ])
+    // what verification applies: instalment 1 stays open with 12.33 principal unpaid
+    const after = computeLoanDues(collect(rows, d, split), cfg)
+    expect(after.installments[0]).toMatchObject({ stage: "DUE", principal_unpaid: 12.33, interest_due: 0, penal_due: 0 })
+    expect(after.totals).toMatchObject({ interest_due: 0, penal_due: 0 })
+  })
+
+  it("full dues and payoff are unchanged", () => {
+    expect(splitCollection(d, 6845.66)).toEqual({ penal: 7, interest: 172, principal: 6666.66, excess: 0 })
+    expect(splitCollection(d, d.totals.payoff_amount).excess).toBe(0)
   })
 })

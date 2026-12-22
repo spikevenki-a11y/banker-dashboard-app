@@ -327,8 +327,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "No pending installments found" }, { status: 400 })
     }
 
-    // Split: as entered, or penal → overdue interest → overdue principal → accrued
-    // interest → later principal
+    // Split: as entered, or penal interest → all interest (overdue, then accrued) →
+    // principal (overdue, then later instalments)
     let split: CollectionSplit
     if (explicitBreakup) {
       split = {
