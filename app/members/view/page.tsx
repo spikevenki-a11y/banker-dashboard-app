@@ -78,8 +78,20 @@ import {
 import { usePanIncomeLimit } from "@/hooks/usePanIncomeLimit"
 import { useCustomerAgeRules } from "@/hooks/useCustomerAgeRules"
 import { customerAge, dobError } from "@/lib/customer-age"
-import { formatCurrency } from "@/lib/number-format"
+import { formatAmount, formatCount, formatCurrency } from "@/lib/number-format"
+import type { ShareHistory } from "@/lib/share-history"
+import { NomineeEditor, nomineeTotals, type NomineeEntry } from "@/components/nominee-editor"
+import { duplicateNomineeError, type NomineeRecord } from "@/lib/member-nominee-history"
+import { popup } from "@/lib/popup"
 import { Checkbox } from "@/components/ui/checkbox"
+
+// GET /api/members/share-history
+type ShareHistoryResponse = ShareHistory & {
+  membership_no: string
+  face_value: number | null
+  /** member_shares.share_balance (the balance on the Liabilities row) */
+  share_balance: number | null
+}
 
 type MemberData = {
   caste_category: string
@@ -148,10 +160,14 @@ function formatAnnualIncome(v?: string | number | null) {
   return Number.isFinite(n) ? `${formatCurrency(n)}` : String(v)
 }
 
+// Edit history sections: the profile tabs, plus nominee changes (scripts/112)
+type HistorySection = MemberEditSection | "nominees"
+const historySectionLabel = (s: HistorySection) => (s === "nominees" ? "Nominees" : MEMBER_EDIT_SECTIONS[s].label)
+
 type EditHistoryRow = {
   id: string
   change_id: string
-  section: MemberEditSection
+  section: HistorySection
   field_name: string
   old_value: string | null
   new_value: string | null
@@ -377,12 +393,12 @@ export default function ViewMemberPage() {
 
   // Edit history (read-only)
   const [historyOpen, setHistoryOpen] = useState(false)
-  const [historySection, setHistorySection] = useState<MemberEditSection | "">("")
+  const [historySection, setHistorySection] = useState<HistorySection | "">("")
   const [historyRows, setHistoryRows] = useState<EditHistoryRow[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState("")
 
-  const loadHistory = async (section: MemberEditSection | "") => {
+  const loadHistory = async (section: HistorySection | "") => {
     if (!selectedMember) return
     setHistorySection(section)
     setHistoryLoading(true)
@@ -403,9 +419,161 @@ export default function ViewMemberPage() {
     }
   }
 
-  const openHistory = (section: MemberEditSection | "" = "") => {
+  const openHistory = (section: HistorySection | "" = "") => {
     setHistoryOpen(true)
     loadHistory(section)
+  }
+
+  // Share Capital transaction history (read-only)
+  const [shareHistoryOpen, setShareHistoryOpen] = useState(false)
+  const [shareHistory, setShareHistory] = useState<ShareHistoryResponse | null>(null)
+  const [shareHistoryLoading, setShareHistoryLoading] = useState(false)
+  const [shareHistoryError, setShareHistoryError] = useState("")
+
+  // Edit Member → Nominees: the membership's own nominees, edited with the Enroll Member
+  // nominee form and saved on their own (PUT /api/members/nominees). Kept while moving
+  // between tabs; Cancel / leaving edit mode discards them.
+  const [editNominees, setEditNominees] = useState<NomineeEntry[]>([])
+  const [editNomineesBaseline, setEditNomineesBaseline] = useState("[]")
+  const [editNomineesLoaded, setEditNomineesLoaded] = useState(false)
+  const [editNomineesLoading, setEditNomineesLoading] = useState(false)
+  const [editNomineesError, setEditNomineesError] = useState("")
+  const [nomineeDraftOpen, setNomineeDraftOpen] = useState(false)
+  const [savingNominees, setSavingNominees] = useState(false)
+
+  const toNomineeEntries = (rows: NomineeRecord[]): NomineeEntry[] =>
+    rows.map((n) => ({
+      id: n.id,
+      name: n.name,
+      relation: n.relation,
+      is_member: n.is_member,
+      membership_id: n.member_id,
+      dob: n.dob,
+      gender: n.gender,
+      age: n.age,
+      address: n.address,
+      phone: n.phone,
+      percentage: n.percentage,
+      guardian_name: n.guardian_name,
+    }))
+
+  const resetEditNominees = () => {
+    setEditNominees([])
+    setEditNomineesBaseline("[]")
+    setEditNomineesLoaded(false)
+    setEditNomineesError("")
+    setNomineeDraftOpen(false)
+  }
+
+  const loadEditNominees = async (membershipNo: string) => {
+    setEditNomineesLoading(true)
+    setEditNomineesError("")
+    try {
+      const qs = new URLSearchParams({ membership_no: membershipNo, for_edit: "1" })
+      const res = await fetch(`/api/members/nominees?${qs}`, { credentials: "include" })
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) throw new Error(data.error || "Failed to load nominees.")
+      const entries = toNomineeEntries(data.nominees || [])
+      setEditNominees(entries)
+      setEditNomineesBaseline(JSON.stringify(entries))
+      setEditNomineesLoaded(true)
+    } catch (e: unknown) {
+      setEditNomineesError(e instanceof Error ? e.message : "Failed to load nominees.")
+    } finally {
+      setEditNomineesLoading(false)
+    }
+  }
+
+  // In edit mode the membership's own nominees are in the editor; the table keeps the rest
+  const shownNominees = isEditing ? nominees.filter((n) => n.account_type !== "Membership") : nominees
+
+  const nomineesDirty = editNomineesLoaded && JSON.stringify(editNominees) !== editNomineesBaseline
+  const editNomineeTotals = nomineeTotals(editNominees)
+  const nomineeSaveBlocker = nomineeDraftOpen
+    ? "Click Add Nominee / Update Nominee to add what you entered, or clear the form."
+    : !editNomineeTotals.ok
+      ? `Nominee shares total ${editNomineeTotals.total}%. They must add up to exactly 100%.`
+      : duplicateNomineeError(editNominees) || ""
+
+  const saveNominees = async () => {
+    if (!selectedMember || !nomineesDirty || savingNominees) return
+    if (nomineeSaveBlocker) {
+      popup.warning(nomineeSaveBlocker)
+      return
+    }
+    const membershipNo = String(selectedMember.membership_no)
+    await popup.confirm({
+      title: "Save Nominees",
+      message:
+        editNominees.length === 0
+          ? `Remove all nominees of member ${membershipNo}?`
+          : `Save ${editNominees.length} nominee${editNominees.length !== 1 ? "s" : ""} (total ${editNomineeTotals.total}%) for member ${membershipNo}?`,
+      confirmText: "Save",
+      destructive: editNominees.length === 0,
+      onConfirm: async () => {
+        setSavingNominees(true)
+        try {
+          const res = await fetch("/api/members/nominees", {
+            method: "PUT",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ membership_no: membershipNo, nominees: editNominees }),
+          })
+          if (res.status === 401) {
+            router.push("/login")
+            return
+          }
+          const data = await res.json().catch(() => ({}))
+          if (!res.ok || !data.success) {
+            popup.error(data.error || "Failed to update nominee details.")
+            return
+          }
+          // Saved rows get new ids: reload the editor and the read-only list from the response
+          const entries = toNomineeEntries(data.nominees || [])
+          setEditNominees(entries)
+          setEditNomineesBaseline(JSON.stringify(entries))
+          setNomineesLoaded(false)
+          popup.success(data.message || "Nominee details updated successfully.")
+        } catch {
+          popup.error("Failed to update nominee details. Please try again.")
+        } finally {
+          setSavingNominees(false)
+        }
+      },
+    })
+  }
+
+  useEffect(() => {
+    if (isEditing && activeTab === "nominees" && selectedMember && !editNomineesLoaded && !editNomineesLoading && !editNomineesError) {
+      loadEditNominees(String(selectedMember.membership_no))
+    }
+  }, [isEditing, activeTab, selectedMember, editNomineesLoaded, editNomineesLoading, editNomineesError]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openShareHistory = async () => {
+    if (!selectedMember) return
+    setShareHistoryOpen(true)
+    setShareHistory(null)
+    setShareHistoryError("")
+    setShareHistoryLoading(true)
+    try {
+      const qs = new URLSearchParams({ membership_no: String(selectedMember.membership_no) })
+      const res = await fetch(`/api/members/share-history?${qs}`, { credentials: "include" })
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) throw new Error(data.error || "Failed to load share capital history.")
+      setShareHistory(data as ShareHistoryResponse)
+    } catch (e: unknown) {
+      setShareHistoryError(e instanceof Error ? e.message : "Failed to load share capital history.")
+    } finally {
+      setShareHistoryLoading(false)
+    }
   }
 
 
@@ -467,12 +635,22 @@ export default function ViewMemberPage() {
     setCheckedEditSections([])
     setEditSameAddress(permanentMatchesCurrent(member as unknown as Record<string, unknown>))
     setDocMsg(null)
+    resetEditNominees()
     setIsEditing(true)
     // Editable fields are on these three tabs
     if (activeTab === "nominees" || activeTab === "accounts") setActiveTab("personal")
   }
 
+  // Edit footer: Previous / Next step through the tabs (DETAIL_TABS order). Only the tab
+  // changes — the edit form is kept as entered and nothing is saved.
+  const activeTabIndex = DETAIL_TABS.findIndex((t) => t.key === activeTab)
+  const goToTab = (step: -1 | 1) => {
+    const target = DETAIL_TABS[activeTabIndex + step]
+    if (target) setActiveTab(target.key)
+  }
+
   const cancelEdit = () => {
+    resetEditNominees()
     setIsEditing(false)
     setEditMsg(null)
     setCheckedEditSections([])
@@ -655,6 +833,7 @@ export default function ViewMemberPage() {
     setAccountSummary(null)
     setNomineesLoaded(false)
     setNominees([])
+    resetEditNominees()
   }
 
   const fetchMemberNominees = async (membershipNo: string) => {
@@ -1245,16 +1424,98 @@ export default function ViewMemberPage() {
                   </div>
                 )}
 
+                {activeTab === "nominees" && isEditing && (
+                  <div className="space-y-3 rounded-lg border p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-semibold">Membership Nominees</p>
+                        <p className="text-xs text-muted-foreground">
+                          Add, edit or remove nominees, then click Save Nominees. Up to 4 nominees; shares must total exactly 100%.
+                        </p>
+                      </div>
+                      {nomineesDirty && (
+                        <Badge variant="outline" className="border-amber-300 bg-amber-50 text-[10px] text-amber-700">
+                          Unsaved nominee changes
+                        </Badge>
+                      )}
+                    </div>
+                    {editNomineesLoading ? (
+                      <div className="flex items-center justify-center py-8">
+                        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                      </div>
+                    ) : editNomineesError ? (
+                      <div className="flex flex-col items-center gap-3 py-6 text-center">
+                        <p className="text-sm text-destructive">{editNomineesError}</p>
+                        <Button variant="outline" size="sm" onClick={() => setEditNomineesError("")}>
+                          Try again
+                        </Button>
+                      </div>
+                    ) : editNomineesLoaded ? (
+                      <>
+                        <NomineeEditor
+                          nominees={editNominees}
+                          onChange={setEditNominees}
+                          asOfDate={businessDate || undefined}
+                          excludeMembershipNo={selectedMember.membership_no}
+                          excludeMessage="The member cannot be their own nominee."
+                          disabled={savingNominees}
+                          showMemberSearch
+                          enrollRules
+                          allowEdit
+                          confirmRemove
+                          onDraftStartedChange={setNomineeDraftOpen}
+                        />
+                        {nomineesDirty && nomineeSaveBlocker && (
+                          <p className="text-sm text-red-600" role="alert">
+                            {nomineeSaveBlocker}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3">
+                          <p className="mr-auto text-xs text-muted-foreground">
+                            Nominee changes are saved with Save Nominees, not the Save button below.
+                          </p>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setEditNominees(JSON.parse(editNomineesBaseline))}
+                            disabled={!nomineesDirty || savingNominees}
+                          >
+                            Undo Changes
+                          </Button>
+                          <Button
+                            type="button"
+                            onClick={saveNominees}
+                            disabled={!nomineesDirty || savingNominees || !!nomineeSaveBlocker}
+                            className="gap-2"
+                          >
+                            {savingNominees ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                            {savingNominees ? "Saving..." : "Save Nominees"}
+                          </Button>
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+                )}
+
                 {activeTab === "nominees" && (
                   <div className="space-y-4">
+                    {isEditing && (
+                      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        Savings &amp; deposit account nominees (view only)
+                      </p>
+                    )}
                     {isLoadingNominees ? (
                       <div className="flex items-center justify-center py-12">
                         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
                       </div>
-                    ) : nominees.length === 0 ? (
+                    ) : shownNominees.length === 0 ? (
                       <div className="flex flex-col items-center justify-center py-10 text-center text-muted-foreground">
                         <Users className="mb-2 h-8 w-8 opacity-20" />
-                        <p className="text-sm">No nominees registered for this member&apos;s accounts.</p>
+                        <p className="text-sm">
+                          {isEditing
+                            ? "No nominees registered on this member\u2019s savings or deposit accounts."
+                            : "No nominees registered for this member\u2019s accounts."}
+                        </p>
                       </div>
                     ) : (
                       <div className="overflow-x-auto rounded-lg border">
@@ -1274,7 +1535,7 @@ export default function ViewMemberPage() {
                             </TableRow>
                           </TableHeader>
                           <TableBody>
-                            {nominees.map((n, i) => (
+                            {shownNominees.map((n, i) => (
                               <TableRow key={`${n.account_number}-${i}`}>
                                 <TableCell className="text-xs">
                                   <p className="font-mono">{n.account_number}</p>
@@ -1541,7 +1802,7 @@ export default function ViewMemberPage() {
                                         </Badge>
                                       </TableCell>
                                       <TableCell className="text-right text-blue-700">
-                                        {accountViewHref(acc) && (
+                                        {accountViewHref(acc) ? (
                                           <Button
                                             size="sm"
                                             variant="ghost"
@@ -1551,7 +1812,18 @@ export default function ViewMemberPage() {
                                             <Eye className="h-3.5 w-3.5" />
                                             View
                                           </Button>
-                                        )}
+                                        ) : acc.account_type === "Share Capital" ? (
+                                          <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            className="h-7 gap-1 px-2 text-xs"
+                                            onClick={openShareHistory}
+                                            aria-label="View share capital transactions"
+                                          >
+                                            <Eye className="h-3.5 w-3.5" />
+                                            View
+                                          </Button>
+                                        ) : null}
                                       </TableCell>
                                     </TableRow>
                                   ))}
@@ -1568,7 +1840,17 @@ export default function ViewMemberPage() {
                 {/* Save / Cancel for Edit */}
                 {isEditing && (
                   <div className="-mx-6 -mb-6 flex flex-col gap-3 rounded-b-xl border-t bg-muted/20 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 text-sm">
+                    <div className="flex min-w-0 flex-col gap-3 text-sm sm:flex-row sm:items-center">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => goToTab(-1)}
+                        disabled={isSaving || activeTabIndex <= 0}
+                        className="gap-1 self-start sm:self-auto"
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                        Previous
+                      </Button>
                       {editMsg?.type === "error" && (
                         <span role="alert" className="flex items-start gap-1.5 text-destructive">
                           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1576,7 +1858,17 @@ export default function ViewMemberPage() {
                         </span>
                       )}
                     </div>
-                    <div className="flex shrink-0 justify-end gap-2">
+                    <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => goToTab(1)}
+                        disabled={isSaving || activeTabIndex >= DETAIL_TABS.length - 1}
+                        className="gap-1"
+                      >
+                        Next
+                        <ChevronRight className="h-4 w-4" />
+                      </Button>
                       <Button variant="outline" onClick={cancelEdit} disabled={isSaving}>
                         Cancel
                       </Button>
@@ -1765,7 +2057,7 @@ export default function ViewMemberPage() {
           </DialogHeader>
 
           <div className="mx-6 flex shrink-0 gap-1 overflow-x-auto border-b">
-            {([["", "All"], ...EDIT_TAB_ORDER.map((k) => [k, MEMBER_EDIT_SECTIONS[k].label.replace(" Details", "")])] as [MemberEditSection | "", string][]).map(
+            {([["", "All"], ...EDIT_TAB_ORDER.map((k) => [k, MEMBER_EDIT_SECTIONS[k].label.replace(" Details", "")]), ["nominees", "Nominees"]] as [HistorySection | "", string][]).map(
               ([key, label]) => (
                 <button
                   key={key || "all"}
@@ -1790,7 +2082,7 @@ export default function ViewMemberPage() {
             ) : historyRows.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-10 text-center text-muted-foreground">
                 <History className="mb-2 h-8 w-8 opacity-20" />
-                <p className="text-sm">No changes recorded{historySection ? ` for ${MEMBER_EDIT_SECTIONS[historySection].label}` : ""}.</p>
+                <p className="text-sm">No changes recorded{historySection ? ` for ${historySectionLabel(historySection)}` : ""}.</p>
               </div>
             ) : (
               <div className="overflow-x-auto rounded-lg border">
@@ -1814,7 +2106,7 @@ export default function ViewMemberPage() {
                         <TableCell className="whitespace-nowrap text-xs">{r.changed_by_name || "Unknown user"}</TableCell>
                         <TableCell className="whitespace-nowrap text-xs">
                           <Badge variant="outline" className="text-[10px] font-medium">
-                            {MEMBER_EDIT_SECTIONS[r.section]?.label.replace(" Details", "") || r.section}
+                            {(MEMBER_EDIT_SECTIONS[r.section as MemberEditSection]?.label.replace(" Details", "") ?? (r.section === "nominees" ? "Nominees" : null)) || r.section}
                           </Badge>
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-xs font-medium">
@@ -1836,6 +2128,143 @@ export default function ViewMemberPage() {
 
           <DialogFooter className="shrink-0 border-t px-6 py-3">
             <Button variant="outline" onClick={() => setHistoryOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Share Capital Transactions Dialog (read-only) ──────────────── */}
+      <Dialog open={shareHistoryOpen} onOpenChange={setShareHistoryOpen}>
+        <DialogContent className="flex h-[min(680px,calc(100dvh-2rem))] w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-6xl">
+          <DialogHeader className="shrink-0 px-6 pt-6 pb-3 pr-12">
+            <DialogTitle className="flex items-center gap-2">
+              <Building2 className="h-4 w-4 shrink-0" />
+              Share Capital Transactions — {selectedMember?.membership_no}
+            </DialogTitle>
+            {selectedMember?.full_name && (
+              <p className="text-sm text-muted-foreground">{selectedMember.full_name}</p>
+            )}
+          </DialogHeader>
+
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
+            {shareHistoryLoading ? (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+              </div>
+            ) : shareHistoryError ? (
+              <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+                <p className="text-sm text-destructive">{shareHistoryError}</p>
+                <Button variant="outline" size="sm" onClick={openShareHistory}>
+                  Try again
+                </Button>
+              </div>
+            ) : shareHistory ? (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="rounded-lg border p-3">
+                    <p className="text-xs text-muted-foreground">Total Shares Held</p>
+                    <p className="text-lg font-semibold tabular-nums">{fmtShares(shareHistory.totals.shares)}</p>
+                  </div>
+                  <div className="rounded-lg border p-3">
+                    <p className="text-xs text-muted-foreground">Total Share Capital</p>
+                    <p className="text-lg font-semibold tabular-nums">{formatCurrency(shareHistory.totals.amount)}</p>
+                  </div>
+                  <div className="rounded-lg border p-3">
+                    <p className="text-xs text-muted-foreground">Face Value per Share</p>
+                    <p className="text-lg font-semibold tabular-nums">
+                      {shareHistory.face_value ? formatCurrency(shareHistory.face_value) : "Not configured"}
+                    </p>
+                  </div>
+                </div>
+
+                {(shareHistory.totals.pendingCredit > 0 || shareHistory.totals.pendingDebit > 0) && (
+                  <p className="text-xs text-muted-foreground">
+                    Awaiting verification (not included above):
+                    {shareHistory.totals.pendingCredit > 0 && ` purchases ${formatCurrency(shareHistory.totals.pendingCredit)}`}
+                    {shareHistory.totals.pendingCredit > 0 && shareHistory.totals.pendingDebit > 0 && " ·"}
+                    {shareHistory.totals.pendingDebit > 0 && ` withdrawals ${formatCurrency(shareHistory.totals.pendingDebit)}`}
+                  </p>
+                )}
+                {shareHistory.share_balance !== null &&
+                  Math.round(shareHistory.share_balance * 100) !== Math.round(shareHistory.totals.amount * 100) && (
+                    <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      The member&apos;s share balance ({formatCurrency(shareHistory.share_balance)}) differs from the
+                      total of verified share transactions ({formatCurrency(shareHistory.totals.amount)}).
+                    </p>
+                  )}
+
+                {shareHistory.rows.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-10 text-center text-muted-foreground">
+                    <Building2 className="mb-2 h-8 w-8 opacity-20" />
+                    <p className="text-sm">No share capital transactions for this member.</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="bg-muted/50">
+                          <TableHead className="whitespace-nowrap text-xs">Date</TableHead>
+                          <TableHead className="whitespace-nowrap text-xs">Voucher No.</TableHead>
+                          <TableHead className="whitespace-nowrap text-xs">Transaction Type</TableHead>
+                          <TableHead className="whitespace-nowrap text-right text-xs">No. of Shares</TableHead>
+                          <TableHead className="whitespace-nowrap text-right text-xs">Amount</TableHead>
+                          <TableHead className="whitespace-nowrap text-right text-xs">Debit</TableHead>
+                          <TableHead className="whitespace-nowrap text-right text-xs">Credit</TableHead>
+                          <TableHead className="whitespace-nowrap text-right text-xs">Running Balance</TableHead>
+                          <TableHead className="whitespace-nowrap text-xs">Status</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {shareHistory.rows.map((r) => (
+                          <TableRow key={r.id} className={r.status === "PENDING" ? "bg-amber-50/40 dark:bg-amber-950/20" : undefined}>
+                            <TableCell className="whitespace-nowrap text-xs">{formatDate(r.date)}</TableCell>
+                            <TableCell className="whitespace-nowrap font-mono text-xs">
+                              {r.voucherNo ?? "---"}
+                              {r.voucherType && <span className="ml-1 font-sans text-muted-foreground">({r.voucherType})</span>}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap text-xs">
+                              {r.type}
+                              {r.narration && (
+                                <span className="block max-w-[220px] truncate text-muted-foreground" title={r.narration}>
+                                  {r.narration}
+                                </span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right text-xs tabular-nums">{fmtShares(r.shares)}</TableCell>
+                            <TableCell className="text-right text-xs tabular-nums">{formatCurrency(r.amount)}</TableCell>
+                            <TableCell className="text-right text-xs tabular-nums">{r.debit > 0 ? formatCurrency(r.debit) : "---"}</TableCell>
+                            <TableCell className="text-right text-xs tabular-nums">{r.credit > 0 ? formatCurrency(r.credit) : "---"}</TableCell>
+                            <TableCell className="text-right text-xs font-medium tabular-nums">
+                              {r.runningBalance === null ? "---" : formatCurrency(r.runningBalance)}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap text-xs">
+                              {r.status === "VERIFIED" ? (
+                                <Badge variant="outline" className="border-green-200 bg-green-100 text-[10px] text-green-700">
+                                  Verified
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline" className="border-amber-200 bg-amber-100 text-[10px] text-amber-700">
+                                  Pending Verification
+                                </Badge>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Latest first. Running balance and totals count verified transactions only; rejected vouchers are not shown.
+                </p>
+              </>
+            ) : null}
+          </div>
+
+          <DialogFooter className="shrink-0 border-t px-6 py-3">
+            <Button variant="outline" onClick={() => setShareHistoryOpen(false)}>
               Close
             </Button>
           </DialogFooter>
@@ -2204,6 +2633,10 @@ function accountViewHref(acc: { account_type: string; account_number: string }):
       return null
   }
 }
+
+// Share counts: whole shares without decimals, part shares to 2 decimals
+const fmtShares = (n: number | null) =>
+  n === null ? "---" : Number.isInteger(n) ? formatCount(n) : formatAmount(n)
 
 const fmtInr = (n: number | null | undefined) =>
   formatCurrency(n)

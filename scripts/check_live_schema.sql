@@ -138,3 +138,6 @@ ORDER BY 1, 2;
 -- WHERE (ls.scheme_name ILIKE '%JEWEL%' OR ls.scheme_name ILIKE '%GOLD%') AND la.application_status IN ('ACTIVE','OVERDUE')
 --   AND NOT EXISTS (SELECT 1 FROM loan_securities s JOIN security_gold_details g ON g.security_id = s.id
 --                   WHERE s.loan_application_id = la.loan_application_id AND s.branch_id = la.branch_id);
+-- f) 112: member_edit_history accepts nominee changes (expect 1 row; 0 rows = run 112_member_edit_history_nominees.sql)
+-- SELECT conname FROM pg_constraint WHERE conrelid = 'member_edit_history'::regclass AND contype = 'c'
+--   AND pg_get_constraintdef(oid) ILIKE '%nominees%';

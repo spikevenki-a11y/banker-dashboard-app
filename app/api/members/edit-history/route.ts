@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { getSession } from "@/lib/auth/session"
 import { isMemberEditSection } from "@/lib/member-profile-validation"
+import { NOMINEE_HISTORY_SECTION } from "@/lib/member-nominee-history"
 
 // GET ?membership_no=&section= — Edit Member history for a member of the
 // session's branch, newest first. Read-only: there is intentionally no
@@ -16,7 +17,8 @@ export async function GET(req: NextRequest) {
   if (!membershipNo || !/^\d+$/.test(membershipNo)) {
     return NextResponse.json({ error: "Valid membership_no is required" }, { status: 400 })
   }
-  if (section && !isMemberEditSection(section)) {
+  // profile tabs, or nominee changes (scripts/112)
+  if (section && !isMemberEditSection(section) && section !== NOMINEE_HISTORY_SECTION) {
     return NextResponse.json({ error: "Invalid section" }, { status: 400 })
   }
 
