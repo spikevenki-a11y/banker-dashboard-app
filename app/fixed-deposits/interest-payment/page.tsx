@@ -1,6 +1,8 @@
 "use client"
 
 import { formatDate as formatDisplayDate } from "@/lib/date-format"
+import { popup } from "@/lib/popup"
+import { DEPOSIT_CREDIT_STATUSES } from "@/lib/deposit-account-status"
 import { useState, useEffect, Suspense } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -57,6 +59,7 @@ import {
   PiggyBank,
   ChevronLeft,
   ChevronRight,
+  CalendarClock,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { formatCurrency as formatINR, type Numeric } from "@/lib/number-format"
@@ -80,7 +83,38 @@ type DepositAccountInfo = {
   installmentFrequency: string | null
   dailyAmount: number | null
   collectionFrequency: string | null
+  payoutFrequency: string | null
 }
+
+// Stored Interest Calculation Chart (term deposits)
+type ChartRow = {
+  periodNo: number
+  startDate: string
+  endDate: string
+  dueDate: string
+  principal: number
+  rate: number
+  interest: number
+  cumulativeInterest: number
+  paidAmount: number
+  payable: number
+  status: "PENDING" | "PAID" | "CANCELLED"
+  paidDate: string | null
+  cancelledDate: string | null
+  voucherNo: number | null
+  batchId: number | null
+  isPayable: boolean
+}
+
+type InterestChartInfo = {
+  exists: boolean
+  businessDate: string
+  payoutOptions: { value: string; label: string }[]
+  rows: ChartRow[]
+}
+
+/** Sum of rupee amounts, added in paise (display and form checks only; the server decides) */
+const sumRupees = (values: number[]) => values.reduce((s, v) => s + Math.round(v * 100), 0) / 100
 
 type MemberDepositAccount = {
   accountNumber: string
@@ -173,6 +207,15 @@ function InterestPaymentContent() {
   const [memberAccounts, setMemberAccounts] = useState<MemberDepositAccount[]>([])
   const [selectedMemberAccount, setSelectedMemberAccount] = useState("")
   const [memberSearchError, setMemberSearchError] = useState("")
+
+  // Stored interest chart, the due periods selected for payment, and chart generation
+  const [interestChart, setInterestChart] = useState<InterestChartInfo | null>(null)
+  const [selectedPeriods, setSelectedPeriods] = useState<number[]>([])
+  const [generateFrequency, setGenerateFrequency] = useState("")
+  const [isGenerating, setIsGenerating] = useState(false)
+  // Popup shown when the selected deposit has no interest schedule yet
+  const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false)
+  const [scheduleError, setScheduleError] = useState("")
 
   // Transaction form
   const [narration, setNarration] = useState("")
@@ -275,13 +318,28 @@ function InterestPaymentContent() {
     setAccount(null)
     setTransactions([])
     setCreditEntries([])
+    setInterestChart(null)
+    setSelectedPeriods([])
+    setScheduleDialogOpen(false)
+    setScheduleError("")
     try {
       const res = await fetch(`/api/deposits/interest-payment?account=${encodeURIComponent(acctNo)}`, {
         credentials: "include",
       })
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
       const data = await res.json()
       if (res.ok && data.account) {
         setAccount(data.account)
+        const chart: InterestChartInfo | null = data.interestChart ?? null
+        setInterestChart(chart)
+        setGenerateFrequency(data.account.payoutFrequency || chart?.payoutOptions?.[0]?.value || "")
+        // Term deposit (pending or active) without a stored schedule: offer to calculate it
+        if (chart && !chart.exists && DEPOSIT_CREDIT_STATUSES.includes(Number(data.account.accountStatus))) {
+          setScheduleDialogOpen(true)
+        }
         setTransactions(data.transactions || [])
         setTotalTxns(data.total || 0)
         if (data.account.membershipNo) fetchSavingsAccounts(data.account.membershipNo)
@@ -415,9 +473,64 @@ function InterestPaymentContent() {
     setCreditEntries((prev) => prev.map((e) => (e.accountNumber === accNo ? { ...e, creditAmount: value } : e)))
   }
 
-  const interestDue = account?.interestDue || 0
-  const totalCredit = creditEntries.reduce((sum, e) => (e.selected && e.creditAmount ? sum + (parseFloat(e.creditAmount) || 0) : sum), 0)
-  const creditMatchesDue = Math.abs(totalCredit - interestDue) < 0.01
+  // Periods that can be paid now, and the fixed amount of those selected
+  const payableRows = interestChart?.rows.filter((r) => r.isPayable) ?? []
+  const availableInterest = sumRupees(payableRows.map((r) => r.payable))
+  const selectedRows = payableRows.filter((r) => selectedPeriods.includes(r.periodNo))
+  const interestDue = sumRupees(selectedRows.map((r) => r.payable))
+  const allPayableSelected = payableRows.length > 0 && selectedRows.length === payableRows.length
+  const togglePeriod = (no: number, checked: boolean) =>
+    setSelectedPeriods((prev) => (checked ? [...prev.filter((p) => p !== no), no] : prev.filter((p) => p !== no)))
+  const toggleAllPeriods = (checked: boolean) => setSelectedPeriods(checked ? payableRows.map((r) => r.periodNo) : [])
+
+  const totalCredit = sumRupees(creditEntries.filter((e) => e.selected && e.creditAmount).map((e) => parseFloat(e.creditAmount) || 0))
+  const creditMatchesDue = interestDue > 0 && Math.abs(totalCredit - interestDue) < 0.005
+
+  // Deposit without a stored schedule: calculate it from the deposit's terms (rate, payout
+  // frequency, tenure, policy compounding and rounding) — same calculation as Create Deposit.
+  // The server stores it in one transaction, so a failure leaves no partial schedule.
+  const handleCalculateSchedule = async () => {
+    if (!account || !generateFrequency || isGenerating) return
+    setIsGenerating(true)
+    setScheduleError("")
+    try {
+      const res = await fetch("/api/deposits/interest-schedule", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountNumber: account.accountNumber, payoutFrequency: generateFrequency }),
+      })
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      if (res.status === 423) {
+        setScheduleError(data.error || "The branch is in day-end processing. Try again after day-end.")
+        return
+      }
+      if (res.status === 409 && /already exists/i.test(data.error || "")) {
+        // Calculated meanwhile (e.g. by another user): show the existing schedule
+        setScheduleDialogOpen(false)
+        popup.info("The interest schedule already exists for this deposit account.")
+        await loadAccount(account.accountNumber)
+        return
+      }
+      if (!res.ok) {
+        setScheduleError(data.error || "Could not calculate the interest schedule. Nothing was saved.")
+        return
+      }
+      setScheduleDialogOpen(false)
+      popup.success(
+        `Interest schedule calculated for deposit ${account.accountNumber}: ${data.periods} period(s), total interest ${formatCurrency(data.totalInterest)}.`
+      )
+      await loadAccount(account.accountNumber)
+    } catch {
+      setScheduleError("Could not calculate the interest schedule. Please try again. Nothing was saved.")
+    } finally {
+      setIsGenerating(false)
+    }
+  }
 
   const handleSubmit = async () => {
     if (!account) return
@@ -427,8 +540,8 @@ function InterestPaymentContent() {
       return
     }
 
-    if (interestDue <= 0) {
-      setFormError("No interest is due for payment on this account.")
+    if (selectedRows.length === 0 || interestDue <= 0) {
+      setFormError("Select the due interest period(s) to pay.")
       return
     }
 
@@ -446,6 +559,14 @@ function InterestPaymentContent() {
       }
     }
 
+    const periodsLabel = selectedRows.map((r) => r.periodNo).sort((a, b) => a - b).join(", ")
+    const confirmed = await popup.confirm({
+      title: "Confirm Interest Payment",
+      message: `Pay ${formatCurrency(interestDue)} interest for period ${periodsLabel} of deposit ${account.accountNumber} (${account.memberName}) by ${voucherType === "CASH" ? "Cash" : "Transfer"} voucher?`,
+      confirmText: "Post Payment",
+    })
+    if (!confirmed) return
+
     setIsSubmitting(true)
     setFormError("")
 
@@ -456,18 +577,24 @@ function InterestPaymentContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           accountNumber: account.accountNumber,
-          amount: interestDue,
-          narration: narration || "Interest Payment",
+          periodNos: selectedRows.map((r) => r.periodNo),
+          narration: narration || null,
           voucherType,
           selectedBatch,
-          creditAccounts: selectedCredits.map((e) => ({ accountNumber: e.accountNumber, amount: parseFloat(e.creditAmount) })),
+          creditAccounts:
+            voucherType === "TRANSFER"
+              ? selectedCredits.map((e) => ({ accountNumber: e.accountNumber, amount: e.creditAmount }))
+              : [],
         }),
       })
 
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
       const data = await res.json()
       if (!res.ok) throw new Error(data.error)
 
-      setAccount({ ...account, interestDue: data.newInterestDue, interestPaid: account.interestPaid + interestDue })
       setSuccessMessage(data.message)
       setSuccessOpen(true)
 
@@ -477,8 +604,8 @@ function InterestPaymentContent() {
       setSelectedBatch(0)
       setCreditEntries((prev) => prev.map((e) => ({ ...e, selected: false, creditAmount: "" })))
 
-      fetchTransactions(account.accountNumber)
-      if (account.membershipNo) fetchSavingsAccounts(account.membershipNo)
+      // Reload: the paid periods are now in a voucher awaiting verification
+      await loadAccount(account.accountNumber)
     } catch (e: any) {
       setFormError(e.message || "Interest payment failed. Please try again.")
     } finally {
@@ -500,6 +627,8 @@ function InterestPaymentContent() {
     setFormError("")
     setTransactions([])
     setCreditEntries([])
+    setInterestChart(null)
+    setSelectedPeriods([])
   }
 
   const isActive = account?.accountStatus === 1
@@ -615,9 +744,122 @@ function InterestPaymentContent() {
                       </div>
                     )}
 
-                    {account && isActive && interestDue <= 0 && (
+                    {account && !interestChart && (
                       <div className="rounded-lg border border-border bg-muted/50 p-3 text-sm text-muted-foreground">
-                        No interest is currently due for payment on this account.
+                        Interest payment by period is available for term deposits only.
+                      </div>
+                    )}
+
+                    {/* Older deposit without a stored chart: generate it */}
+                    {account && interestChart && !interestChart.exists && (
+                      <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/30">
+                        <p className="text-sm text-amber-800 dark:text-amber-300">
+                          Interest calculation schedule is not available for this deposit account.
+                        </p>
+                        <Button
+                          onClick={() => {
+                            setScheduleError("")
+                            setScheduleDialogOpen(true)
+                          }}
+                          className="gap-2 bg-teal-600 hover:bg-teal-700 text-white"
+                        >
+                          <CalendarClock className="h-4 w-4" />
+                          Calculate Interest Schedule
+                        </Button>
+                      </div>
+                    )}
+
+                    {/* Stored Interest Calculation Chart: select the due periods to pay */}
+                    {account && interestChart?.exists && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-sm font-medium">Interest Calculation Chart</Label>
+                          <span className="text-xs text-muted-foreground">
+                            Due on or before {formatDate(interestChart.businessDate)} can be paid
+                          </span>
+                        </div>
+                        <div className="max-h-[360px] overflow-auto rounded-lg border">
+                          <Table>
+                            <TableHeader>
+                              <TableRow className="bg-muted/50">
+                                <TableHead className="w-10">
+                                  <Checkbox
+                                    aria-label="Select all due periods"
+                                    checked={allPayableSelected}
+                                    disabled={payableRows.length === 0}
+                                    onCheckedChange={(c) => toggleAllPeriods(c === true)}
+                                  />
+                                </TableHead>
+                                <TableHead className="text-xs">Period</TableHead>
+                                <TableHead className="text-xs">Interest Period</TableHead>
+                                <TableHead className="text-xs">Due Date</TableHead>
+                                <TableHead className="text-xs text-right">Principal</TableHead>
+                                <TableHead className="text-xs text-right">Rate</TableHead>
+                                <TableHead className="text-xs text-right">Interest</TableHead>
+                                <TableHead className="text-xs">Status</TableHead>
+                                <TableHead className="text-xs">Paid Date</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {interestChart.rows.map((r) => {
+                                const inVoucher = r.status === "PENDING" && r.batchId !== null
+                                return (
+                                  <TableRow key={r.periodNo} className={r.isPayable && selectedPeriods.includes(r.periodNo) ? "bg-teal-50/50 dark:bg-teal-950/20" : ""}>
+                                    <TableCell>
+                                      <Checkbox
+                                        aria-label={`Pay period ${r.periodNo}`}
+                                        checked={r.isPayable && selectedPeriods.includes(r.periodNo)}
+                                        disabled={!r.isPayable}
+                                        onCheckedChange={(c) => togglePeriod(r.periodNo, c === true)}
+                                      />
+                                    </TableCell>
+                                    <TableCell className="text-xs">{r.periodNo}</TableCell>
+                                    <TableCell className="text-xs tabular-nums">{formatDate(r.startDate)} – {formatDate(r.endDate)}</TableCell>
+                                    <TableCell className="text-xs tabular-nums">{formatDate(r.dueDate)}</TableCell>
+                                    <TableCell className="text-xs text-right tabular-nums">{formatCurrency(r.principal)}</TableCell>
+                                    <TableCell className="text-xs text-right tabular-nums">{r.rate}%</TableCell>
+                                    <TableCell className="text-xs text-right tabular-nums font-medium">
+                                      {formatCurrency(r.interest)}
+                                      {r.paidAmount > 0 && r.status === "PENDING" && (
+                                        <span className="block text-[10px] text-muted-foreground">{formatCurrency(r.payable)} to pay</span>
+                                      )}
+                                    </TableCell>
+                                    <TableCell>
+                                      <Badge
+                                        variant="outline"
+                                        className={`text-[10px] ${
+                                          r.status === "PAID"
+                                            ? "border-teal-300 text-teal-700"
+                                            : r.status === "CANCELLED"
+                                              ? "border-gray-300 text-gray-500"
+                                              : inVoucher
+                                                ? "border-blue-300 text-blue-700"
+                                                : r.isPayable
+                                                  ? "border-amber-300 text-amber-700"
+                                                  : ""
+                                        }`}
+                                      >
+                                        {r.status === "PAID"
+                                          ? "Paid"
+                                          : r.status === "CANCELLED"
+                                            ? "Cancelled"
+                                            : inVoucher
+                                              ? `Verification · V${r.voucherNo}`
+                                              : r.isPayable
+                                                ? "Due"
+                                                : "Pending"}
+                                      </Badge>
+                                    </TableCell>
+                                    <TableCell className="text-xs tabular-nums">{r.paidDate ? formatDate(r.paidDate) : ""}</TableCell>
+                                  </TableRow>
+                                )
+                              })}
+                            </TableBody>
+                          </Table>
+                        </div>
+                        {payableRows.length === 0 && (
+                          <p className="text-xs text-muted-foreground">No interest period is due for payment yet.</p>
+                        )}
                       </div>
                     )}
 
@@ -629,7 +871,7 @@ function InterestPaymentContent() {
                       </div>
                       <div className="rounded-lg border border-teal-200 bg-teal-50 p-3 dark:border-teal-800 dark:bg-teal-950/30">
                         <p className="text-xs text-teal-700 dark:text-teal-400">Available Interest for Payment</p>
-                        <p className="mt-1 text-lg font-bold text-teal-700 dark:text-teal-400">{account ? formatCurrency(interestDue) : "---"}</p>
+                        <p className="mt-1 text-lg font-bold text-teal-700 dark:text-teal-400">{account ? formatCurrency(availableInterest) : "---"}</p>
                       </div>
                     </div>
 
@@ -655,7 +897,7 @@ function InterestPaymentContent() {
                       <div className="space-y-2">
                         <Label htmlFor="payment-amount">Interest Payment Amount (INR) *</Label>
                         <Input id="payment-amount" type="amount" value={interestDue || ""} placeholder="0.00" disabled />
-                        <p className="text-xs text-muted-foreground">Equal to the interest currently due for payment</p>
+                        <p className="text-xs text-muted-foreground">Fixed to the chart interest of the selected period(s)</p>
                       </div>
                     </div>
 
@@ -748,13 +990,13 @@ function InterestPaymentContent() {
                             {totalCredit > 0 && !creditMatchesDue && (
                               <p className="flex items-center gap-1 text-[10px] text-red-500">
                                 <AlertCircle className="h-3 w-3" />
-                                Total credit must equal interest due
+                                Total credit must equal the selected interest
                               </p>
                             )}
                             {creditMatchesDue && totalCredit > 0 && (
                               <p className="flex items-center gap-1 text-[10px] text-teal-600">
                                 <CheckCircle2 className="h-3 w-3" />
-                                Credit matches interest due
+                                Credit matches the selected interest
                               </p>
                             )}
                           </div>
@@ -997,12 +1239,16 @@ function InterestPaymentContent() {
                         </div>
                         <div>
                           <p className="text-xs text-muted-foreground">Available Interest for Payment</p>
-                          <p className="text-sm font-semibold text-teal-600">{formatCurrency(interestDue)}</p>
+                          <p className="text-sm font-semibold text-teal-600">{formatCurrency(availableInterest)}</p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-muted-foreground">Selected for This Payment</p>
+                          <p className="text-sm font-semibold">{formatCurrency(interestDue)}</p>
                         </div>
                         <div className="border-t pt-3">
                           <p className="text-xs text-muted-foreground">Interest Due After This Payment</p>
                           <p className="text-lg font-bold text-teal-600">
-                            {voucherType ? formatCurrency(0) : formatCurrency(interestDue)}
+                            {formatCurrency(sumRupees([availableInterest, -interestDue]))}
                           </p>
                         </div>
                       </div>
@@ -1189,6 +1435,82 @@ function InterestPaymentContent() {
                     )}
                   </div>
                 )}
+              </DialogContent>
+            </Dialog>
+
+            {/* Interest schedule missing: calculate it */}
+            <Dialog open={scheduleDialogOpen} onOpenChange={(open) => !isGenerating && setScheduleDialogOpen(open)}>
+              <DialogContent className="max-w-md">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2">
+                    <AlertCircle className="h-5 w-5 text-amber-600" aria-hidden="true" />
+                    Interest Schedule Not Available
+                  </DialogTitle>
+                  <DialogDescription>
+                    Interest calculation schedule is not available for this deposit account.
+                  </DialogDescription>
+                </DialogHeader>
+
+                {account && interestChart && (
+                  <div className="space-y-3 text-sm">
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-1 rounded-lg border p-3 text-xs">
+                      <span className="text-muted-foreground">Account No</span>
+                      <span className="text-right font-mono font-medium">{account.accountNumber}</span>
+                      <span className="text-muted-foreground">Deposit Amount</span>
+                      <span className="text-right font-medium tabular-nums">{formatCurrency(account.depositAmount)}</span>
+                      <span className="text-muted-foreground">Interest Rate</span>
+                      <span className="text-right font-medium tabular-nums">{account.interestRate}% p.a.</span>
+                      <span className="text-muted-foreground">Maturity</span>
+                      <span className="text-right font-medium tabular-nums">
+                        {formatCurrency(account.maturityAmount)} on {formatDate(account.maturityDate)}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="schedule-frequency" className="text-xs">Interest Payout Frequency</Label>
+                      <Select
+                        value={generateFrequency}
+                        onValueChange={setGenerateFrequency}
+                        disabled={!!account.payoutFrequency || isGenerating}
+                      >
+                        <SelectTrigger id="schedule-frequency">
+                          <SelectValue placeholder="Select payout frequency" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {interestChart.payoutOptions.map((o) => (
+                            <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-[11px] text-muted-foreground">
+                        {account.payoutFrequency
+                          ? "As recorded when the deposit was opened."
+                          : "Not recorded for this deposit — select the frequency it was opened with."}
+                      </p>
+                    </div>
+
+                    {scheduleError && (
+                      <p role="alert" className="flex items-start gap-1.5 rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-300">
+                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {scheduleError}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button variant="outline" className="bg-transparent" onClick={() => setScheduleDialogOpen(false)} disabled={isGenerating}>
+                    Close
+                  </Button>
+                  <Button
+                    onClick={handleCalculateSchedule}
+                    disabled={!generateFrequency || isGenerating}
+                    className="gap-2 bg-teal-600 hover:bg-teal-700 text-white"
+                  >
+                    {isGenerating ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarClock className="h-4 w-4" />}
+                    {isGenerating ? "Calculating..." : "Calculate Interest Schedule"}
+                  </Button>
+                </div>
               </DialogContent>
             </Dialog>
 

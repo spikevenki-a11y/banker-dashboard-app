@@ -1,6 +1,7 @@
 import "server-only"
 import type { PoolClient } from "pg"
 import { MEMBER_EDIT_SECTIONS, type MemberEditSection } from "@/lib/member-profile-validation"
+import { NOMINEE_HISTORY_SECTION, type NomineeHistoryChange } from "@/lib/member-nominee-history"
 
 // Edit Member history (table member_edit_history, scripts/076_member_edit_history.sql).
 // The PUT handler snapshots a tab's stored values before and after its UPDATE, inside
@@ -72,4 +73,37 @@ export async function recordSectionChanges(
     )
   }
   return changed.length
+}
+
+/**
+ * Edit Member → Nominees: writes one history row per nominee added / modified / removed
+ * (section 'nominees', scripts/112), all under one change_id. Changes come from
+ * diffNominees (lib/member-nominee-history.ts). Returns how many rows were written.
+ */
+export async function recordNomineeChanges(
+  client: PoolClient,
+  opts: {
+    changes: NomineeHistoryChange[]
+    branchId: string
+    membershipNo: string
+    customerCode: string
+    userId: string | null
+    userName: string | null
+  }
+): Promise<number> {
+  if (opts.changes.length === 0) return 0
+  const { rows: [{ id: changeId }] } = await client.query(`SELECT gen_random_uuid() AS id`)
+  for (const c of opts.changes) {
+    await client.query(
+      `INSERT INTO member_edit_history
+         (change_id, branch_id, membership_no, customer_code, section, field_name,
+          old_value, new_value, changed_by, changed_by_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        changeId, opts.branchId, opts.membershipNo, opts.customerCode.trim(), NOMINEE_HISTORY_SECTION,
+        c.field_name, c.old_value, c.new_value, opts.userId, opts.userName,
+      ]
+    )
+  }
+  return opts.changes.length
 }

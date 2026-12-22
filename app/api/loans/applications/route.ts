@@ -59,6 +59,11 @@ export async function GET(request: NextRequest) {
         lscheme.loan_gl_account,
         COALESCE(lscheme.appraiser_charge_allowed, false) AS appraiser_charge_allowed,
         lscheme.appraiser_charge_code,
+        -- Appraiser charge applies only to loans secured by Gold (security type 6)
+        EXISTS (SELECT 1 FROM loan_securities sec
+                 WHERE sec.loan_application_id = la.loan_application_id
+                   AND sec.branch_id = la.branch_id
+                   AND sec.security_type_id = 6) AS is_gold_security,
         m.customer_code,
         c.full_name as member_name,
         c.mobile_no,

@@ -2,6 +2,7 @@
 
 import { popup } from "@/lib/popup"
 import { formatDate } from "@/lib/date-format"
+import { calculateAge } from "@/lib/member-age"
 import { useState, useEffect, useCallback } from "react"
 import { useAuth } from "@/lib/auth-context"
 import { useRouter, useSearchParams } from "next/navigation"
@@ -9,7 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tabs, TabsContent } from "@/components/ui/tabs"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
@@ -24,7 +25,7 @@ import {
 import {
   Camera, PenTool, ArrowLeft, ArrowUpCircle, Search, User, MapPin,
   ShieldCheck, Building2, CheckCircle2, AlertCircle, AlertTriangle, Pencil, Phone, Users,
-  Check, Copy, Eye, X,
+  Check, Copy, Eye, X, ChevronLeft, ChevronRight, Hash,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { customerDocumentUrl, useCustomerDocuments } from "@/components/customer-photo-signature"
@@ -135,30 +136,30 @@ function NomineeProvidedQuestion({
   )
 }
 
-function FieldGroup({ title, icon: Icon, children }: { title: string; icon?: React.ElementType; children: React.ReactNode }) {
+// Section title with a rule — same look as View Member (FormSection). `icon` is accepted
+// for the existing call sites but not drawn, as on View Member.
+function FieldGroup({ title, children }: { title: string; icon?: React.ElementType; children: React.ReactNode }) {
   return (
-    <div className="space-y-4">
+    <section className="space-y-4">
       <div className="flex items-center gap-3">
-        {Icon && <Icon className="h-3.5 w-3.5 text-amber-500" />}
-        <span className="text-xs font-semibold uppercase tracking-widest text-muted-foreground/70">
-          {title}
-        </span>
-        <div className="flex-1 h-px bg-border" />
+        <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground/80">{title}</h3>
+        <div className="h-px flex-1 bg-border" />
       </div>
       {children}
-    </div>
+    </section>
   )
 }
 
 function FormRow({ children, cols = 4 }: { children: React.ReactNode; cols?: number }) {
+  // Same grid as View Member (FormGrid)
   const colMap: Record<number, string> = {
-    2: "grid-cols-1 sm:grid-cols-2",
-    3: "grid-cols-1 sm:grid-cols-3",
-    4: "grid-cols-2 sm:grid-cols-4",
-    5: "grid-cols-2 sm:grid-cols-5",
+    2: "sm:grid-cols-2",
+    3: "sm:grid-cols-2 lg:grid-cols-3",
+    4: "sm:grid-cols-2 lg:grid-cols-4",
+    5: "sm:grid-cols-2 lg:grid-cols-5",
   }
   return (
-    <div className={`grid gap-4 ${colMap[cols] ?? colMap[4]}`}>
+    <div className={`grid grid-cols-1 gap-x-6 gap-y-4 ${colMap[cols] ?? colMap[4]}`}>
       {children}
     </div>
   )
@@ -227,10 +228,15 @@ function maskAadhaar(aadhaar?: string | null) {
   return digits.length >= 4 ? `XXXX XXXX ${digits.slice(-4)}` : ""
 }
 
-/** Snapshot of the member just created, for the success popup (the form is reset after saving). */
+/**
+ * The member just created, for the success popup: loaded from the saved record
+ * (GET /api/members/profile); the form's values only if that lookup fails.
+ */
 type CreatedMember = {
   membershipNo: string
   name: string
+  /** membership status from the record; "" when it couldn't be loaded */
+  status: string
   fatherOrSpouse: string
   dob: string
   mobile: string
@@ -245,6 +251,26 @@ function SuccessField({ label, value }: { label: string; value: React.ReactNode 
     </div>
   )
 }
+
+// Small grey chip under the member name — same as View Member's header chips
+function HeaderChip({
+  icon: Icon, mono, children,
+}: { icon?: React.ComponentType<{ className?: string }>; mono?: boolean; children: React.ReactNode }) {
+  return (
+    <span className={`inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-2.5 py-1 text-xs font-medium text-foreground ${mono ? "font-mono" : ""}`}>
+      {Icon && <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+      <span className="truncate">{children}</span>
+    </span>
+  )
+}
+
+// Tabs shown as steps, same as View Member
+const ENROLL_STEPS = [
+  { key: "personal", label: "Personal Details", icon: User },
+  { key: "address", label: "Address", icon: MapPin },
+  { key: "kyc", label: "KYC Details", icon: ShieldCheck },
+  { key: "nominees", label: "Nominees", icon: Users },
+] as const
 
 function UploadZone({
   preview, icon: Icon, label, sublabel, onChange,
@@ -320,6 +346,7 @@ export default function EnrollMemberPage() {
   // Create Member was pressed: show the Nominees tab's errors
   const [nomineeErrorsShown, setNomineeErrorsShown] = useState(false)
   const [activeTab, setActiveTab] = useState("personal")
+  const stepIndex = Math.max(0, ENROLL_STEPS.findIndex((s) => s.key === activeTab))
   const [businessDate, setBusinessDate] = useState<string>("")
   // Membership types this branch may enroll (hierarchy level 2 → Nominal Member only).
   // Until loaded the existing options are shown; the API enforces the rule regardless.
@@ -515,15 +542,42 @@ export default function EnrollMemberPage() {
         return
       }
       if (!res.ok) throw new Error(data.error)
+      const membershipNo = String(data?.membership_no ?? "").trim()
+      // No member number back → don't show the success popup
+      if (!data?.success || !membershipNo) throw new Error(data?.error || "No member number was returned")
 
-      setCreatedMember({
-        membershipNo: String(data.membership_no ?? ""),
+      // Popup details from the saved record. The member is already created, so a failed
+      // lookup only falls back to the form's values — it is never reported as a failure.
+      const fromForm: CreatedMember = {
+        membershipNo,
         name: newMember.full_name,
+        status: "",
         fatherOrSpouse: newMember.father_name || String(newMember.spouseName ?? newMember.spouse_name ?? ""),
         dob: newMember.date_of_birth || newMember.dob || "",
         mobile: newMember.phone,
         aadhaar: newMember.aadhaar_no,
-      })
+      }
+      let created = fromForm
+      try {
+        const pr = await fetch(`/api/members/profile?membership_no=${encodeURIComponent(membershipNo)}`, { credentials: "include" })
+        const pd = await pr.json().catch(() => null)
+        const p = pr.ok && pd?.found ? pd.profile : null
+        if (p) {
+          created = {
+            membershipNo: String(p.membership_no ?? membershipNo),
+            name: String(p.full_name ?? "").trim() || fromForm.name,
+            status: String(p.status ?? "").trim().toUpperCase(),
+            fatherOrSpouse: String(p.father_name ?? "").trim() || String(p.spouse_name ?? "").trim() || fromForm.fatherOrSpouse,
+            dob: p.date_of_birth || fromForm.dob,
+            mobile: String(p.mobile_no ?? "").trim() || fromForm.mobile,
+            aadhaar: String(p.aadhaar_no ?? "").trim() || fromForm.aadhaar,
+          }
+        }
+      } catch {
+        /* keep the form's values */
+      }
+
+      setCreatedMember(created)
       setMemberNoCopied(false)
       setIsSuccessDialogOpen(true)
 
@@ -563,16 +617,17 @@ export default function EnrollMemberPage() {
 
   return (
     <DashboardWrapper>
-      <div className="flex flex-col gap-5 max-w-5xl mx-auto">
+      <div className="mx-auto max-w-7xl space-y-6">
 
-        {/* ── Page header ── */}
-        <div className="flex items-start gap-3">
-          <Button variant="ghost" size="icon" onClick={() => router.push("/members")} className="mt-0.5 shrink-0">
+        {/* ── Page header (same as View Member) ── */}
+        <div className="flex items-center gap-4">
+          <Button variant="ghost" size="icon" onClick={() => router.push("/members")}>
             <ArrowLeft className="h-5 w-5" />
+            <span className="sr-only">Back to members</span>
           </Button>
-          <div className="flex-1 min-w-0">
-            <h1 className="text-2xl font-bold tracking-tight leading-tight"> Register a new Membership details</h1>
-            <p className="text-sm text-muted-foreground mt-0.5">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">Register a new Membership details</h1>
+            <p className="text-sm text-muted-foreground">
               Search by Aadhaar to enroll an existing customer as a member
             </p>
           </div>
@@ -582,7 +637,7 @@ export default function EnrollMemberPage() {
         <Card>
           <CardHeader className="">
             <CardTitle className="flex items-center gap-2 text-base">
-              <Search className="h-4 w-4 text-amber-500" />
+              <Search className="h-4 w-4" />
               Customer Lookup
             </CardTitle>
           </CardHeader>
@@ -617,12 +672,10 @@ export default function EnrollMemberPage() {
                   <Button
                     onClick={handleAadhaarSearch}
                     disabled={isSearching || newMember.aadhaar_no.length !== 12}
-                    className="shrink-0 gap-1.5 bg-amber-600 hover:bg-amber-700 text-white"
+                    className="shrink-0 gap-2"
                   >
-                    {isSearching
-                      ? <><span className="h-3.5 w-3.5 rounded-full border-2 border-white/30 border-t-white animate-spin" /> Searching…</>
-                      : <><Search className="h-3.5 w-3.5" /> Search</>
-                    }
+                    <Search className="h-4 w-4" />
+                    {isSearching ? "Searching..." : "Search"}
                   </Button>
                 </div>
               </Field>
@@ -631,14 +684,17 @@ export default function EnrollMemberPage() {
         </Card>
 
         {/* ── Member snapshot ── */}
-        <Card className="overflow-hidden">
-          <div className="h-1.5 w-full bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600" />
-          <CardContent className="">
-            <div className="flex flex-col grid gap-5 sm:flex-row sm:items-start sm:gap-6 lg:grid-cols-3">
-
-
+        <Card>
+          <CardContent className="py-5">
+            <div className="flex flex-col gap-5 md:flex-row md:items-center md:gap-6">
+              <div className="flex min-w-0 flex-1 items-start gap-5">
+              {/* Initial of the member's name, as on View Member */}
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-amber-50 text-2xl font-semibold text-amber-600">
+                {newMember.full_name.trim().charAt(0).toUpperCase() || <User className="h-7 w-7" />}
+              </div>
+              <div className="min-w-0 flex-1">
               {/* Identity fields */}
-              <div className="flex-1 grid grid-cols-2 col-span-2 gap-4 sm:grid-cols-2 lg:grid-cols-2">
+              <div className="grid max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
                 <Field id="customer_type" label="Customer Type">
                   <Select
                     value={newMember.customer_type}
@@ -695,9 +751,18 @@ export default function EnrollMemberPage() {
                   />
                 </Field>
               </div>
-              
-              {/* Upload zones */}
-              <div className="flex justify-end gap-5 sm:gap-4 shrink-0 space-y-2 col-span-1">
+              {(newMember.customer_code || newMember.aadhaar_no.length === 12 || newMember.phone) && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {newMember.customer_code && <HeaderChip icon={Hash} mono>{String(newMember.customer_code).trim()}</HeaderChip>}
+                  {newMember.aadhaar_no.length === 12 && <HeaderChip icon={ShieldCheck} mono>{maskAadhaar(newMember.aadhaar_no)}</HeaderChip>}
+                  {newMember.phone && <HeaderChip icon={Phone} mono>{newMember.phone}</HeaderChip>}
+                </div>
+              )}
+              </div>
+              </div>
+
+              {/* Photo & Signature, as on View Member */}
+              <div className="flex shrink-0 flex-wrap items-end gap-4 border-t pt-4 md:border-t-0 md:border-l md:pl-6 md:pt-0">
                 <UploadZone
                   preview={photoPreview || storedPhotoUrl}
                   icon={Camera}
@@ -717,30 +782,62 @@ export default function EnrollMemberPage() {
           </CardContent>
         </Card>
 
-        {/* ── Tabs ── */}
+        {/* ── Tabs as steps (same as View Member) ── */}
+        <nav aria-label="Membership details" className="overflow-x-auto px-1">
+          <div className="flex min-w-max items-center md:min-w-0">
+            {ENROLL_STEPS.map((step, i) => {
+              const active = activeTab === step.key
+              const needsAttention =
+                step.key === "nominees" && nomineeErrorsShown && !!enrollNomineeBlocker(nomineeProvided, nominees)
+              return (
+                <div key={step.key} className="flex flex-1 items-center last:flex-none">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(step.key)}
+                    aria-current={active ? "step" : undefined}
+                    className="group flex shrink-0 items-center gap-2.5 rounded-md py-1 pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
+                        active
+                          ? "border-amber-500 bg-amber-50 text-amber-600"
+                          : "border-muted-foreground/25 bg-background text-muted-foreground group-hover:border-amber-300"
+                      }`}
+                    >
+                      <step.icon className="h-4 w-4" />
+                    </span>
+                    <span
+                      className={`whitespace-nowrap text-sm ${
+                        active ? "font-semibold text-foreground" : "font-medium text-muted-foreground group-hover:text-foreground"
+                      }`}
+                    >
+                      {step.label}
+                    </span>
+                    {step.key === "nominees" && nomineeProvided === "YES" && nominees.length > 0 && (
+                      <span className="rounded-full bg-muted px-1.5 text-[10px] font-semibold tabular-nums text-muted-foreground">
+                        {nominees.length}
+                      </span>
+                    )}
+                    {needsAttention && (
+                      <span
+                        className="rounded-full bg-destructive/10 px-1.5 text-[10px] font-semibold text-destructive"
+                        title="Needs attention"
+                      >
+                        !
+                      </span>
+                    )}
+                  </button>
+                  {i < ENROLL_STEPS.length - 1 && <div className="mx-3 h-px min-w-6 flex-1 bg-border" />}
+                </div>
+              )
+            })}
+          </div>
+        </nav>
+
+        {/* ── Tab content ── */}
         <Card>
           <CardContent className="p-0">
             <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-              <div className="border-b px-6 pt-5">
-                <TabsList className="mb-5 grid h-auto w-full max-w-2xl grid-cols-2 sm:grid-cols-4">
-                  <TabsTrigger value="personal" className="gap-1.5 data-[state=active]:text-amber-700">
-                    <User className="h-3.5 w-3.5" /> Personal Details
-                  </TabsTrigger>
-                  <TabsTrigger value="address" className="gap-1.5 data-[state=active]:text-amber-700">
-                    <MapPin className="h-3.5 w-3.5" /> Address
-                  </TabsTrigger>
-                  <TabsTrigger value="kyc" className="gap-1.5 data-[state=active]:text-amber-700">
-                    <ShieldCheck className="h-3.5 w-3.5" /> KYC Details
-                  </TabsTrigger>
-                  <TabsTrigger value="nominees" className="gap-1.5 data-[state=active]:text-amber-700">
-                    <Users className="h-3.5 w-3.5" /> Nominees
-                    {nomineeProvided === "YES" && nominees.length > 0 && <span className="text-xs tabular-nums">({nominees.length})</span>}
-                    {nomineeErrorsShown && enrollNomineeBlocker(nomineeProvided, nominees) && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-red-500" aria-label="Needs attention" />
-                    )}
-                  </TabsTrigger>
-                </TabsList>
-              </div>
 
               {/* PERSONAL DETAILS TAB */}
               <TabsContent value="personal" className="p-6 space-y-8 mt-0">
@@ -1002,29 +1099,49 @@ export default function EnrollMemberPage() {
                 </FieldGroup>
               </TabsContent>
             </Tabs>
+
+            {/* ── Footer actions (same bar as View Member → Edit) ── */}
+            <div className="flex flex-col gap-3 rounded-b-xl border-t bg-muted/20 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setActiveTab(ENROLL_STEPS[Math.max(0, stepIndex - 1)].key)}
+                disabled={isSubmitting || stepIndex <= 0}
+                className="gap-1 self-start sm:self-auto"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                Previous
+              </Button>
+              <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setActiveTab(ENROLL_STEPS[Math.min(ENROLL_STEPS.length - 1, stepIndex + 1)].key)}
+                  disabled={isSubmitting || stepIndex >= ENROLL_STEPS.length - 1}
+                  className="gap-1"
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+                <Button variant="outline" onClick={() => router.push("/members")} disabled={isSubmitting}>
+                  Cancel
+                </Button>
+                <Button
+                  onClick={handleEnrollMember}
+                  disabled={isSubmitting || memberFieldsReadOnly || !newMember.full_name}
+                  className="min-w-[150px] gap-2"
+                >
+                  {isSubmitting ? (
+                    <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current/30 border-t-current" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  {isSubmitting ? "Creating..." : "Create Member"}
+                </Button>
+              </div>
+            </div>
           </CardContent>
         </Card>
-
-        {/* ── Footer actions ── */}
-        <div className="flex items-center justify-end gap-3 pb-6">
-          <Button
-            variant="outline"
-            onClick={() => router.push("/members")}
-            disabled={isSubmitting}
-          >
-            Cancel
-          </Button>
-          <Button
-            onClick={handleEnrollMember}
-            disabled={isSubmitting || memberFieldsReadOnly || !newMember.full_name}
-            className="gap-2 bg-amber-600 hover:bg-amber-700 text-white min-w-[150px]"
-          >
-            {isSubmitting
-              ? <><span className="h-3.5 w-3.5 rounded-full border-2 border-white/30 border-t-white animate-spin" /> Creating…</>
-              : "Create Member"
-            }
-          </Button>
-        </div>
       </div>
 
       {/* Existing memberships in other branches */}
@@ -1172,7 +1289,7 @@ export default function EnrollMemberPage() {
           <div className="flex items-center justify-between gap-4 rounded-xl border border-orange-200 bg-orange-50 px-5 py-4">
             <div className="min-w-0">
               <p className="text-xs font-semibold uppercase tracking-wider text-orange-800">Member No</p>
-              <p className="mt-1 truncate font-mono text-2xl font-bold tracking-wide text-foreground sm:text-3xl">
+              <p className="mt-1 break-all font-mono text-2xl font-bold tracking-wide text-foreground sm:text-3xl">
                 {createdMember?.membershipNo}
               </p>
             </div>
@@ -1207,9 +1324,15 @@ export default function EnrollMemberPage() {
                 value={
                   <span className="flex items-center gap-3">
                     <span className="truncate">{createdMember?.name || "-"}</span>
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tracking-wide text-emerald-700">
-                      ACTIVE
-                    </span>
+                    {createdMember?.status && (
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold tracking-wide ${
+                          createdMember.status === "ACTIVE" ? "bg-emerald-50 text-emerald-700" : "bg-muted text-muted-foreground"
+                        }`}
+                      >
+                        {createdMember.status}
+                      </span>
+                    )}
                   </span>
                 }
               />
@@ -1219,7 +1342,11 @@ export default function EnrollMemberPage() {
                   label="Date of Birth / Age"
                   value={
                     createdMember?.dob
-                      ? `${formatDate(createdMember.dob)}${ageFrom(createdMember.dob) ? ` · ${ageFrom(createdMember.dob)} yrs` : ""}`
+                      ? (() => {
+                          // age as on the business date, from the YYYY-MM-DD date (no timezone shift)
+                          const age = calculateAge(createdMember.dob, businessDate || new Date())
+                          return `${formatDate(createdMember.dob)}${age !== null && age >= 0 ? ` · ${age} yrs` : ""}`
+                        })()
                       : "-"
                   }
                 />

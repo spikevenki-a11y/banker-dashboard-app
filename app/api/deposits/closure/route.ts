@@ -5,6 +5,8 @@ import { hasPendingSavingsClosure, PENDING_CLOSURE_MESSAGE } from "@/lib/savings
 import { checkDayEndRestriction } from "@/lib/dayend-check"
 import { openGlVoucher, lockOpenTransferBatch, insertGlLine, type GlVoucherType } from "@/lib/gl-voucher"
 import { formatCurrency } from "@/lib/number-format"
+import { closureBlockReason } from "@/lib/fd-interest-schedule"
+import { readSchedule } from "@/lib/fd-interest-schedule-db"
 
 
 // Premature closure rule of the interest policy a deposit was opened under:
@@ -282,6 +284,14 @@ export async function POST(request: NextRequest) {
     if (account.accountstatus !== 1 && account.accountstatus !== 2 && account.accountstatus !== 5) {
       await client.query("ROLLBACK")
       return NextResponse.json({ error: "Account is already closed. Only active or matured accounts can be closed." }, { status: 400 })
+    }
+
+    // Interest Calculation Chart: interest due must be paid (and verified) before closing.
+    // Periods not yet due are cancelled when this closure is verified.
+    const chartBlock = closureBlockReason(await readSchedule(client, branchId, account.accountnumber, { lock: true }), String(businessDate))
+    if (chartBlock) {
+      await client.query("ROLLBACK")
+      return NextResponse.json({ error: chartBlock }, { status: 409 })
     }
 
     // Deposit opened under an interest policy: its premature closure rules apply

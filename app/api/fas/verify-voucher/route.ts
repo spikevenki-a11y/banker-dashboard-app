@@ -5,6 +5,7 @@ import { getSession } from "@/lib/auth/session"
 import { applyApprovedShareTransactions } from "@/lib/share-balance"
 import { closeSavingsAccountsForApprovedBatch } from "@/lib/savings-closure"
 import { postLoanCollectionsForBatch, rejectLoanCollectionsForBatch } from "@/lib/loan-collection-posting"
+import { releaseScheduleOnReject, settleScheduleOnApprove } from "@/lib/fd-interest-schedule-db"
 
 export async function POST(req: Request) {
   const u = await getSession()
@@ -150,6 +151,10 @@ export async function POST(req: Request) {
           }
         }
       }
+
+      // ── 6b. Term deposit interest chart: periods paid by this voucher → PAID; a verified
+      //        closure cancels the deposit's periods not yet paid
+      await settleScheduleOnApprove(client, { branchId: u.branch, batchId: batch.batch_id })
 
       // ── 7. Loan collections: PENDING → POSTED, applied to the repayment schedule and
       //       the loan application now (not when they were saved). Throws → rollback.
@@ -316,6 +321,9 @@ export async function POST(req: Request) {
       // deposit_account balance/status changes (DEPOSIT credit, CLOSURE) are deferred
       // until APPROVE, so nothing to reverse there. RD installment marking and
       // interest due/paid tracking, however, are applied at posting time — undo them.
+      // Interest chart periods this voucher paid are unpaid again
+      const chartPayoutAccounts = await releaseScheduleOnReject(client, { branchId: u.branch, batchId: batch.batch_id })
+
       const { rows: depTxnsToReject } = await client.query(
         `SELECT accountnumber, transaction_type, voucher_no, debit_amount
          FROM deposit_transactions
@@ -349,6 +357,14 @@ export async function POST(req: Request) {
               [reversedInstallments.length, String(reversedInstallments.length), txn.accountnumber]
             )
           }
+        } else if (txn.transaction_type === "INTEREST_PAYOUT" && chartPayoutAccounts.has(String(txn.accountnumber))) {
+          // Interest chart payment: it never used "interest due"; only undo interest paid
+          await client.query(
+            `UPDATE deposit_account
+             SET interestpaidamount = GREATEST(COALESCE(interestpaidamount, 0) - $1, 0)
+             WHERE accountnumber = $2 AND branch_id = $3`,
+            [txn.debit_amount, txn.accountnumber, u.branch]
+          )
         } else if (txn.transaction_type === "INTEREST_PAYOUT") {
           // Restore the interest due/paid amounts this voucher moved
           await client.query(

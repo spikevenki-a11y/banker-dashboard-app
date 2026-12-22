@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { activatePendingDepositAccount } from "@/lib/deposit-account-status"
+import { releaseScheduleOnReject, settleScheduleOnApprove } from "@/lib/fd-interest-schedule-db"
 import { PoolClient } from "pg"
 import { getSession } from "@/lib/auth/session"
 import { applyApprovedShareTransactions } from "@/lib/share-balance"
@@ -126,6 +127,10 @@ async function processBatch(
         }
       }
     }
+
+    // 4b. Term deposit interest chart: periods paid by this voucher → PAID; a verified
+    //     closure cancels the deposit's periods not yet paid
+    await settleScheduleOnApprove(client, { branchId, batchId: batch.batch_id })
 
     // 5. Loan collections: PENDING → POSTED, applied to the repayment schedule and the loan
     //    application now — the same step as single verify. Throws → this batch rolls back.
@@ -254,6 +259,9 @@ async function processBatch(
     }
 
     // 7. Deposit transactions → REJECTED, reverse eager side-effects (RD installments, interest)
+    // Interest chart periods this voucher paid are unpaid again
+    const chartPayoutAccounts = await releaseScheduleOnReject(client, { branchId, batchId: batch.batch_id })
+
     const { rows: depTxnsToReject } = await client.query(
       `SELECT accountnumber, transaction_type, voucher_no, debit_amount
        FROM deposit_transactions
@@ -284,6 +292,14 @@ async function processBatch(
             [reversedInstallments.length, String(reversedInstallments.length), txn.accountnumber]
           )
         }
+      } else if (txn.transaction_type === "INTEREST_PAYOUT" && chartPayoutAccounts.has(String(txn.accountnumber))) {
+        // Interest chart payment: it never used "interest due"; only undo interest paid
+        await client.query(
+          `UPDATE deposit_account
+           SET interestpaidamount = GREATEST(COALESCE(interestpaidamount, 0) - $1, 0)
+           WHERE accountnumber = $2 AND branch_id = $3`,
+          [txn.debit_amount, txn.accountnumber, branchId]
+        )
       } else if (txn.transaction_type === "INTEREST_PAYOUT") {
         await client.query(
           `UPDATE deposit_account

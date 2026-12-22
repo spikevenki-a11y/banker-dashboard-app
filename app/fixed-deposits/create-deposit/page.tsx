@@ -29,7 +29,8 @@ import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { NomineeEditor, nomineeTotals, type NomineeEntry } from "@/components/nominee-editor"
 import { MemberSummaryCard } from "@/components/member-summary-card"
 import { DEPOSIT_SCHEME_CATEGORIES, findCategory } from "@/lib/deposit-scheme-categories"
-import { computeTermMaturity, periodInterest, labelOf, COMPOUNDING_FREQUENCIES, INTEREST_ROUNDING, type AppliedPolicy } from "@/lib/fd-interest-policy"
+import { computeTermMaturity, labelOf, COMPOUNDING_FREQUENCIES, INTEREST_ROUNDING, type AppliedPolicy } from "@/lib/fd-interest-policy"
+import { buildInterestChart, payoutFrequencyOptions as getPayoutFrequencyOptions, type InterestChart } from "@/lib/fd-interest-chart"
 import { formatCurrency } from "@/lib/number-format"
 import { reportLogoImgHtml } from "@/lib/print/report-logo"
 
@@ -433,72 +434,40 @@ const getLogindate = async () => {
   // DD-MM-YYYY (shared helper: plain dates are not shifted by the timezone)
   const formatDate = (date) => formatDisplayDate(date, "");
 
-  // Breaks the deposit term into payout intervals (per the selected Payout Frequency)
-  // and computes the simple-interest amount payable at each interval, using real
-  // calendar days per interval rather than a flat 30-day assumption.
-  const getInterestPayableSeries = () => {
-    const amt = Number(depositAmount) || 0
-    const months = Number(periodMonths) || 0
-    const days = Number(periodDays) || 0
-    const rate = Number(rateOfInterest) || 0
-
-    if (amt <= 0 || rate <= 0 || (months <= 0 && days <= 0)) return []
-
-    const base = openingDate ? new Date(openingDate) : new Date()
-    const start = new Date(base)
-    const { endDate: end } = getPeriodEndInfo(months, days)
-
-    const stepMonths: Record<string, number> = { MONTHLY: 1, QUARTERLY: 3, HALF_YEARLY: 6 }
-    const step = stepMonths[interestPayoutFrequency]
-
-    // ON_MATURITY (or an unrecognized value) pays out once, at the end of the term
-    const boundaries: Date[] = [new Date(start)]
-    if (!step) {
-      boundaries.push(new Date(end))
-    } else {
-      let cursor = new Date(start)
-      while (true) {
-        const next = new Date(cursor)
-        next.setMonth(next.getMonth() + step)
-        if (next >= end) {
-          boundaries.push(new Date(end))
-          break
-        }
-        boundaries.push(next)
-        cursor = next
-      }
-    }
-
-    return boundaries.slice(1).map((periodEnd, idx) => {
-      const periodStart = boundaries[idx]
-      const periodDaysCount = Math.round((periodEnd.getTime() - periodStart.getTime()) / (1000 * 60 * 60 * 24))
-      // Policy deposits: paid at maturity, the chart shows the same interest as the maturity
-      // calculation; periodic payouts are rounded by the policy's Interest Rounding Method
-      const interestPayable = appliedPolicy
-        ? (!step && maturityCalc ? maturityCalc.interest : periodInterest(amt, rate, periodDaysCount, appliedPolicy.interest_rounding))
-        : Math.round((amt * rate * periodDaysCount) / (365 * 100))
-      return {
-        period: `Period ${idx + 1}`,
-        date: periodEnd.toISOString().split("T")[0],
-        dateLabel: formatDate(periodEnd),
-        days: periodDaysCount,
-        interestPayable,
-      }
-    })
-  }
-
   const maturityCalc = depositType === "TERM" ? calculateMaturity() : null
-  const interestPayableSeries = depositType === "TERM" && maturityCalc ? getInterestPayableSeries() : []
 
-  // Prints the Interest Payable Chart as a clean, standalone page (no popup controls).
+  // Interest Calculation Chart: period-wise breakdown of the interest the system stores for
+  // this deposit, worked out by the same rules as open-account (lib/fd-interest-chart).
+  // Recomputed on every render, so it follows amount, rate, tenure and payout frequency.
+  const interestChart: InterestChart | null =
+    depositType === "TERM" && maturityCalc && openingDate
+      ? buildInterestChart({
+          principal: Number(depositAmount) || 0,
+          annualRate: Number(rateOfInterest) || 0,
+          openDate: openingDate,
+          months: Number(periodMonths) || 0,
+          days: Number(periodDays) || 0,
+          payoutFrequency: interestPayoutFrequency,
+          policy: appliedPolicy,
+        })
+      : null
+  const payoutFreqLabel = interestPayoutFrequency.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
+  const interestChartDescription = !interestChart
+    ? ""
+    : interestChart.kind === "COMPOUNDED"
+      ? `Interest compounded ${labelOf(COMPOUNDING_FREQUENCIES, interestChart.compounding).toLowerCase()} and paid with the principal at maturity. Interest Rounding (${labelOf(INTEREST_ROUNDING, appliedPolicy?.interest_rounding)}) is applied once, to the total.`
+      : interestChart.kind === "PERIODIC"
+        ? `Simple interest paid ${payoutFreqLabel.toLowerCase()}; the last period carries the rounding difference so the total matches the deposit's interest.`
+        : "Simple interest, paid in full with the principal at maturity."
+
+  // Prints the Interest Calculation Chart as a clean, standalone page (no popup controls).
   // Rendered into a hidden iframe so the app layout and dialog never appear in print.
   const handlePrintInterestChart = () => {
-    if (interestPayableSeries.length === 0) return
+    if (!interestChart) return
     const esc = (v: unknown) =>
       String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!)
     const inr = (n: number) => formatCurrency(n)
-    const total = interestPayableSeries.reduce((sum, p) => sum + p.interestPayable, 0)
-    const freqLabel = interestPayoutFrequency.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
+    const freqLabel = payoutFreqLabel
     const period = [
       Number(periodMonths) > 0 ? `${Number(periodMonths)} month${Number(periodMonths) === 1 ? "" : "s"}` : "",
       Number(periodDays) > 0 ? `${Number(periodDays)} day${Number(periodDays) === 1 ? "" : "s"}` : "",
@@ -514,20 +483,19 @@ const getLogindate = async () => {
       ["Opening Date", openingDate ? formatDisplayDate(openingDate) : "---"],
       ["Maturity Date", maturityCalc?.maturityDate ? formatDate(maturityCalc.maturityDate) : "---"],
       ["Payout Frequency", freqLabel],
-      ["Maturity Amount", maturityCalc ? inr(maturityCalc.maturityAmount) : "---"],
+      ["Total Interest", inr(interestChart.totalInterest)],
+      ["Interest Paid Before Maturity", inr(interestChart.interestPaidBeforeMaturity)],
+      ["Maturity Amount Payable", inr(interestChart.maturityAmountPayable)],
     ]
 
-    const rows =
-      interestPayableSeries.length > 1
-        ? interestPayableSeries
-            .map(
-              (p) =>
-                `<tr><td>${esc(p.period)}</td><td>${esc(p.dateLabel)}</td><td class="num">${esc(p.days)}</td><td class="num">${esc(inr(p.interestPayable))}</td></tr>`
-            )
-            .join("")
-        : `<tr><td>At Maturity</td><td>${esc(interestPayableSeries[0].dateLabel)}</td><td class="num">${esc(interestPayableSeries[0].days ?? "")}</td><td class="num">${esc(inr(interestPayableSeries[0].interestPayable))}</td></tr>`
+    const rows = interestChart.rows
+      .map(
+        (r) =>
+          `<tr><td>${esc(r.period)}</td><td>${esc(formatDate(r.fromDate))} – ${esc(formatDate(r.toDate))}</td><td class="num">${esc(r.days)}</td><td class="num">${esc(inr(r.openingAmount))}</td><td class="num">${esc(r.rate)}%</td><td class="num">${esc(inr(r.interest))}</td><td class="num">${esc(inr(r.cumulativeInterest))}</td></tr>`
+      )
+      .join("")
 
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Interest Payable Chart</title>
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Interest Calculation Chart</title>
 <style>
   @page { size: A4 portrait; margin: 14mm; }
   * { box-sizing: border-box; }
@@ -549,18 +517,14 @@ const getLogindate = async () => {
   .foot { margin-top: 12px; color: #777; font-size: 10px; }
 </style></head><body>
 <div class="rpt-head"><div>
-<h1>Interest Payable Chart</h1>
-<p class="sub">${esc(
-      interestPayableSeries.length > 1
-        ? `Interest payable at each ${freqLabel.toLowerCase()} payout across the deposit term.`
-        : "Interest is paid out once, in full, at maturity."
-    )}</p>
+<h1>Interest Calculation Chart</h1>
+<p class="sub">${esc(interestChartDescription)}</p>
 </div>${reportLogoImgHtml()}</div>
 <div class="details">${details.map(([k, v]) => `<div><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join("")}</div>
 <table>
-  <thead><tr><th>Payout Period</th><th>Payout Date</th><th class="num">Days</th><th class="num">Interest Payable</th></tr></thead>
+  <thead><tr><th>Period</th><th>From – To</th><th class="num">Days</th><th class="num">Opening Amount</th><th class="num">Rate</th><th class="num">Interest</th><th class="num">Cumulative Interest</th></tr></thead>
   <tbody>${rows}</tbody>
-  <tfoot><tr><td colspan="3">Total Interest Payable</td><td class="num">${esc(inr(total))}</td></tr></tfoot>
+  <tfoot><tr><td colspan="5">Total Interest</td><td class="num">${esc(inr(interestChart.totalInterest))}</td><td></td></tr></tfoot>
 </table>
 <p class="foot">Printed on ${esc(formatDate(new Date()))}. Figures are indicative until the deposit is created.</p>
 </body></html>`
@@ -595,25 +559,7 @@ const getLogindate = async () => {
   const periodUnit = selectedScheme?.period_unit || "MONTHS"
 
   // Payout Frequency options depend on period_unit and, for MONTHS, on the selected term
-  const getPayoutFrequencyOptions = (): { value: string; label: string }[] => {
-    if (periodUnit === "DAYS") {
-      return [{ value: "ON_MATURITY", label: "On Maturity" }]
-    }
-    const months = Number(periodMonths) || 0
-    if (months > 0 && months % 3 === 0) {
-      return [
-        { value: "HALF_YEARLY", label: "Half Yearly" },
-        { value: "QUARTERLY", label: "Quarterly" },
-        { value: "MONTHLY", label: "Monthly" },
-        { value: "ON_MATURITY", label: "On Maturity" },
-      ]
-    }
-    return [
-      { value: "MONTHLY", label: "Monthly" },
-      { value: "ON_MATURITY", label: "On Maturity" },
-    ]
-  }
-  const payoutFrequencyOptions = getPayoutFrequencyOptions()
+  const payoutFrequencyOptions = getPayoutFrequencyOptions(periodUnit, Number(periodMonths) || 0)
 
   // Reset the selected Payout Frequency if it is no longer valid for the current period_unit/term
   useEffect(() => {
@@ -1647,7 +1593,7 @@ const getLogindate = async () => {
                             className="h-7 gap-1.5 text-xs bg-transparent"
                           >
                             <BarChart3 className="h-3.5 w-3.5" />
-                            Interest Payable Chart
+                            View Interest Chart
                           </Button>
                         )}
                       </div>
@@ -1754,113 +1700,126 @@ const getLogindate = async () => {
               </div>
             </div>
 
-            {/* Interest Payable Chart Dialog */}
+            {/* Interest Calculation Chart Dialog */}
             <Dialog open={interestChartOpen} onOpenChange={setInterestChartOpen}>
-              <DialogContent className="max-w-2xl max-h-[85vh] overflow-hidden flex flex-col">
+              <DialogContent className="max-w-4xl max-h-[85vh] overflow-hidden flex flex-col">
                 <DialogHeader>
                   <DialogTitle className="flex items-center gap-2 text-teal-700 text-lg">
-                    <BarChart3 className="h-5 w-5" />
-                    Interest Payable Chart
+                    <BarChart3 className="h-5 w-5" aria-hidden="true" />
+                    Interest Calculation Chart
                   </DialogTitle>
                   <DialogDescription>
-                    {interestPayableSeries.length > 1
-                      ? `Interest payable at each ${interestPayoutFrequency.replace("_", " ").toLowerCase()} payout across the deposit term.`
-                      : "Interest is paid out once, in full, at maturity."}
+                    {interestChart
+                      ? interestChartDescription
+                      : "Enter deposit amount, interest rate, and period to see the interest calculation."}
                   </DialogDescription>
                 </DialogHeader>
 
                 <div className="flex-1 overflow-y-auto space-y-4 py-2">
-                  {interestPayableSeries.length > 1 ? (
+                  {interestChart ? (
                     <>
-                      {/* <ChartContainer
-                        config={{
-                          interestPayable: {
-                            label: "Interest Payable",
-                            color: "hsl(var(--chart-2))",
-                          },
-                        }}
-                        className="h-[280px] w-full"
-                      >
-                        <ResponsiveContainer width="100%" height="100%">
-                          <BarChart data={interestPayableSeries} margin={{ left: 8, right: 8 }}>
-                            <CartesianGrid strokeDasharray="3 3" className="stroke-muted" vertical={false} />
-                            <XAxis
-                              dataKey="dateLabel"
-                              className="text-xs text-muted-foreground"
-                              tickLine={false}
-                              axisLine={false}
-                            />
-                            <YAxis
-                              className="text-xs text-muted-foreground"
-                              tickLine={false}
-                              axisLine={false}
-                              width={64}
-                              tickFormatter={(v) => `${formatCurrency(v)}`}
-                            />
-                            <ChartTooltip
-                              content={
-                                <ChartTooltipContent
-                                  labelFormatter={(label) => `Payout on ${label}`}
-                                  formatter={(value) => [
-                                    formatCurrency(value),
-                                    "Interest Payable",
-                                  ]}
-                                />
-                              }
-                            />
-                            <Bar dataKey="interestPayable" fill="hsl(var(--chart-2))" radius={[4, 4, 0, 0]} />
-                          </BarChart>
-                        </ResponsiveContainer>
-                      </ChartContainer> */}
+                      <div className="grid grid-cols-2 gap-x-6 gap-y-1 rounded-lg border p-3 text-xs sm:grid-cols-3">
+                        <div className="flex justify-between gap-2">
+                          <span className="text-muted-foreground">Deposit Amount</span>
+                          <span className="font-medium tabular-nums">{formatCurrency(interestChart.principal)}</span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-muted-foreground">Rate of Interest</span>
+                          <span className="font-medium tabular-nums">{interestChart.rate}% p.a.</span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-muted-foreground">Payout Frequency</span>
+                          <span className="font-medium">{payoutFreqLabel}</span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-muted-foreground">Period</span>
+                          <span className="font-medium tabular-nums">
+                            {formatDate(interestChart.openDate)} – {formatDate(interestChart.maturityDate)} ({interestChart.totalDays} days)
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-muted-foreground">Compounding</span>
+                          <span className="font-medium">
+                            {interestChart.kind === "COMPOUNDED" ? labelOf(COMPOUNDING_FREQUENCIES, interestChart.compounding) : "None (simple interest)"}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-muted-foreground">Interest Rounding</span>
+                          <span className="font-medium">
+                            {appliedPolicy ? labelOf(INTEREST_ROUNDING, appliedPolicy.interest_rounding) : "Nearest rupee (no policy)"}
+                          </span>
+                        </div>
+                      </div>
 
                       <div className="rounded-lg border overflow-hidden">
                         <Table>
                           <TableHeader>
                             <TableRow className="bg-muted/50">
-                              <TableHead className="text-xs">Payout Period</TableHead>
-                              <TableHead className="text-xs">Payout Date</TableHead>
+                              <TableHead className="text-xs">Period</TableHead>
+                              <TableHead className="text-xs">From – To</TableHead>
                               <TableHead className="text-xs text-right">Days</TableHead>
-                              <TableHead className="text-xs text-right">Interest Payable</TableHead>
+                              <TableHead className="text-xs text-right">Opening Amount</TableHead>
+                              <TableHead className="text-xs text-right">Rate</TableHead>
+                              <TableHead className="text-xs text-right">Interest</TableHead>
+                              <TableHead className="text-xs text-right">Cumulative Interest</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
-                            {interestPayableSeries.map((p) => (
-                              <TableRow key={p.period}>
-                                <TableCell className="text-xs">{p.period}</TableCell>
-                                <TableCell className="text-xs">{p.dateLabel}</TableCell>
-                                <TableCell className="text-xs text-right">{p.days}</TableCell>
-                                <TableCell className="text-xs text-right font-semibold text-teal-600">
-                                  {formatCurrency(p.interestPayable)}
+                            {interestChart.rows.map((r) => (
+                              <TableRow key={r.period}>
+                                <TableCell className="text-xs">
+                                  {r.period}
+                                  {r.paidBeforeMaturity && (
+                                    <Badge variant="secondary" className="ml-2 px-1.5 py-0 text-[10px]">Paid out</Badge>
+                                  )}
                                 </TableCell>
+                                <TableCell className="text-xs tabular-nums">
+                                  {formatDate(r.fromDate)} – {formatDate(r.toDate)}
+                                </TableCell>
+                                <TableCell className="text-xs text-right tabular-nums">{r.days}</TableCell>
+                                <TableCell className="text-xs text-right tabular-nums">{formatCurrency(r.openingAmount)}</TableCell>
+                                <TableCell className="text-xs text-right tabular-nums">{r.rate}%</TableCell>
+                                <TableCell className="text-xs text-right tabular-nums font-semibold text-teal-600">
+                                  {formatCurrency(r.interest)}
+                                </TableCell>
+                                <TableCell className="text-xs text-right tabular-nums">{formatCurrency(r.cumulativeInterest)}</TableCell>
                               </TableRow>
                             ))}
                           </TableBody>
                           <TableFooter>
                             <TableRow>
-                              <TableCell colSpan={3} className="text-xs font-semibold">Total Interest Payable</TableCell>
-                              <TableCell className="text-xs text-right font-bold text-teal-600">
-                                {formatCurrency(interestPayableSeries.reduce((sum, p) => sum + p.interestPayable, 0))}
+                              <TableCell colSpan={5} className="text-xs font-semibold">Total Interest</TableCell>
+                              <TableCell className="text-xs text-right tabular-nums font-bold text-teal-600">
+                                {formatCurrency(interestChart.totalInterest)}
                               </TableCell>
+                              <TableCell />
                             </TableRow>
                           </TableFooter>
                         </Table>
                       </div>
+
+                      <div className="ml-auto w-full max-w-sm space-y-1 rounded-lg border p-3 text-sm">
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">Principal</span>
+                          <span className="tabular-nums">{formatCurrency(interestChart.principal)}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">Add: Total Interest</span>
+                          <span className="tabular-nums">{formatCurrency(interestChart.totalInterest)}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">Less: Interest Paid Before Maturity</span>
+                          <span className="tabular-nums">{formatCurrency(interestChart.interestPaidBeforeMaturity)}</span>
+                        </div>
+                        <div className="flex justify-between border-t pt-2 font-semibold">
+                          <span>Maturity Amount Payable</span>
+                          <span className="tabular-nums text-teal-600">{formatCurrency(interestChart.maturityAmountPayable)}</span>
+                        </div>
+                      </div>
                     </>
-                  ) : interestPayableSeries.length === 1 ? (
-                    <div className="rounded-lg border border-teal-200 bg-teal-50 p-6 text-center dark:border-teal-800 dark:bg-teal-950">
-                      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                        Interest Payable at Maturity
-                      </p>
-                      <p className="mt-2 text-3xl font-bold text-teal-600">
-                        {formatCurrency(interestPayableSeries[0].interestPayable)}
-                      </p>
-                      <p className="mt-1 text-sm text-muted-foreground">
-                        Payable on {interestPayableSeries[0].dateLabel}
-                      </p>
-                    </div>
                   ) : (
                     <p className="py-8 text-center text-sm text-muted-foreground">
-                      Enter deposit amount, interest rate, and period to see the interest payable chart.
+                      Enter deposit amount, interest rate, and period to see the interest calculation.
                     </p>
                   )}
                 </div>
@@ -1870,10 +1829,10 @@ const getLogindate = async () => {
                     variant="outline"
                     size="sm"
                     onClick={handlePrintInterestChart}
-                    disabled={interestPayableSeries.length === 0}
+                    disabled={!interestChart}
                     className="gap-1.5 bg-transparent"
                   >
-                    <Printer className="h-3.5 w-3.5" />
+                    <Printer className="h-3.5 w-3.5" aria-hidden="true" />
                     Print
                   </Button>
                   <Button variant="outline" size="sm" onClick={() => setInterestChartOpen(false)} className="bg-transparent">

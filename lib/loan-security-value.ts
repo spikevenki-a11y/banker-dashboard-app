@@ -1,4 +1,6 @@
 import { formatCurrency } from "@/lib/number-format"
+import { calculatePropertyMaxSanctionAmount } from "@/lib/land-security"
+import { parseAmountInput, toPaise } from "@/lib/money"
 
 // Value of the security offered with a loan application, used to check that the loan
 // amount applied is less than the security amount. Shared by the Loan Application page
@@ -9,7 +11,8 @@ import { formatCurrency } from "@/lib/number-format"
 type SecurityValueSource = {
   security_type_id?: number | string | null
   market_value?: number | string | null              // gold: gold rate × net weight
-  guideline_value?: number | string | null           // land / building
+  guideline_value?: number | string | null           // land / building: guideline value per acre
+  land_area_acres?: number | string | null           // land: with guideline value gives the Maximum Sanction Amount
   current_market_value?: number | string | null      // vehicle
   deposit_amount?: number | string | null            // deposits
   lien_amount?: number | string | null               // deposits: amount under lien (when given)
@@ -17,7 +20,9 @@ type SecurityValueSource = {
   surety_eligible_security_amount?: number | string | null // surety
 }
 
-type SecurityValue = { amount: number; label: string }
+// isMaxSanction: the amount is a Maximum Sanction Amount, so the loan may equal it
+// (loan ≤ amount); otherwise the loan must be strictly less than the amount.
+type SecurityValue = { amount: number; label: string; isMaxSanction?: boolean }
 
 const num = (v: unknown) => {
   const n = Number(v)
@@ -32,6 +37,12 @@ export function getSecurityValue(security: SecurityValueSource | null | undefine
     case 6:
       return { amount: num(security.market_value), label: "gold market value" }
     case 1:
+      // Land: Maximum Sanction Amount = Land Area (Acres) × Guideline Value per Acre
+      return {
+        amount: calculatePropertyMaxSanctionAmount(security.land_area_acres, security.guideline_value),
+        label: "Maximum Sanction Amount",
+        isMaxSanction: true,
+      }
     case 2:
       return { amount: num(security.guideline_value), label: "guideline value" }
     case 7:
@@ -50,11 +61,23 @@ export function getSecurityValue(security: SecurityValueSource | null | undefine
   }
 }
 
-// Error message when the loan amount is not less than the security amount, otherwise "".
+// Error message when the loan amount is not within the security amount, otherwise "".
+// Land: loan ≤ Maximum Sanction Amount. Other security types: loan < security amount.
 export function getLoanSecurityError(loanAmount: unknown, security: SecurityValueSource | null | undefined): string {
   const value = getSecurityValue(security)
   const loan = Number(loanAmount)
   if (!value || !(loan > 0)) return ""
+  if (value.isMaxSanction) {
+    if (value.amount <= 0) {
+      return "Enter Land Area (Acres) and Guideline Value per Acre to calculate the Maximum Sanction Amount."
+    }
+    // Compare in paise so ₹5,00,000.00 vs ₹5,00,000.00 is exactly equal
+    const loanPaise = parseAmountInput(loanAmount) ?? toPaise(loan)
+    if (loanPaise > toPaise(value.amount)) {
+      return `Loan amount applied (${formatCurrency(loan)}) exceeds the Maximum Sanction Amount. Maximum eligible loan amount: ${formatCurrency(value.amount)}.`
+    }
+    return ""
+  }
   if (value.amount <= 0) {
     return `Enter the ${value.label} of the security. The loan amount applied must be less than the security amount.`
   }

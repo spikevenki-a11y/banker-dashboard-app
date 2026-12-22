@@ -569,10 +569,14 @@ export function defaultCollection(dues: LoanDues, installmentNos?: number[] | nu
 }
 
 /**
- * Splits a collection amount, overdue dues first, in this order:
- *   penal interest → interest on instalments fallen due → their principal →
- *   interest accrued on the running instalment → principal of later instalments,
- * each limited to what is due within the scope. `excess` is any amount left over
+ * Splits a collection amount in strict priority order:
+ *   1. penal interest
+ *   2. interest — on instalments fallen due, then accrued on the running instalment
+ *   3. principal — of instalments fallen due, then of later instalments
+ * Principal is never taken while penal interest or interest within the scope is unpaid.
+ * Each step is limited to what is due within the scope; when the amount runs out, that
+ * step is part-paid and the rest stays due. allocateCollection then spreads each
+ * component over the instalments oldest first. `excess` is any amount left over
  * (more than everything due) — such a collection is refused.
  */
 export function splitCollection(
@@ -593,8 +597,8 @@ export function splitCollection(
   }
   const penal = take(s(scope, (x) => x.penal_due))
   const interestOverdue = take(s(due, (x) => x.interest_due))
-  const principalOverdue = take(s(due, (x) => x.principal_unpaid))
   const interestAccrued = take(s(notDue, (x) => x.interest_due))
+  const principalOverdue = take(s(due, (x) => x.principal_unpaid))
   const principalLater = take(s(notDue, (x) => x.principal_unpaid))
   return {
     principal: toRupees(add(principalOverdue, principalLater)),

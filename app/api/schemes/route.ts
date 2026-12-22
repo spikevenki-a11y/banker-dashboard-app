@@ -55,7 +55,7 @@ export async function GET(req: NextRequest) {
                 deposit_gl_account, interest_payable_gl_account, interest_expense_gl_account,
                 penal_interest_gl_account, penal_rate, agent_commission_percent,
                  minimum_age, maximum_age, is_staff_only,
-                collection_frequency, interest_code,
+                collection_frequency, --interest_code,
                 ds.created_at, updated_at
          FROM deposit_schemes ds
          JOIN deposit_scheme_categories dsc ON dsc.category_id = ds.category_id

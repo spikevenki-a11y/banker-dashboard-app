@@ -1085,12 +1085,15 @@ export default function LoanApplicationPage() {
   const isSurety = secTypeId === 13
   const isGeneral = secTypeId > 0 && !isGold && !isProperty && !isVehicle && !isDeposit && !isInsurance && !isSurety
 
-  // Loan amount applied must be less than the security amount (same rule as the API)
+  // Loan amount applied must be within the security amount (same rule as the API):
+  // Land → ≤ Maximum Sanction Amount; other types → < security amount.
+  // Recomputed on every render, so it revalidates whenever land area / guideline value change.
   const securityValueSource = secTypeId
     ? {
         security_type_id: secTypeId,
         market_value: securityForm.market_value,
         guideline_value: securityForm.guideline_value,
+        land_area_acres: securityForm.land_area_acres,
         current_market_value: securityForm.current_market_value,
         deposit_amount: securityForm.deposit_amount,
         lien_amount: securityForm.lien_amount,
@@ -1235,7 +1238,9 @@ export default function LoanApplicationPage() {
                           <p className="text-xs text-destructive">{loanSecurityError}</p>
                         ) : securityValue && securityValue.amount > 0 ? (
                           <p className="text-xs text-muted-foreground">
-                            Must be less than the security amount ({formatCurrency(securityValue.amount)})
+                            {securityValue.isMaxSanction
+                              ? `Must not exceed the Maximum Sanction Amount (${formatCurrency(securityValue.amount)})`
+                              : `Must be less than the security amount (${formatCurrency(securityValue.amount)})`}
                           </p>
                         ) : null}
                       </div>
@@ -1780,7 +1785,11 @@ export default function LoanApplicationPage() {
                               placeholder="Auto-calculated"
                               title="Land Area (Acres) × Guideline Value per Acre"
                               value={propertyMaxSanctionAmount > 0 ? formatCurrency(propertyMaxSanctionAmount) : ""}
+                              aria-invalid={(isLand && showLoanSecurityError) || undefined}
                             />
+                            {isLand && showLoanSecurityError && (
+                              <p className="text-xs text-destructive">{loanSecurityError}</p>
+                            )}
                           </div>
                           {!isLand && (
                             <div className="space-y-1">

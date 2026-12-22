@@ -51,7 +51,10 @@ WITH needed(tbl, col) AS (VALUES
   ('deposit_account','interest_category'),
   ('deposit_schemes','scheme_id'),('deposit_schemes','branch_id'),('deposit_schemes','scheme_name'),('deposit_schemes','deposit_type'),
   ('term_deposit_details','accountnumber'),('term_deposit_details','depositamount'),('term_deposit_details','maturitydate'),
-  ('term_deposit_details','maturityamount'),
+  ('term_deposit_details','maturityamount'),('term_deposit_details','interest_payout_frequency'),
+  ('deposit_interest_schedule','branch_id'),('deposit_interest_schedule','accountnumber'),('deposit_interest_schedule','period_no'),
+  ('deposit_interest_schedule','interest_due_date'),('deposit_interest_schedule','interest_amount'),('deposit_interest_schedule','paid_amount'),
+  ('deposit_interest_schedule','payment_status'),('deposit_interest_schedule','paid_date'),('deposit_interest_schedule','payment_batch_id'),
   ('recurring_deposit_details','accountnumber'),('recurring_deposit_details','installment_amount'),
   ('recurring_deposit_details','maturitydate'),('recurring_deposit_details','maturityamount'),
   ('ref_account_status','account_status_id'),('ref_account_status','account_status_name'),
@@ -135,3 +138,6 @@ ORDER BY 1, 2;
 -- WHERE (ls.scheme_name ILIKE '%JEWEL%' OR ls.scheme_name ILIKE '%GOLD%') AND la.application_status IN ('ACTIVE','OVERDUE')
 --   AND NOT EXISTS (SELECT 1 FROM loan_securities s JOIN security_gold_details g ON g.security_id = s.id
 --                   WHERE s.loan_application_id = la.loan_application_id AND s.branch_id = la.branch_id);
+-- f) 112: member_edit_history accepts nominee changes (expect 1 row; 0 rows = run 112_member_edit_history_nominees.sql)
+-- SELECT conname FROM pg_constraint WHERE conrelid = 'member_edit_history'::regclass AND contype = 'c'
+--   AND pg_get_constraintdef(oid) ILIKE '%nominees%';

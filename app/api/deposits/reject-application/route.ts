@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { DEPOSIT_CREDIT_STATUSES } from "@/lib/deposit-account-status"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
+import { cancelSchedule } from "@/lib/fd-interest-schedule-db"
 
 // POST: Reject a deposit application — an account that was opened but never funded.
 // Fixed Deposits → Application Status → Deposit View → Reject Application.
@@ -112,6 +113,9 @@ export async function POST(request: NextRequest) {
        WHERE CAST(accountnumber AS TEXT) = $5 AND branch_id = $6`,
       [rejectedStatusId, businessDate, reason, String(session.userId), accountNumber, branchId]
     )
+
+    // Its interest chart is never earned
+    await cancelSchedule(client, { branchId, accountNumber, date: businessDate })
 
     await client.query("COMMIT")
 

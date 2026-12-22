@@ -6,6 +6,7 @@ import { checkDayEndRestriction } from "@/lib/dayend-check"
 import { lockOpenTransferBatch } from "@/lib/gl-voucher"
 import { lockAppraiserAccount, postAppraiserChargeCredits, splitAppraiserCharge, type AppraiserAccount } from "@/lib/appraiser-account"
 import { buildRepaymentSchedule, isRepaymentMethod } from "@/lib/loan-repayment-schedule"
+import { APPRAISER_CHARGE_GOLD_ONLY_MESSAGE, GOLD_SECURITY_TYPE_ID } from "@/lib/appraiser-charge-eligibility"
 
 // CASH          — DR Loan, CR Cash; balanced voucher.
 // TRANSFER      — DR Loan only, posted into a selected open batch (or a new one). The batch
@@ -24,6 +25,16 @@ export async function GET(request: NextRequest) {
   if (!loanApplicationId) return NextResponse.json({ error: "loan_application_id is required" }, { status: 400 })
 
   try {
+    // Appraiser charge applies only to Gold security loans
+    const { rows: goldRows } = await pool.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM loan_securities
+          WHERE loan_application_id = $1 AND branch_id = $2 AND security_type_id = $3
+       ) AS is_gold_security`,
+      [loanApplicationId, session.branch, GOLD_SECURITY_TYPE_ID]
+    )
+    const isGoldSecurity = goldRows[0]?.is_gold_security === true
+
     const { rows } = await pool.query(
       `SELECT am.appraiser_id
        FROM loan_securities ls
@@ -37,7 +48,11 @@ export async function GET(request: NextRequest) {
       [loanApplicationId, session.branch]
     )
 
-    return NextResponse.json({ success: true, appraiser_id: rows[0]?.appraiser_id ?? null })
+    return NextResponse.json({
+      success: true,
+      appraiser_id: isGoldSecurity ? rows[0]?.appraiser_id ?? null : null,
+      is_gold_security: isGoldSecurity,
+    })
   } catch (error: any) {
     return NextResponse.json({ error: "Failed to fetch loan appraiser: " + error.message }, { status: 500 })
   }
@@ -108,6 +123,12 @@ export async function POST(request: NextRequest) {
               ls.moratorium_interest_payable AS sanction_moratorium_interest_payable,
               lscheme.loan_gl_account, lscheme.interest_receivable_gl_account,
               COALESCE(lscheme.appraiser_charge_allowed, false) AS scheme_appraiser_charge_allowed,
+              EXISTS (
+                SELECT 1 FROM loan_securities sec
+                 WHERE sec.loan_application_id = la.loan_application_id
+                   AND sec.branch_id = la.branch_id
+                   AND sec.security_type_id = $3
+              ) AS is_gold_security,
               m.membership_no as mem_no
        FROM loan_applications la
        JOIN loan_sanction_details ls ON la.loan_application_id = ls.loan_application_id AND ls.branch_id = la.branch_id
@@ -115,7 +136,7 @@ export async function POST(request: NextRequest) {
        JOIN memberships m ON la.membership_no = CAST(m.membership_no AS VARCHAR)
        WHERE la.loan_application_id = $1 AND la.branch_id = $2
        FOR UPDATE OF la`,
-      [loan_application_id, branchId]
+      [loan_application_id, branchId, GOLD_SECURITY_TYPE_ID]
     )
 
     if (apps.length === 0) {
@@ -136,6 +157,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Appraiser charge (rounded to paise) is only allowed when the loan scheme permits it
+    // and the loan is secured by Gold; any other loan posts no appraiser charge
     const chargeAmt = appraiser_charge ? splitAppraiserCharge(Number(appraiser_charge.charge_amount) || 0).total : 0
     if (appraiser_charge && !(Number.isFinite(Number(appraiser_charge.charge_amount)) && Number(appraiser_charge.charge_amount) >= 0)) {
       await client.query("ROLLBACK")
@@ -144,6 +166,10 @@ export async function POST(request: NextRequest) {
     if (chargeAmt > 0 && !app.scheme_appraiser_charge_allowed) {
       await client.query("ROLLBACK")
       return NextResponse.json({ error: "Appraiser charge is not allowed for this loan scheme" }, { status: 400 })
+    }
+    if (chargeAmt > 0 && app.is_gold_security !== true) {
+      await client.query("ROLLBACK")
+      return NextResponse.json({ error: APPRAISER_CHARGE_GOLD_ONLY_MESSAGE }, { status: 400 })
     }
 
     // Default Transfer: lock and validate the member's destination savings account
