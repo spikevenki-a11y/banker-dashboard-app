@@ -224,8 +224,11 @@ export function DashboardSidebar() {
   // Auditors may only manage their own login security, not the settings hub.
   const settingsHref = isAuditor ? "/settings/security" : "/settings"
   const settingsLabel = isAuditor ? "Security" : "Settings"
-  const showReportBot = canAccessPage(role, "/report-bot")
-  // Claude Bot (separate module): shown only when the server grants CLAUDE_BOT_VIEW
+  // "ASK AI" (Report Bot) sidebar item is hidden for now; set to true to show it again.
+  // The page and its API stay available at /report-bot.
+  const REPORT_BOT_LINK_VISIBLE = false
+  const showReportBot = REPORT_BOT_LINK_VISIBLE && canAccessPage(role, "/report-bot")
+  // Ask Genie (the Claude Bot module, separate): shown only when the server grants CLAUDE_BOT_VIEW
   const { data: claudeBot } = useSWR<{ access?: { view?: boolean } }>(
     user && canAccessPage(role, "/claude-bot") ? "/api/claude-bot/access" : null,
     (url: string) => fetch(url, { credentials: "include" }).then((r) => (r.ok ? r.json() : null)),
@@ -318,12 +321,12 @@ export function DashboardSidebar() {
         {showClaudeBot && (
         <Link
           href="/claude-bot"
-          title={collapsed ? "Claude Bot" : undefined}
-          aria-label={collapsed ? "Claude Bot" : undefined}
+          title={collapsed ? "Ask Genie" : undefined}
+          aria-label={collapsed ? "Ask Genie" : undefined}
           className={itemClass(pathname === "/claude-bot" || pathname.startsWith("/claude-bot/"), collapsed)}
         >
           <Sparkles {...ICON_PROPS} />
-          {!collapsed && "Claude Bot"}
+          {!collapsed && "Ask Genie"}
         </Link>
         )}
         <Link

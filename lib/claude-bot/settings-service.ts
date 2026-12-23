@@ -52,7 +52,7 @@ interface SettingsRow {
 
 export class ClaudeBotNotInstalledError extends Error {
   constructor() {
-    super("Claude Bot is not set up yet: run scripts/102_claude_bot.sql on the database.")
+    super("Ask Genie is not set up yet: run scripts/102_claude_bot.sql on the database.")
   }
 }
 

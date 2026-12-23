@@ -11,7 +11,7 @@ let cached: { key: string; timeout: number; client: Anthropic } | null = null
 
 function clientFor(settings: ClaudeBotSettings): Anthropic {
   if (!settings.apiKey) {
-    throw new ClaudeBotConfigError("Claude Bot is not configured yet: an administrator must add the Anthropic API key.")
+    throw new ClaudeBotConfigError("Ask Genie is not configured yet: an administrator must add the Anthropic API key.")
   }
   if (cached && cached.key === settings.apiKey && cached.timeout === settings.requestTimeoutMs) return cached.client
   // maxRetries: the SDK retries connection errors, 408/409/429 and 5xx with backoff
@@ -64,7 +64,7 @@ export const MAX_TOOL_ROUNDS = 8
 export async function createReply(req: ReplyRequest): Promise<ReplyResult> {
   const { settings } = req
   if (!settings.model) {
-    throw new ClaudeBotConfigError("Claude Bot is not configured yet: an administrator must choose a model.")
+    throw new ClaudeBotConfigError("Ask Genie is not configured yet: an administrator must choose a model.")
   }
   const client = clientFor(settings)
   const tools = req.tools?.length && req.runTool ? req.tools : undefined
@@ -206,13 +206,13 @@ export function describeError(error: unknown): { status: number; message: string
   if (error instanceof Anthropic.APIUserAbortError) return { status: 499, message: "Stopped.", aborted: true }
   if (error instanceof ClaudeBotConfigError) return { status: 503, message: error.message }
   if (error instanceof Anthropic.AuthenticationError) {
-    return { status: 502, message: "The Anthropic API rejected Claude Bot's API key. Ask an administrator to check the Claude Bot settings." }
+    return { status: 502, message: "The Anthropic API rejected Ask Genie's API key. Ask an administrator to check the Ask Genie settings." }
   }
   if (error instanceof Anthropic.PermissionDeniedError) {
-    return { status: 502, message: "Claude Bot's API key is not allowed to use this model or feature. Ask an administrator to check the settings." }
+    return { status: 502, message: "Ask Genie's API key is not allowed to use this model or feature. Ask an administrator to check the settings." }
   }
   if (error instanceof Anthropic.NotFoundError) {
-    return { status: 502, message: "The model configured for Claude Bot was not found. Ask an administrator to choose another model." }
+    return { status: 502, message: "The model configured for Ask Genie was not found. Ask an administrator to choose another model." }
   }
   if (error instanceof Anthropic.RateLimitError) {
     const after = error.headers?.get?.("retry-after")

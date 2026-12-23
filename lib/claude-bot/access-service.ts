@@ -56,7 +56,7 @@ export async function requireClaudeBot(...abilities: ClaudeBotAbility[]): Promis
     if (!found) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
     const needed: ClaudeBotAbility[] = ["view", ...abilities]
     if (!needed.every((a) => found.access[a])) {
-      return NextResponse.json({ error: "You do not have permission for this Claude Bot action." }, { status: 403 })
+      return NextResponse.json({ error: "You do not have permission for this Ask Genie action." }, { status: 403 })
     }
     return { session, access: found.access, role: found.role }
   } catch (error) {
