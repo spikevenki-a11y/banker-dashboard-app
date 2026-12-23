@@ -82,7 +82,7 @@ function ClaudeBotChat({ info }: { info: ClaudeBotClientInfo }) {
   const exportLatest = async (format: ExportFormat) => {
     const latest = [...exporters.current.values()].pop()
     if (!latest || !(await latest(format))) {
-      void popup.error("There is no report on screen to export. Run the report again first.", { title: "Claude Bot" })
+      void popup.error("There is no report on screen to export. Run the report again first.", { title: "Ask Genie" })
     }
   }
   const onReportResult = useCallback((messageId: string, report: ReportPayload) => {
@@ -293,7 +293,7 @@ function ClaudeBotChat({ info }: { info: ClaudeBotClientInfo }) {
           if (err instanceof ApiError) {
             // refused before anything was saved: take the optimistic messages back
             setMessages((prev) => prev.filter((m) => !tempIds.has(m.id)))
-            void popup.error(err.message, { title: "Claude Bot" })
+            void popup.error(err.message, { title: "Ask Genie" })
             accepted(false)
             return
           }
@@ -404,14 +404,14 @@ function ClaudeBotChat({ info }: { info: ClaudeBotClientInfo }) {
               <Sparkles className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="truncate text-base font-semibold">Claude Bot</h1>
+              <h1 className="truncate text-base font-semibold">Ask Genie</h1>
               <p className="truncate text-xs text-muted-foreground">{activeTitle}</p>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {access.settings && (
               <Button variant="outline" size="sm" asChild>
-                <Link href="/claude-bot/settings" title="Claude Bot settings">
+                <Link href="/claude-bot/settings" title="Ask Genie settings">
                   <Settings2 className="h-4 w-4" />
                   <span className="hidden sm:inline">Settings</span>
                 </Link>
@@ -422,12 +422,12 @@ function ClaudeBotChat({ info }: { info: ClaudeBotClientInfo }) {
 
         {!info.installed && (
           <div className="border-b bg-amber-50 px-4 py-2 text-xs text-amber-800">
-            Claude Bot is not set up yet: the database script scripts/102_claude_bot.sql must be run first.
+            Ask Genie is not set up yet: the database script scripts/102_claude_bot.sql must be run first.
           </div>
         )}
         {info.installed && !info.configured && (
           <div className="border-b bg-amber-50 px-4 py-2 text-xs text-amber-800">
-            Claude Bot is not configured yet: an administrator must add the Anthropic API key and choose a model
+            Ask Genie is not configured yet: an administrator must add the Anthropic API key and choose a model
             {access.settings ? (
               <>
                 {" "}in{" "}
@@ -460,9 +460,9 @@ function ClaudeBotChat({ info }: { info: ClaudeBotClientInfo }) {
               </div>
               <h2 className="text-lg font-semibold">Ask for any report on your branch&apos;s data</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                Members, savings, deposits, loans, shares, lockers, ledgers, day book and more. Claude plans the report; the figures come
+                Members, savings, deposits, loans, shares, lockers, ledgers, day book and more. Ask Genie plans the report; the figures come
                 straight from the ERP database with your permissions and the ERP&apos;s own calculations. Then refine it: add columns,
-                filters, grouping or totals, or export it. Claude Bot only reads data — it never changes anything.
+                filters, grouping or totals, or export it. Ask Genie only reads data — it never changes anything.
               </p>
               {canSend && (
                 <div className="mt-5 grid gap-2 sm:grid-cols-2">
@@ -508,7 +508,7 @@ function ClaudeBotChat({ info }: { info: ClaudeBotClientInfo }) {
             <p className="text-center text-xs text-muted-foreground">You can read conversations but do not have permission to send messages.</p>
           )}
           <p className="mt-1.5 hidden text-[11px] text-muted-foreground sm:block">
-            Figures come from the ERP database; Claude&apos;s summaries can make mistakes — check the report table. Do not paste passwords or OTPs.
+            Figures come from the ERP database; Ask Genie&apos;s summaries can make mistakes — check the report table. Do not paste passwords or OTPs.
           </p>
         </div>
       </section>

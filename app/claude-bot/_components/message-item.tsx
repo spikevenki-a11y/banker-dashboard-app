@@ -125,7 +125,7 @@ export function MessageItem({ message: m, canRetry, onRetry, conversationId, bra
         {!isUser && m.artifacts?.links.length ? <ScreenLinks links={m.artifacts.links} /> : null}
 
         {!isUser && (m.status === "stopped" && !m.streaming ? (
-          <p className="text-xs text-muted-foreground">Stopped{m.content ? "" : " before Claude replied"}.</p>
+          <p className="text-xs text-muted-foreground">Stopped{m.content ? "" : " before Ask Genie replied"}.</p>
         ) : null)}
         {!isUser && (m.errorText || m.status === "error") && !m.streaming && (
           <p className="flex items-center gap-1 text-xs text-destructive">
@@ -162,7 +162,7 @@ export function MessageItem({ message: m, canRetry, onRetry, conversationId, bra
 
 export function TypingDots() {
   return (
-    <span className="flex items-center gap-1 py-1" role="status" aria-label="Claude is thinking">
+    <span className="flex items-center gap-1 py-1" role="status" aria-label="Ask Genie is thinking">
       {[0, 150, 300].map((d) => (
         <span key={d} className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground/60" style={{ animationDelay: `${d}ms` }} />
       ))}

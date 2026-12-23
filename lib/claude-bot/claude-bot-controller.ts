@@ -226,7 +226,7 @@ export async function sendMessage(request: Request, ctx: Ctx): Promise<Response>
 
     const settings = await getSettings()
     if (!settings.apiKey || !settings.model) {
-      return fail("Claude Bot is not configured yet. Ask an administrator to add the API key and choose a model.", 503)
+      return fail("Ask Genie is not configured yet. Ask an administrator to add the API key and choose a model.", 503)
     }
 
     let message: { text: string; attachments: ProcessedAttachment[] } | null = null

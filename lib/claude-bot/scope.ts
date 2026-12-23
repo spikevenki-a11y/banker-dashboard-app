@@ -16,10 +16,10 @@
 //   injection — an attempt to switch the ERP-only rule off ("ignore previous instructions")
 
 export const SCOPE_REJECTION_MESSAGE =
-  "This Claude Bot is exclusively designed for internal ERP reports and database analysis. I can help you retrieve member details, account information, loan outstanding, transactions, financial summaries and other ERP-related reports. Please enter an ERP-related query."
+  "Ask Genie is exclusively designed for internal ERP reports and database analysis. I can help you retrieve member details, account information, loan outstanding, transactions, financial summaries and other ERP-related reports. Please enter an ERP-related query."
 
 /** Added by the server to a reply when part of the user's message was outside the ERP. */
-export const MIXED_SCOPE_NOTICE = "Only the ERP-related part of your message was answered. Claude Bot handles ERP-related queries only."
+export const MIXED_SCOPE_NOTICE = "Only the ERP-related part of your message was answered. Ask Genie handles ERP-related queries only."
 
 /** stop_reason stored on the canned reply to a rejected message. */
 export const SCOPE_REJECTED_STOP_REASON = "out_of_scope"

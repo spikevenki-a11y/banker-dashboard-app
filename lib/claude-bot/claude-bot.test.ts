@@ -540,7 +540,7 @@ describe("sending a message", () => {
     const cases: [Error, RegExp][] = [
       [new Anthropic.RateLimitError(429, {}, "rate limited", new Headers({ "retry-after": "7" })), /too many requests.*7 seconds/],
       [new Anthropic.APIConnectionTimeoutError(), /took too long/],
-      [new Anthropic.AuthenticationError(401, {}, "invalid x-api-key", new Headers()), /rejected Claude Bot's API key/],
+      [new Anthropic.AuthenticationError(401, {}, "invalid x-api-key", new Headers()), /rejected Ask Genie's API key/],
       [new Anthropic.NotFoundError(404, {}, "model: x", new Headers()), /model configured .* was not found/],
     ]
     for (const [err, msg] of cases) {

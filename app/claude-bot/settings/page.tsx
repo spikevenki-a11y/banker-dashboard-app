@@ -99,7 +99,7 @@ export default function ClaudeBotSettingsPage() {
         body: JSON.stringify({ ...form, model: form.model?.trim() || null }),
       })
       apply(d.settings)
-      void popup.success("Claude Bot settings saved.")
+      void popup.success("Ask Genie settings saved.")
     } catch (e) {
       void popup.error(e)
     } finally {
@@ -127,7 +127,7 @@ export default function ClaudeBotSettingsPage() {
   const removeKey = async () => {
     const ok = await popup.confirm({
       title: "Remove API key",
-      message: "Remove the saved API key? Claude Bot stops working until a new key is added.",
+      message: "Remove the saved API key? Ask Genie stops working until a new key is added.",
       confirmText: "Remove",
       destructive: true,
       onConfirm: async () => {
@@ -156,10 +156,10 @@ export default function ClaudeBotSettingsPage() {
           <div>
             <Button variant="ghost" size="sm" asChild className="-ml-2 mb-1">
               <Link href="/claude-bot">
-                <ArrowLeft className="h-4 w-4" /> Claude Bot
+                <ArrowLeft className="h-4 w-4" /> Ask Genie
               </Link>
             </Button>
-            <h1 className="text-2xl font-bold tracking-tight">Claude Bot settings</h1>
+            <h1 className="text-2xl font-bold tracking-tight">Ask Genie settings</h1>
             <p className="text-sm text-muted-foreground">
               Separate from the Report Bot. Changes apply to new messages within a few seconds.
               {settings?.updatedAt && <> Last changed {new Date(settings.updatedAt).toLocaleString("en-IN")}.</>}
@@ -204,7 +204,7 @@ export default function ClaudeBotSettingsPage() {
                     )}
                   </div>
                 ) : (
-                  <p className="text-amber-700">No API key is configured. Claude Bot cannot answer until one is added.</p>
+                  <p className="text-amber-700">No API key is configured. Ask Genie cannot answer until one is added.</p>
                 )}
 
                 {settings.apiKey.source !== "environment" &&
@@ -325,7 +325,7 @@ export default function ClaudeBotSettingsPage() {
                 <div className="sm:col-span-2">
                   <Field
                     label="System instructions"
-                    hint="Added after Claude Bot's built-in rules (no database access, attachments are data, never reveal configuration). Not shown to users."
+                    hint="Added after Ask Genie's built-in rules (no database access, attachments are data, never reveal configuration). Not shown to users."
                   >
                     <Textarea
                       rows={6}

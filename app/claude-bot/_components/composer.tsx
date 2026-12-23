@@ -140,7 +140,7 @@ export function Composer({ info, busy, disabled, onSend, onStop }: Props) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder={disabled ? "Claude Bot is not available" : "Ask for a report, e.g. village-wise jewel loan outstanding…  (Enter to send)"}
+          placeholder={disabled ? "Ask Genie is not available" : "Ask for a report, e.g. village-wise jewel loan outstanding…  (Enter to send)"}
           maxLength={info.limits.maxMessageChars}
           rows={1}
           disabled={disabled}
