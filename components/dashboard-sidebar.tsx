@@ -7,24 +7,25 @@ import { cn } from "@/lib/utils"
 import {
   LayoutDashboard,
   Users,
-  Wallet,
-  FileText,
-  CreditCard,
-  TrendingUp,
+  UserCog,
+  PiggyBank,
+  CalendarClock,
+  Vault,
+  HandCoins,
+  Landmark,
+  Coins,
+  Building2,
+  Layers,
+  BookOpenCheck,
+  BadgeIndianRupee,
+  FileChartColumn,
+  ClipboardCheck,
+  ReceiptText,
   Settings,
   Bot,
-  Calculator,
-  BarChart3,
-  ShieldAlert,
-  Lock,
-  Landmark,
-  PiggyBank,
-  Building2,
+  WandSparkles,
   PanelLeftClose,
   PanelLeftOpen,
-  ShieldCheck,
-  ClipboardCheck,
-  Sparkles,
 } from "lucide-react"
 import useSWR from "swr"
 import { useAuth } from "@/lib/auth-context"
@@ -53,7 +54,7 @@ const routes = [
   },
   {
     label: "Admin",
-    icon: ShieldAlert,
+    icon: UserCog,
     href: "/admin",
     requiresAdmin: true,
   },
@@ -64,22 +65,22 @@ const routes = [
   },
   {
     label: "Savings",
-    icon: Wallet,
+    icon: PiggyBank,
     href: "/savings",
   },
   {
     label: "Term Deposits",
-    icon: FileText,
+    icon: CalendarClock,
     href: "/fixed-deposits",
   },
   {
     label: "Lockers",
-    icon: Lock,
+    icon: Vault,
     href: "/lockers",
   },
   {
     label: "Loans",
-    icon: CreditCard,
+    icon: HandCoins,
     href: "/loans",
   },
   {
@@ -89,7 +90,7 @@ const routes = [
   },
   {
     label: "Investment",
-    icon: PiggyBank,
+    icon: Coins,
     href: "/bank-level/investments",
   },
   {
@@ -99,22 +100,22 @@ const routes = [
   },
   {
     label: "Bank Level",
-    icon: Calculator,
+    icon: Layers,
     href: "/bank-level",
   },
   {
     label: "FAS",
-    icon: Calculator,
+    icon: BookOpenCheck,
     href: "/fas",
   },
   {
     label: "Finance",
-    icon: TrendingUp,
+    icon: BadgeIndianRupee,
     href: "/finance",
   },
   {
     label: "Reports",
-    icon: BarChart3,
+    icon: FileChartColumn,
     href: "/reports",
   },
   {
@@ -128,7 +129,7 @@ const routes = [
     // Other roles reach voucher verification through FAS; an Auditor (who has no
     // FAS access) gets a direct, read-only entry.
     label: "Voucher Review",
-    icon: ShieldCheck,
+    icon: ReceiptText,
     href: "/fas/verify-vouchers",
     auditorOnly: true,
   },
@@ -325,7 +326,7 @@ export function DashboardSidebar() {
           aria-label={collapsed ? "Ask Genie" : undefined}
           className={itemClass(pathname === "/claude-bot" || pathname.startsWith("/claude-bot/"), collapsed)}
         >
-          <Sparkles {...ICON_PROPS} />
+          <WandSparkles {...ICON_PROPS} />
           {!collapsed && "Ask Genie"}
         </Link>
         )}
