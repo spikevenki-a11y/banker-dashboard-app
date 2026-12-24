@@ -9,6 +9,10 @@ export async function POST(req: Request) {
   if (!u) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
+  // The share account's opening date is the bank business date; never fall back to the clock
+  if (!u.businessDate) {
+    return NextResponse.json({ error: "Business date not found. Please log in again." }, { status: 401 })
+  }
   const {
     customer_code,
     member_type,
@@ -150,7 +154,7 @@ export async function POST(req: Request) {
         board_resolution_date,
         ledger_folio_number
       )
-      VALUES ($1,$2,$3,'INDIVIDUAL',$4,now(),'ACTIVE',$5,$6,$7)
+      VALUES ($1,$2,$3,'INDIVIDUAL',$4,$5,'ACTIVE',$6,$7,$8)
       RETURNING id
       `,
       [
@@ -158,6 +162,7 @@ export async function POST(req: Request) {
         u.branch,
         membershipClass,
         membershipNo,
+        u.businessDate,
         board_resolution_number || null,
         board_resolution_date || null,
         ledger_folio_number || null,
@@ -199,12 +204,14 @@ export async function POST(req: Request) {
         status,
         share_opened_date
       )
-      VALUES ($1,$2,$3,0,'ACTIVE',now())
+      VALUES ($1,$2,$3,0,'ACTIVE',$4::date)
       `,
       [
         u.branch,
         membershipId,
-        membershipNo
+        membershipNo,
+        // Bank business date from the session, not the server clock
+        u.businessDate
       ]
     )
 
