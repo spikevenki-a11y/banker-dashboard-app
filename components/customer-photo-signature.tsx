@@ -110,6 +110,7 @@ export function CustomerImageFrame({
   previewUrl,
   onEnlarge,
   className = "",
+  sizeClassName,
 }: {
   doc: CustomerDocument | null
   kind: "photo" | "signature"
@@ -119,13 +120,15 @@ export function CustomerImageFrame({
   /** When set, a loaded image becomes clickable and calls this with its URL */
   onEnlarge?: (src: string) => void
   className?: string
+  /** Overrides the frame's default height/width classes */
+  sizeClassName?: string
 }) {
   const [failed, setFailed] = useState(false)
   useEffect(() => setFailed(false), [doc?.id, previewUrl])
 
   const label = kind === "photo" ? "Photo" : "Signature"
   const src = previewUrl || (doc && !failed ? customerDocumentUrl(doc) : "")
-  const size = kind === "photo" ? "h-24 w-[4.5rem]" : "h-16 w-48"
+  const size = sizeClassName || (kind === "photo" ? "h-24 w-[4.5rem]" : "h-16 w-48")
   const Icon = kind === "photo" ? Camera : PenTool
   const clickable = !!onEnlarge && !!src
 

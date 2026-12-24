@@ -23,10 +23,11 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
-  ArrowLeft, Search, Loader2, CheckCircle2, User, Banknote,
+  ArrowLeft, Search, Loader2, CheckCircle2, Banknote,
   Lock, LockOpen, KeyRound, Users, X, Info,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { MemberSummaryCard } from "@/components/member-summary-card"
 import { formatCurrency as fmt } from "@/lib/number-format"
 
 type MemberInfo = {
@@ -659,26 +660,8 @@ export default function CreateLockerDepositPage() {
 
           {/* ── Right column: summary sidebar ────────────────────── */}
           <div className="space-y-5">
-            {/* Member summary */}
-            <Card>
-              <CardHeader className="pb-3">
-                <div className="flex items-center gap-2">
-                  <User className="h-4 w-4 text-muted-foreground" />
-                  <CardTitle className="text-sm font-medium">Member</CardTitle>
-                </div>
-              </CardHeader>
-              <CardContent>
-                {memberInfo ? (
-                  <div className="space-y-2">
-                    <p className="font-semibold text-sm">{memberInfo.full_name}</p>
-                    <p className="text-xs font-mono text-muted-foreground">{memberInfo.membership_no}</p>
-                    <Badge variant="outline">{memberInfo.member_type}</Badge>
-                  </div>
-                ) : (
-                  <p className="text-sm text-muted-foreground">Search a member to begin</p>
-                )}
-              </CardContent>
-            </Card>
+            {/* Member Summary — shared card and View Member Details popup */}
+            <MemberSummaryCard memberInfo={memberInfo} />
 
             {/* Deposit summary */}
             <Card>

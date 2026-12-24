@@ -26,6 +26,8 @@ export type MemberSummaryInfo = {
   aadhaar_no: string
   ledger_folio_number?: string
   religion?: string | null
+  // Returned by the member lookup; picks the S/o or D/o relation line
+  gender?: string | null
   // Returned by the member lookup; used to load the photo & signature
   customer_code?: string
 }
@@ -187,8 +189,34 @@ const isOpenAccount = (status: string) => !CLOSED_STATUSES.includes(String(statu
 const sumOpen = (items: AccountAsset[]) =>
   Math.round(items.filter((a) => isOpenAccount(a.status)).reduce((t, a) => t + Number(a.balance || 0), 0) * 100) / 100
 
-// The one Member Summary card used on every screen (the Savings → Deposit design).
-// Screens pass their member data; the layout is never varied per screen.
+// Image frames on the summary card: same width, the signature shorter than the photo
+const SUMMARY_PHOTO_SIZE = "h-28 w-24"
+const SUMMARY_SIGNATURE_SIZE = "h-12 w-24"
+
+// "INDIVIDUAL" → "Individual"; placeholders ("---") and blanks show no tag
+function memberTypeLabel(type: string | null | undefined): string {
+  const t = String(type || "").trim()
+  if (!t || /^-+$/.test(t)) return ""
+  return t.length <= 4 ? t.toUpperCase() : t.charAt(0).toUpperCase() + t.slice(1).toLowerCase()
+}
+
+// Relation line before the father's / spouse name: D/o for female members, else S/o
+function relationPrefix(gender: string | null | undefined): string {
+  const g = String(gender || "").trim().toLowerCase()
+  return g === "female" || g === "f" ? "D/o" : "S/o"
+}
+
+function SummaryField({ label, value, mono = false }: { label: string; value?: string | null; mono?: boolean }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className={`text-sm font-semibold break-words ${mono ? "font-mono tabular-nums" : ""}`}>{value || "---"}</dd>
+    </div>
+  )
+}
+
+// The one Member Summary card used on every screen. Screens pass their member
+// data; the layout is never varied per screen.
 export function MemberSummaryCard({ memberInfo }: { memberInfo: MemberSummaryInfo | null }) {
   // Member photo & signature, loaded by customer code (auth-checked by the documents API)
   const { docs, loading: docsLoading } = useCustomerDocuments(memberInfo?.customer_code)
@@ -207,54 +235,45 @@ export function MemberSummaryCard({ memberInfo }: { memberInfo: MemberSummaryInf
       </CardHeader>
       <CardContent>
         {memberInfo ? (
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div className="flex-1 space-y-3">
-              <div>
-                <p className="text-xs text-muted-foreground">Name</p>
-                <p className="text-sm font-semibold">{memberInfo.full_name}</p>
+          <div className="flex items-start gap-4">
+            {/* Left: name, relation and member details. A container, so the details
+                grid adapts to the card's width wherever the card is placed. */}
+            <div className="@container min-w-0 flex-1 space-y-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-lg font-bold leading-tight break-words">{memberInfo.full_name || "---"}</p>
+                  {memberTypeLabel(memberInfo.member_type) && (
+                    <Badge variant="outline">{memberTypeLabel(memberInfo.member_type)}</Badge>
+                  )}
+                </div>
+                {memberInfo.father_name && (
+                  <p className="text-sm text-muted-foreground break-words">
+                    {relationPrefix(memberInfo.gender)} {memberInfo.father_name}
+                  </p>
+                )}
               </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Membership No</p>
-                <p className="text-sm font-mono font-semibold">{memberInfo.membership_no}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Type</p>
-                <Badge variant="outline">{memberInfo.member_type}</Badge>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Father's Name</p>
-                <p className="text-sm font-semibold">{memberInfo.father_name || "---"}</p>
-              </div>
-              {/* <div>
-                <p className="text-xs text-muted-foreground">Religion</p>
-                <p className="text-sm font-semibold">{memberInfo.religion || "---"}</p>
-              </div> */}
-              <div>
-                <p className="text-xs text-muted-foreground">Aadhaar Number</p>
-                <p className="text-sm font-mono font-semibold">{memberInfo.aadhaar_no || "---"}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Phone Number</p>
-                <p className="text-sm font-semibold">{memberInfo.mobile_no || "---"}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Ledger Number</p>
-                <p className="text-sm font-mono font-semibold">{memberInfo.ledger_folio_number || "---"}</p>
-              </div>
+              <dl className="grid grid-cols-1 gap-x-4 gap-y-3 @[16rem]:grid-cols-2">
+                <SummaryField label="Member No" value={memberInfo.membership_no} mono />
+                <SummaryField label="Aadhaar Number" value={memberInfo.aadhaar_no} mono />
+                <SummaryField label="Phone Number" value={memberInfo.mobile_no} mono />
+                <SummaryField label="Ledger Folio No" value={memberInfo.ledger_folio_number} mono />
+              </dl>
             </div>
-            <div className="flex shrink-0 flex-wrap items-start gap-4 sm:flex-col sm:items-end">
+            {/* Right: photo above signature, equal-width frames, centred */}
+            <div className="flex w-24 shrink-0 flex-col items-center gap-3">
               <CustomerImageFrame
                 kind="photo"
                 doc={docs.photo}
                 loading={docsLoading}
                 onEnlarge={(src) => setViewing({ src, kind: "photo" })}
+                sizeClassName={SUMMARY_PHOTO_SIZE}
               />
               <CustomerImageFrame
                 kind="signature"
                 doc={docs.signature}
                 loading={docsLoading}
                 onEnlarge={(src) => setViewing({ src, kind: "signature" })}
-                className="sm:items-end"
+                sizeClassName={SUMMARY_SIGNATURE_SIZE}
               />
             </div>
           </div>
