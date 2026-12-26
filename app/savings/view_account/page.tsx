@@ -2,7 +2,7 @@
 
 import { popup } from "@/lib/popup"
 import { formatDate as formatDisplayDate } from "@/lib/date-format"
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -29,7 +29,6 @@ import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary
 import { NomineeEditor, nomineeTotals, MAX_NOMINEES, type NomineeEntry } from "@/components/nominee-editor"
 import { duplicateNomineeError, type NomineeRecord } from "@/lib/member-nominee-history"
 import { useCustomerAgeRules } from "@/hooks/useCustomerAgeRules"
-import { LensInput } from "@/components/lens-input"
 import { MemberLookupDialog, type MemberLookupResult } from "@/components/lookups/member-lookup"
 import {
   SAVINGS_OPERATION_TYPES,
@@ -91,6 +90,7 @@ type SecondaryHolder = {
   membership_no: string
   full_name: string
   father_name?: string | null
+  date_of_birth?: string | null
   mobile_no?: string | null
   status?: string | null
 }
@@ -169,6 +169,8 @@ export default function ViewModifyAccountPage() {
   const [secondaryError, setSecondaryError] = useState("")
   const [isSecondarySearching, setIsSecondarySearching] = useState(false)
   const [secondarySearchOpen, setSecondarySearchOpen] = useState(false)
+  // Bumped on every lookup / typed change, so a slower earlier lookup can't fill in the wrong member
+  const secondaryLookupSeq = useRef(0)
   const [isSaving, setIsSaving] = useState(false)
   const [successOpen, setSuccessOpen] = useState(false)
   const [successMessage, setSuccessMessage] = useState("")
@@ -301,6 +303,8 @@ export default function ViewModifyAccountPage() {
     setEditOperationType(account.operation_type || "SINGLE")
     resetSecondaryEdit(account)
     setIsEditing(true)
+    const saved = savedSecondaryOf(account)
+    if (saved) loadSecondaryHolder(saved.membership_no, true)
   }
 
   const handleCancelEdit = () => {
@@ -319,17 +323,21 @@ export default function ViewModifyAccountPage() {
     setEditOperationType(value)
     setSecondaryError("")
     if (!needsSecondaryHolder(value)) {
+      secondaryLookupSeq.current++
+      setIsSecondarySearching(false)
       setEditSecondary(null)
       setEditSecondaryNo("")
     }
   }
 
   // Look up the secondary holder by membership number (active member of this branch)
-  const loadSecondaryHolder = async (memberNo: string) => {
+  // quiet: filling in the saved holder's details — keep what is shown if the lookup finds nothing
+  const loadSecondaryHolder = async (memberNo: string, quiet = false) => {
     const no = memberNo.trim()
     if (!no || !account) return
+    const seq = ++secondaryLookupSeq.current
     setEditSecondaryNo(no)
-    setEditSecondary(null)
+    if (!quiet) setEditSecondary(null)
     setSecondaryError("")
     if (String(account.membership_no) === no) {
       setSecondaryError(SECONDARY_HOLDER_SAME_AS_HOLDER_MESSAGE)
@@ -348,21 +356,23 @@ export default function ViewModifyAccountPage() {
         return
       }
       const data = await res.json().catch(() => ({}))
+      if (seq !== secondaryLookupSeq.current) return
       if (res.ok && data.found && data.member) {
         setEditSecondary({
           membership_no: String(data.member.membership_no),
           full_name: data.member.full_name || "",
           father_name: data.member.father_name ?? null,
+          date_of_birth: data.member.date_of_birth ?? null,
           mobile_no: data.member.mobile_no ?? null,
           status: data.member.status ?? null,
         })
-      } else {
+      } else if (!quiet) {
         setSecondaryError("No active member found with this membership number.")
       }
     } catch {
-      setSecondaryError("Failed to search member. Please try again.")
+      if (!quiet && seq === secondaryLookupSeq.current) setSecondaryError("Failed to search member. Please try again.")
     } finally {
-      setIsSecondarySearching(false)
+      if (seq === secondaryLookupSeq.current) setIsSecondarySearching(false)
     }
   }
 
@@ -948,70 +958,91 @@ export default function ViewModifyAccountPage() {
                                 )}
                               </div>
                               {isEditing && needsSecondaryHolder(editOperationType) && (
-                                <div className="col-span-2 space-y-2">
-                                  <Label htmlFor="edit-secondary-holder" className="text-xs text-muted-foreground">
+                                <div className="col-span-2 space-y-3 rounded-lg border-2 border-dashed border-teal-500/60 p-4">
+                                  <Label htmlFor="edit-secondary-holder" className="text-sm font-semibold text-foreground">
                                     Secondary Holder <span className="text-red-600" aria-hidden="true">*</span>
                                   </Label>
-                                  <div className="flex max-w-xl gap-2">
-                                    <LensInput
-                                      id="edit-secondary-holder"
-                                      placeholder="Enter secondary holder's membership number"
-                                      value={editSecondaryNo}
-                                      onChange={(e) => {
-                                        setEditSecondaryNo(e.target.value)
-                                        setEditSecondary(null)
-                                        setSecondaryError("")
-                                      }}
-                                      onKeyDown={(e) => e.key === "Enter" && loadSecondaryHolder(editSecondaryNo)}
-                                      autoComplete="off"
-                                      busy={isSecondarySearching}
-                                      disabled={isSaving}
-                                      onLensClick={() => setSecondarySearchOpen(true)}
-                                      lensLabel="Find Member"
-                                      className="h-8"
-                                      aria-invalid={!!secondaryError}
-                                      aria-describedby="edit-secondary-holder-error"
-                                    />
+                                  <div className="flex gap-2">
+                                    <div className="relative min-w-0 flex-1">
+                                      <Input
+                                        id="edit-secondary-holder"
+                                        placeholder="Enter secondary holder's membership number"
+                                        value={editSecondaryNo}
+                                        onChange={(e) => {
+                                          secondaryLookupSeq.current++
+                                          setEditSecondaryNo(e.target.value)
+                                          setEditSecondary(null)
+                                          setSecondaryError("")
+                                          setIsSecondarySearching(false)
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter") {
+                                            e.preventDefault()
+                                            loadSecondaryHolder(editSecondaryNo)
+                                          }
+                                        }}
+                                        onBlur={() => {
+                                          // Typed a number and left the field: look it up (once)
+                                          if (editSecondaryNo.trim() && !editSecondary && !isSecondarySearching && !secondaryError) {
+                                            loadSecondaryHolder(editSecondaryNo)
+                                          }
+                                        }}
+                                        autoComplete="off"
+                                        inputMode="numeric"
+                                        disabled={isSaving}
+                                        className="pr-9"
+                                        aria-required="true"
+                                        aria-invalid={!!secondaryError}
+                                        aria-describedby="edit-secondary-holder-error"
+                                      />
+                                      {isSecondarySearching && (
+                                        <Loader2
+                                          className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground"
+                                          aria-label="Looking up member"
+                                        />
+                                      )}
+                                    </div>
                                     <Button
                                       type="button"
                                       variant="outline"
-                                      size="sm"
-                                      className="h-8 shrink-0"
-                                      disabled={!editSecondaryNo.trim() || isSecondarySearching || isSaving}
-                                      onClick={() => loadSecondaryHolder(editSecondaryNo)}
-                                    >
-                                      Load
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      size="sm"
-                                      className="h-8 shrink-0 gap-1.5"
+                                      className="shrink-0"
                                       disabled={isSaving}
+                                      onMouseDown={(e) => e.preventDefault()}
                                       onClick={() => setSecondarySearchOpen(true)}
                                     >
-                                      <Search className="h-3.5 w-3.5" aria-hidden="true" />
                                       Find Member
                                     </Button>
                                   </div>
-                                  <p id="edit-secondary-holder-error" className="text-xs text-red-600" aria-live="polite">
-                                    {secondaryError}
-                                  </p>
+                                  {secondaryError && (
+                                    <p id="edit-secondary-holder-error" className="text-sm text-red-600" role="alert">
+                                      {secondaryError}
+                                    </p>
+                                  )}
                                   {editSecondary && (
-                                    <div className="max-w-xl rounded-lg border border-teal-200 bg-teal-50/40 p-3 dark:border-teal-800 dark:bg-teal-950/20">
-                                      <div className="flex items-center justify-between gap-2">
-                                        <p className="text-sm font-semibold">{editSecondary.full_name || "---"}</p>
-                                        {editSecondary.status && (
-                                          <Badge variant="outline" className="border-teal-300 text-teal-700">{editSecondary.status}</Badge>
-                                        )}
-                                      </div>
-                                      <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
-                                        <div><span className="text-muted-foreground">Membership No: </span><span className="font-mono">{editSecondary.membership_no}</span></div>
-                                        <div><span className="text-muted-foreground">Mobile: </span>{editSecondary.mobile_no || "---"}</div>
-                                        {editSecondary.father_name ? (
-                                          <div><span className="text-muted-foreground">Father&apos;s Name: </span>{editSecondary.father_name}</div>
-                                        ) : null}
-                                      </div>
+                                    <div className="flex items-start gap-4 rounded-lg border border-teal-200 bg-teal-50/40 p-3 text-sm dark:border-teal-800 dark:bg-teal-950/20">
+                                      <dl className="grid flex-1 grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2">
+                                        <div>
+                                          <dt className="inline text-muted-foreground">Name: </dt>
+                                          <dd className="inline font-medium">{editSecondary.full_name || "---"}</dd>
+                                        </div>
+                                        <div>
+                                          <dt className="inline text-muted-foreground">Father&apos;s Name: </dt>
+                                          <dd className="inline font-medium">{editSecondary.father_name || "---"}</dd>
+                                        </div>
+                                        <div>
+                                          <dt className="inline text-muted-foreground">Membership No: </dt>
+                                          <dd className="inline font-mono font-medium">{editSecondary.membership_no}</dd>
+                                        </div>
+                                        <div>
+                                          <dt className="inline text-muted-foreground">Date of Birth: </dt>
+                                          <dd className="inline font-medium">{editSecondary.date_of_birth ? formatDate(editSecondary.date_of_birth) : "---"}</dd>
+                                        </div>
+                                      </dl>
+                                      {editSecondary.status && (
+                                        <Badge variant="outline" className="shrink-0 border-teal-300 text-xs uppercase text-teal-700">
+                                          {editSecondary.status}
+                                        </Badge>
+                                      )}
                                     </div>
                                   )}
                                 </div>
