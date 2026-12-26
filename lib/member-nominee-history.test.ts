@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest"
-import { diffNominees, duplicateNomineeError, nomineeFieldName, nomineeSummary, type NomineeRecord } from "./member-nominee-history"
+import {
+  diffNominees,
+  duplicateNomineeError,
+  nomineeFieldName,
+  nomineeSummary,
+  savingsNomineeFieldPrefix,
+  type NomineeRecord,
+} from "./member-nominee-history"
 
 // Synthetic nominees only
 const nom = (over: Partial<NomineeRecord> = {}): NomineeRecord => ({
@@ -112,5 +119,26 @@ describe("duplicateNomineeError", () => {
   it("rejects the same member nominee twice", () => {
     const m = { is_member: true, membership_id: "1234", name: "X", dob: null }
     expect(duplicateNomineeError([m, a, { ...m, name: "Y" }])).toBe("Nominee 3 is the same person as nominee 1.")
+  })
+})
+
+describe("savings account nominees (field prefix)", () => {
+  const prefix = savingsNomineeFieldPrefix(" 2310800101000025 ")
+  it("names the account in the field, within 50 characters", () => {
+    expect(prefix).toBe("A/c 2310800101000025 ")
+    expect(nomineeFieldName(a, prefix)).toBe("A/c 2310800101000025 Nominee - Test Nominee A")
+    expect(nomineeFieldName({ name: "X".repeat(80) }, prefix)).toHaveLength(50)
+  })
+  it("adds, modifies and removes with the prefixed field name", () => {
+    const added = nom({ id: null, name: "Test Nominee D" })
+    const changedB = { ...b, percentage: 25 }
+    expect(diffNominees([a, b], [changedB, added], { fieldPrefix: prefix })).toEqual([
+      { kind: "modified", field_name: "A/c 2310800101000025 Nominee - Test Nominee B", old_value: nomineeSummary(b), new_value: nomineeSummary(changedB) },
+      { kind: "added", field_name: "A/c 2310800101000025 Nominee - Test Nominee D", old_value: null, new_value: nomineeSummary(added) },
+      { kind: "removed", field_name: "A/c 2310800101000025 Nominee - Test Nominee A", old_value: nomineeSummary(a), new_value: null },
+    ])
+  })
+  it("without a prefix the membership format is unchanged", () => {
+    expect(diffNominees([a], [])[0].field_name).toBe("Nominee - Test Nominee A")
   })
 })

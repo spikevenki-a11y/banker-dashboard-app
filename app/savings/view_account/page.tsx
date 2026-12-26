@@ -26,7 +26,9 @@ import { Textarea } from "@/components/ui/textarea"
 import { ArrowLeft, Search, Loader2, CreditCard, Banknote, Calendar, ArrowDownRight, ArrowUpRight, Edit3, Save, X, CheckCircle2, History, Plus, Minus, UserPlus, Trash2, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
-import { isValidNomineePhone, normaliseNomineePhone } from "@/lib/savings-nominees"
+import { NomineeEditor, nomineeTotals, MAX_NOMINEES, type NomineeEntry } from "@/components/nominee-editor"
+import { duplicateNomineeError, type NomineeRecord } from "@/lib/member-nominee-history"
+import { useCustomerAgeRules } from "@/hooks/useCustomerAgeRules"
 import { formatCurrency as formatINR, type Numeric } from "@/lib/number-format"
 
 type AccountDetails = {
@@ -110,8 +112,22 @@ type Nominee = {
   percentage?: number | null
 }
 
-const NOMINEE_RELATIONS = ["Father", "Mother", "Spouse", "Son", "Daughter", "Brother", "Sister", "Other"]
-const MAX_NOMINEES = 4
+// Saved nominee (GET ?for_edit=1) → entry of the shared nominee editor
+const toNomineeEntries = (rows: NomineeRecord[]): NomineeEntry[] =>
+  rows.map((n) => ({
+    id: n.id,
+    name: n.name,
+    relation: n.relation,
+    is_member: n.is_member,
+    membership_id: n.member_id,
+    dob: n.dob,
+    gender: n.gender,
+    age: n.age,
+    address: n.address,
+    phone: n.phone,
+    percentage: n.percentage,
+    guardian_name: n.guardian_name,
+  }))
 
 export default function ViewModifyAccountPage() {
   const router = useRouter()
@@ -155,12 +171,15 @@ export default function ViewModifyAccountPage() {
   const [nominees, setNominees] = useState<Nominee[]>([])
   const [isLoadingNominees, setIsLoadingNominees] = useState(false)
   const [isEditingNominees, setIsEditingNominees] = useState(false)
-  const [editNomineeList, setEditNomineeList] = useState<Nominee[]>([])
-  const [draftNomineeName, setDraftNomineeName] = useState("")
-  const [draftNomineePhone, setDraftNomineePhone] = useState("")
-  const [draftNomineeRelation, setDraftNomineeRelation] = useState("")
+  // Modify Nominees: the shared nominee editor (same form and rules as Edit Member → Nominees)
+  const [editNominees, setEditNominees] = useState<NomineeEntry[]>([])
+  const [editNomineesBaseline, setEditNomineesBaseline] = useState("[]")
+  const [isLoadingEditNominees, setIsLoadingEditNominees] = useState(false)
+  const [nomineeDraftOpen, setNomineeDraftOpen] = useState(false)
   const [isSavingNominees, setIsSavingNominees] = useState(false)
   const [nomineeError, setNomineeError] = useState("")
+  // Business date, for nominee ages
+  const { businessDate } = useCustomerAgeRules()
 
   // Search Savings Account state
   type SearchFields = {
@@ -213,6 +232,8 @@ export default function ViewModifyAccountPage() {
     setSearchError("")
     setAccount(null)
     setIsEditing(false)
+    setIsEditingNominees(false)
+    setNomineeError("")
 
     try {
       const res = await fetch(`/api/savings/account-details?account_number=${encodeURIComponent(accNo)}`, {
@@ -330,84 +351,107 @@ export default function ViewModifyAccountPage() {
     }
   }
 
-  const handleEditNomineesStart = () => {
-    setEditNomineeList(nominees.map((n) => ({ ...n })))
-    setDraftNomineeName("")
-    setDraftNomineePhone("")
-    setDraftNomineeRelation("")
+  // Modify: load the account's nominees with their ids (so edits are recorded in the history)
+  const handleEditNomineesStart = async () => {
+    if (!account) return
     setNomineeError("")
-    setIsEditingNominees(true)
+    setIsLoadingEditNominees(true)
+    try {
+      const qs = new URLSearchParams({ account_number: account.account_number, for_edit: "1" })
+      const res = await fetch(`/api/savings/nominees?${qs}`, { credentials: "include" })
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) throw new Error(data.error || "Failed to load nominees.")
+      const entries = toNomineeEntries(data.nominees || [])
+      setEditNominees(entries)
+      setEditNomineesBaseline(JSON.stringify(entries))
+      setNomineeDraftOpen(false)
+      setIsEditingNominees(true)
+    } catch (e: unknown) {
+      popup.error(e instanceof Error ? e.message : "Failed to load nominees.")
+    } finally {
+      setIsLoadingEditNominees(false)
+    }
   }
 
-  const handleCancelNomineesEdit = () => {
+  const nomineesDirty = isEditingNominees && JSON.stringify(editNominees) !== editNomineesBaseline
+  const editNomineeTotals = nomineeTotals(editNominees)
+  const nomineeSaveBlocker = nomineeDraftOpen
+    ? "Click Add Nominee / Update Nominee to add what you entered, or clear the form."
+    : !editNomineeTotals.ok
+      ? `Nominee shares total ${editNomineeTotals.total}%. They must add up to exactly 100%.`
+      : duplicateNomineeError(editNominees) || ""
+
+  const handleCancelNomineesEdit = async () => {
+    if (nomineesDirty || nomineeDraftOpen) {
+      const discard = await popup.confirm({
+        title: "Discard Nominee Changes",
+        message: "Discard the nominee changes you have not saved?",
+        confirmText: "Discard",
+        cancelText: "Keep Editing",
+        destructive: true,
+      })
+      if (!discard) return
+    }
     setIsEditingNominees(false)
+    setEditNominees([])
+    setEditNomineesBaseline("[]")
+    setNomineeDraftOpen(false)
     setNomineeError("")
-    setDraftNomineeName("")
-    setDraftNomineePhone("")
-    setDraftNomineeRelation("")
-  }
-
-  // New nominee's phone (optional): 10 digits when given
-  const draftNomineePhoneValue = normaliseNomineePhone(draftNomineePhone)
-  const draftNomineePhoneError =
-    draftNomineePhoneValue && !isValidNomineePhone(draftNomineePhoneValue) ? "Phone number must be 10 digits." : ""
-
-  const handleAddDraftNominee = () => {
-    if (!draftNomineeName.trim() || !draftNomineeRelation || draftNomineePhoneError) return
-    if (editNomineeList.length >= MAX_NOMINEES) return
-    setEditNomineeList((prev) => [
-      ...prev,
-      { name: draftNomineeName.trim(), relation: draftNomineeRelation, phone: normaliseNomineePhone(draftNomineePhone) || null },
-    ])
-    setDraftNomineeName("")
-    setDraftNomineePhone("")
-    setDraftNomineeRelation("")
-  }
-
-  // Phone of a nominee already in the edit list (editable for every nominee)
-  const handleEditNomineePhone = (idx: number, value: string) => {
-    setEditNomineeList((prev) => prev.map((n, i) => (i === idx ? { ...n, phone: value } : n)))
-  }
-
-  const handleRemoveDraftNominee = (idx: number) => {
-    setEditNomineeList((prev) => prev.filter((_, i) => i !== idx))
   }
 
   const handleSaveNominees = async () => {
-    if (!account) return
-
-    const listToSave = editNomineeList.map((n) => ({ ...n, phone: normaliseNomineePhone(n.phone) || null }))
-    const badPhone = listToSave.findIndex((n) => n.phone && !isValidNomineePhone(n.phone))
-    if (badPhone >= 0) {
-      setNomineeError(`Nominee ${badPhone + 1}: phone number must be 10 digits.`)
+    if (!account || !nomineesDirty || isSavingNominees) return
+    if (nomineeSaveBlocker) {
+      setNomineeError(nomineeSaveBlocker)
       return
     }
-
-    setIsSavingNominees(true)
     setNomineeError("")
-    try {
-      const res = await fetch("/api/savings/nominees", {
-        method: "PUT",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          account_number: account.account_number,
-          nominees: listToSave,
-        }),
-      })
-
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error)
-
-      setNominees(listToSave)
-      setIsEditingNominees(false)
-      setSuccessMessage(`Nominee details for account ${account.account_number} have been updated successfully.`)
-      setSuccessOpen(true)
-    } catch (e: any) {
-      setNomineeError(e.message || "Failed to update nominee details. Please try again.")
-    } finally {
-      setIsSavingNominees(false)
-    }
+    const accNo = account.account_number
+    await popup.confirm({
+      title: "Save Nominees",
+      message:
+        editNominees.length === 0
+          ? `Remove all nominees of account ${accNo}?`
+          : `Save ${editNominees.length} nominee${editNominees.length !== 1 ? "s" : ""} (total ${editNomineeTotals.total}%) for account ${accNo}?`,
+      confirmText: "Save",
+      destructive: editNominees.length === 0,
+      onConfirm: async () => {
+        setIsSavingNominees(true)
+        try {
+          const res = await fetch("/api/savings/nominees", {
+            method: "PUT",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ account_number: accNo, nominees: editNominees }),
+          })
+          if (res.status === 401) {
+            router.push("/login")
+            return
+          }
+          const data = await res.json().catch(() => ({}))
+          if (!res.ok || !data.success) {
+            setNomineeError(data.error || "Failed to update nominee details.")
+            return
+          }
+          setIsEditingNominees(false)
+          setEditNominees([])
+          setEditNomineesBaseline("[]")
+          fetchNominees(accNo)
+          setSuccessMessage(data.changed > 0
+            ? `Nominee details for account ${accNo} have been updated successfully.`
+            : `No changes to the nominee details of account ${accNo} were made.`)
+          setSuccessOpen(true)
+        } catch {
+          setNomineeError("Failed to update nominee details. Please try again.")
+        } finally {
+          setIsSavingNominees(false)
+        }
+      },
+    })
   }
 
   const handleSubmitTransaction = async () => {
@@ -1115,17 +1159,33 @@ export default function ViewModifyAccountPage() {
                             <CardDescription>Nominees registered against this account (up to {MAX_NOMINEES})</CardDescription>
                           </div>
                           {!isEditingNominees ? (
-                            <Button variant="outline" size="sm" onClick={handleEditNomineesStart} className="bg-transparent">
-                              <Edit3 className="mr-2 h-4 w-4" />
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={handleEditNomineesStart}
+                              disabled={isLoadingEditNominees || isLoadingNominees}
+                              className="bg-transparent"
+                            >
+                              {isLoadingEditNominees ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Edit3 className="mr-2 h-4 w-4" />}
                               Modify
                             </Button>
                           ) : (
-                            <div className="flex gap-2">
-                              <Button variant="outline" size="sm" onClick={handleCancelNomineesEdit} className="bg-transparent">
+                            <div className="flex items-center gap-2">
+                              {nomineesDirty && (
+                                <Badge variant="outline" className="border-amber-300 bg-amber-50 text-[10px] text-amber-700">
+                                  Unsaved nominee changes
+                                </Badge>
+                              )}
+                              <Button variant="outline" size="sm" onClick={handleCancelNomineesEdit} disabled={isSavingNominees} className="bg-transparent">
                                 <X className="mr-2 h-4 w-4" />
                                 Cancel
                               </Button>
-                              <Button size="sm" onClick={handleSaveNominees} disabled={isSavingNominees} className="bg-teal-600 hover:bg-teal-700 text-white">
+                              <Button
+                                size="sm"
+                                onClick={handleSaveNominees}
+                                disabled={!nomineesDirty || isSavingNominees || !!nomineeSaveBlocker}
+                                className="bg-teal-600 hover:bg-teal-700 text-white"
+                              >
                                 {isSavingNominees ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                                 Save
                               </Button>
@@ -1162,105 +1222,26 @@ export default function ViewModifyAccountPage() {
                             )
                           ) : (
                             <>
-                              {editNomineeList.length > 0 && (
-                                <div className="rounded-lg border divide-y">
-                                  {editNomineeList.map((n, idx) => (
-                                    <div key={idx} className="flex items-center justify-between px-3 py-2">
-                                      <div className="flex items-center gap-3">
-                                        <div className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-100 text-xs font-bold text-teal-700">
-                                          {idx + 1}
-                                        </div>
-                                        <div>
-                                          <p className="text-sm font-medium">{n.name}</p>
-                                          <p className="text-xs text-muted-foreground">{n.relation}{n.percentage ? ` · ${n.percentage}%` : ""}</p>
-                                          <Input
-                                            type="tel"
-                                            inputMode="numeric"
-                                            maxLength={15}
-                                            value={n.phone ?? ""}
-                                            onChange={(e) => handleEditNomineePhone(idx, e.target.value)}
-                                            placeholder="Phone number"
-                                            aria-label={`Nominee ${idx + 1} phone number`}
-                                            className="mt-1 h-7 w-44 text-xs"
-                                          />
-                                        </div>
-                                      </div>
-                                      <Button
-                                        variant="ghost"
-                                        size="icon"
-                                        className="h-7 w-7 text-muted-foreground hover:text-red-500 hover:bg-red-50"
-                                        onClick={() => handleRemoveDraftNominee(idx)}
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </Button>
-                                    </div>
-                                  ))}
-                                </div>
+                              <p className="text-xs text-muted-foreground">
+                                Add, edit or remove nominees, then click Save. Up to {MAX_NOMINEES} nominees; shares must total exactly 100%.
+                              </p>
+                              <NomineeEditor
+                                nominees={editNominees}
+                                onChange={setEditNominees}
+                                asOfDate={businessDate || undefined}
+                                excludeMembershipNo={String(account.membership_no)}
+                                excludeMessage="The account holder cannot be their own nominee."
+                                disabled={isSavingNominees}
+                                showMemberSearch
+                                enrollRules
+                                allowEdit
+                                confirmRemove
+                                onDraftStartedChange={setNomineeDraftOpen}
+                              />
+                              {nomineesDirty && nomineeSaveBlocker && !nomineeError && (
+                                <p className="text-sm text-red-600" role="alert">{nomineeSaveBlocker}</p>
                               )}
-
-                              {editNomineeList.length === 0 && (
-                                <p className="text-sm text-muted-foreground">No nominees added yet.</p>
-                              )}
-
-                              {editNomineeList.length < MAX_NOMINEES && (
-                                <div className="rounded-lg border border-dashed border-teal-200 bg-teal-50/30 p-4 space-y-3">
-                                  <p className="text-xs font-medium text-teal-700 flex items-center gap-1.5">
-                                    <UserPlus className="h-3.5 w-3.5" />
-                                    Add Nominee
-                                  </p>
-                                  <div className="grid grid-cols-2 gap-3">
-                                    <div className="space-y-1.5">
-                                      <Label className="text-xs">Nominee Name</Label>
-                                      <Input
-                                        value={draftNomineeName}
-                                        onChange={(e) => setDraftNomineeName(e.target.value)}
-                                        placeholder="Enter nominee name"
-                                        onKeyDown={(e) => e.key === "Enter" && handleAddDraftNominee()}
-                                      />
-                                    </div>
-                                    <div className="space-y-1.5">
-                                      <Label className="text-xs">Relationship</Label>
-                                      <Select value={draftNomineeRelation} onValueChange={setDraftNomineeRelation}>
-                                        <SelectTrigger>
-                                          <SelectValue placeholder="Select relationship" />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                          {NOMINEE_RELATIONS.map((r) => (
-                                            <SelectItem key={r} value={r}>
-                                              {r}
-                                            </SelectItem>
-                                          ))}
-                                        </SelectContent>
-                                      </Select>
-                                    </div>
-                                    <div className="space-y-1.5">
-                                      <Label className="text-xs">Phone Number</Label>
-                                      <Input
-                                        type="tel"
-                                        inputMode="numeric"
-                                        maxLength={15}
-                                        value={draftNomineePhone}
-                                        onChange={(e) => setDraftNomineePhone(e.target.value)}
-                                        placeholder="Enter 10-digit phone number"
-                                        onKeyDown={(e) => e.key === "Enter" && handleAddDraftNominee()}
-                                      />
-                                      {draftNomineePhoneError && <p className="text-xs text-red-600">{draftNomineePhoneError}</p>}
-                                    </div>
-                                  </div>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={handleAddDraftNominee}
-                                    disabled={!draftNomineeName.trim() || !draftNomineeRelation || !!draftNomineePhoneError}
-                                    className="gap-1.5 bg-white border-teal-300 text-teal-700 hover:bg-teal-50 hover:text-teal-800"
-                                  >
-                                    <UserPlus className="h-3.5 w-3.5" />
-                                    Add Nominee
-                                  </Button>
-                                </div>
-                              )}
-
-                              {nomineeError && <p className="text-sm text-red-500">{nomineeError}</p>}
+                              {nomineeError && <p className="text-sm text-red-500" role="alert">{nomineeError}</p>}
                             </>
                           )}
                         </CardContent>

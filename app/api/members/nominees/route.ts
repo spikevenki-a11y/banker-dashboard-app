@@ -3,40 +3,12 @@ import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
 import pool from "@/lib/connection/db"
 import { cleanNominees, MAX_SAVINGS_NOMINEES, saveSavingsNominees, type SavingsNomineeInput } from "@/lib/savings-nominees"
-import { diffNominees, duplicateNomineeError, type NomineeRecord } from "@/lib/member-nominee-history"
+import { diffNominees, duplicateNomineeError } from "@/lib/member-nominee-history"
 import { recordNomineeChanges } from "@/lib/member-edit-history"
+import { readNomineeRecords } from "@/lib/nominee-records"
 
-type Queryable = { query: (text: string, params?: unknown[]) => Promise<{ rows: any[] }> }
-
-// The membership's own nominees (nominee_details.account_number = membership_no), in entry
-// order. Read through to_jsonb so guardian_name is optional (scripts/104 may not be run).
-async function readMembershipNominees(db: Queryable, branchId: string, membershipNo: string, lock = false): Promise<NomineeRecord[]> {
-  const { rows } = await db.query(
-    `SELECT to_jsonb(nd) AS j, TO_CHAR(nd.nominee_dob, 'YYYY-MM-DD') AS dob
-     FROM nominee_details nd
-     WHERE nd.branch_id = $1 AND nd.account_number = $2
-     ORDER BY nd.created_at ASC, nd.id ASC${lock ? " FOR UPDATE" : ""}`,
-    [branchId, membershipNo]
-  )
-  return rows.map((r) => {
-    const j = r.j || {}
-    const pct = j.nominee_percentage == null ? null : Number(j.nominee_percentage)
-    return {
-      id: j.id == null ? null : String(j.id),
-      name: j.nominee_name ?? "",
-      relation: j.nominee_relation ?? "",
-      is_member: j.is_member === true,
-      member_id: j.member_id ?? null,
-      dob: r.dob ?? null,
-      gender: j.nominee_gender ?? null,
-      age: j.nominee_age == null ? null : Number(j.nominee_age),
-      address: j.nominee_address ?? null,
-      phone: j.nominee_phone ?? null,
-      percentage: pct !== null && Number.isFinite(pct) && pct > 0 ? pct : null,
-      guardian_name: j.guardian_name ?? null,
-    }
-  })
-}
+// The membership's own nominees (nominee_details.account_number = membership_no), in entry order.
+const readMembershipNominees = readNomineeRecords
 
 // Nominees registered on a member's savings accounts (nominee_details),
 // for display in Member Management → View Member.
