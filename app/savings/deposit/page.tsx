@@ -1,13 +1,12 @@
 "use client"
 
 import { formatDate as formatDisplayDate } from "@/lib/date-format"
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Badge } from "@/components/ui/badge"
 import { Textarea } from "@/components/ui/textarea"
 import {
   Select,
@@ -40,21 +39,31 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import {
-  ArrowLeft,
   Loader2,
   CheckCircle2,
-  User,
-  CreditCard,
-  Banknote,
-  ArrowDownRight,
-  ArrowUpRight,
   History,
+  ShieldCheck,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
 import { LensInput } from "@/components/lens-input"
 import { SavingsAccountLookupDialog, type SavingsAccountSearchResult } from "@/components/lookups/savings-account-lookup"
 import { formatCurrency } from "@/lib/number-format"
+import { popup } from "@/lib/popup"
+import { cn } from "@/lib/utils"
+import { toPaise, toRupees, ZERO_PAISE, type Paise } from "@/lib/money"
+import {
+  checkDepositAmount,
+  depositAmountInWords,
+  depositLimitsOf,
+  depositPanError,
+  isPanRequiredForDeposit,
+  maskPanNo,
+  normalizePan,
+  type DepositLimits,
+} from "@/lib/savings-deposit-rules"
+import { StickyActionBar } from "@/components/sticky-action-bar"
+import { SavingsTransactionsTable, type SavingsTxnRow } from "@/components/savings-transactions-table"
 
 type AccountInfo = {
   account_number: string
@@ -75,25 +84,40 @@ type AccountInfo = {
   maximum_deposit: number
 }
 
-type Transaction = {
-  id: string
-  transaction_type: string
-  voucher_type: string
-  debit_amount: number
-  credit_amount: number
-  running_balance: number
-  narration: string
-  voucher_no: number
-  gl_batch_id: number
-  batch_status: string
-  created_by: string
-  transaction_date: string
+type Transaction = SavingsTxnRow
+
+// GET /api/savings/deposit-precheck: scheme limits, the member's cash deposits today, PAN on file
+type DepositPrecheck = {
+  holderName: string
+  limits: DepositLimits
+  cashToday: Paise
+  panOnFile: boolean
+  panMasked: string
+}
+
+// Safe paise from a pg NUMERIC string / number (display only)
+function paiseOf(v: unknown): Paise {
+  try {
+    return toPaise(v as string | number | null | undefined)
+  } catch {
+    return ZERO_PAISE
+  }
 }
 
 function formatDate(d: string) {
   if (!d) return "---"
   return formatDisplayDate(d)
 }
+
+// "4" / "4.00" → "4.00% p.a." (display only)
+function formatRate(rate: unknown): string {
+  const n = Number(rate)
+  return rate == null || rate === "" || !Number.isFinite(n) ? "---" : `${n.toFixed(2)}% p.a.`
+}
+
+// Label and value side by side, as in the summary cards on the right
+const SUMMARY_ROWS = "grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm"
+const OUTLINE_BUTTON = "h-11 border-slate-300 bg-card px-4 text-base font-semibold dark:border-input"
 
 export default function DepositPage() {
   const router = useRouter()
@@ -146,6 +170,21 @@ export default function DepositPage() {
   const [successOpen, setSuccessOpen] = useState(false)
   const [successMessage, setSuccessMessage] = useState("")
   const [formError, setFormError] = useState("")
+  // Amount / PAN messages show once the user has typed or tried to save
+  const [amountTouched, setAmountTouched] = useState(false)
+  const [submitAttempted, setSubmitAttempted] = useState(false)
+  // Blocks a second save while one is being confirmed or sent (double click)
+  const inFlightRef = useRef(false)
+  // Account the latest precheck was asked for: a late answer for another account is ignored
+  const precheckForRef = useRef("")
+
+  // Deposit checks (limits, cash deposited today, PAN)
+  const [precheck, setPrecheck] = useState<DepositPrecheck | null>(null)
+  const [isLoadingPrecheck, setIsLoadingPrecheck] = useState(false)
+  const [precheckError, setPrecheckError] = useState("")
+  const [pan, setPan] = useState("")
+  const [panServerError, setPanServerError] = useState("")
+  const [amountServerError, setAmountServerError] = useState("")
 
   // Account search popup (shared Search Savings Account lookup)
   const [searchDialogOpen, setSearchDialogOpen] = useState(false)
@@ -177,11 +216,70 @@ export default function DepositPage() {
     }
   }
 
+  const fetchPrecheck = async (accNo: string) => {
+    precheckForRef.current = accNo
+    setIsLoadingPrecheck(true)
+    setPrecheckError("")
+    try {
+      const res = await fetch(`/api/savings/deposit-precheck?account=${encodeURIComponent(accNo)}`, {
+        credentials: "include",
+      })
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json()
+      if (precheckForRef.current !== accNo) return
+      if (!res.ok || !data.success) {
+        setPrecheck(null)
+        setPrecheckError(data.error || "Could not load the deposit limits. Please try again.")
+        return
+      }
+      setPrecheck({
+        holderName: data.holder_name || "",
+        limits: depositLimitsOf({
+          minimum_deposit: data.limits?.minimum,
+          maximum_deposit: data.limits?.maximum,
+          max_cash_deposit_per_txn: data.limits?.max_cash_per_txn,
+        }),
+        cashToday: paiseOf(data.cash_deposited_today),
+        panOnFile: !!data.pan_on_file,
+        panMasked: data.pan_masked || "",
+      })
+    } catch {
+      if (precheckForRef.current !== accNo) return
+      setPrecheck(null)
+      setPrecheckError("Could not load the deposit limits. Please try again.")
+    } finally {
+      if (precheckForRef.current === accNo) setIsLoadingPrecheck(false)
+    }
+  }
+
+  // Clears the deposit being entered (amount, PAN, messages) — not the account
+  const clearDepositEntry = () => {
+    setAmount("")
+    setNarration("")
+    setVoucherType("")
+    setSelectedBatch(0)
+    setPan("")
+    setFormError("")
+    setPanServerError("")
+    setAmountServerError("")
+    setAmountTouched(false)
+    setSubmitAttempted(false)
+  }
+
   const loadAccount = async (accNo: string) => {
     setIsSearching(true)
     setSearchError("")
     setAccountInfo(null)
     setTransactions([])
+    precheckForRef.current = ""
+    setPrecheck(null)
+    setPrecheckError("")
+    setPan("")
+    setPanServerError("")
+    setAmountServerError("")
     try {
       const res = await fetch(`/api/savings/account-details?account_number=${encodeURIComponent(accNo)}`, {
         credentials: "include",
@@ -190,6 +288,7 @@ export default function DepositPage() {
       if (res.ok && data.account) {
         setAccountInfo(data.account)
         fetchTransactions(data.account.account_number)
+        fetchPrecheck(data.account.account_number)
       } else {
         setSearchError(data.error || "Account not found.")
       }
@@ -273,33 +372,62 @@ export default function DepositPage() {
   }
 
   const handleSubmit = async () => {
-    if (!accountInfo) return
+    if (!accountInfo || inFlightRef.current) return
+    setSubmitAttempted(true)
+    setFormError("")
 
     if (!voucherType) {
       setFormError("Please select a voucher type.")
       return
     }
-
-    const amt = parseFloat(amount)
-    if (isNaN(amt) || amt <= 0) {
-      setFormError("Enter a valid positive amount.")
+    if (!precheck) {
+      setFormError(precheckError || "Deposit limits are still loading. Please wait a moment.")
       return
     }
+    if (!amountCheck.ok) return // message shown beside the amount
+    if (panNeeded && panError) return // message shown beside the PAN
 
-    if (accountInfo.minimum_deposit && amt < Number(accountInfo.minimum_deposit)) {
-      setFormError(`Minimum deposit amount is ${formatCurrency(accountInfo.minimum_deposit)}`)
-      return
-    }
+    const depositAmount = amountCheck.amount
+    const panToSend = panNeeded && !precheck.panOnFile ? normalizePan(pan) : ""
 
-    if (accountInfo.maximum_deposit && Number(accountInfo.maximum_deposit) > 0 && amt > Number(accountInfo.maximum_deposit)) {
-      setFormError(`Maximum deposit amount is ${formatCurrency(accountInfo.maximum_deposit)}`)
-      return
-    }
-
-    setIsSubmitting(true)
-    setFormError("")
-
+    inFlightRef.current = true
     try {
+      // Confirm first: nothing is saved unless the user confirms. Going back keeps the details.
+      const confirmed = await popup.confirm({
+        title: "Confirm Deposit",
+        message: "Please check the details below before saving.",
+        confirmText: "Confirm Deposit",
+        cancelText: "Go Back",
+        content: (
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-lg border bg-muted/40 p-4 text-sm">
+            <dt className="text-muted-foreground">Member Name</dt>
+            <dd className="font-semibold">{accountInfo.full_name || "---"}</dd>
+            <dt className="text-muted-foreground">Account Number</dt>
+            <dd className="font-mono font-semibold">{accountInfo.account_number}</dd>
+            <dt className="text-muted-foreground">Amount</dt>
+            <dd className="text-base font-bold tabular-nums text-teal-600">{formatCurrency(toRupees(depositAmount))}</dd>
+            <dt className="sr-only">Amount in words</dt>
+            <dd className="col-span-2 text-xs italic text-muted-foreground">{depositAmountInWords(depositAmount)}</dd>
+            <dt className="text-muted-foreground">Voucher Type</dt>
+            <dd className="font-medium">
+              {voucherType === "CASH" ? "Cash" : "Transfer"}
+              {voucherType === "TRANSFER" ? ` · Batch: ${selectedBatch ? selectedBatch : "New Batch"}` : ""}
+            </dd>
+            {panNeeded && (
+              <>
+                <dt className="text-muted-foreground">PAN</dt>
+                <dd className="font-mono font-medium">
+                  {maskPanNo(panToSend || precheck.panMasked)}
+                  {panToSend ? <span className="ml-2 font-sans text-xs text-muted-foreground">(will be saved to the member&apos;s KYC)</span> : null}
+                </dd>
+              </>
+            )}
+          </dl>
+        ),
+      })
+      if (!confirmed) return
+
+      setIsSubmitting(true)
       const res = await fetch("/api/savings/transactions", {
         method: "POST",
         credentials: "include",
@@ -307,15 +435,29 @@ export default function DepositPage() {
         body: JSON.stringify({
           accountNumber: accountInfo.account_number,
           transactionType: "DEPOSIT",
-          amount: amt,
+          amount: toRupees(depositAmount),
           narration: narration || "Savings Deposit",
           voucherType,
           selectedBatch,
+          ...(panToSend ? { pan: panToSend } : {}),
         }),
       })
 
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error)
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const message = data.error || "Deposit failed. Please try again."
+        if (data.code === "AMOUNT_INVALID") setAmountServerError(message)
+        else if (data.code === "PAN_REQUIRED" || data.code === "PAN_INVALID" || data.code === "PAN_IN_USE") {
+          setPanServerError(message)
+          // The server found PAN is needed (e.g. another deposit was made meanwhile): reload the day's total
+          fetchPrecheck(accountInfo.account_number)
+        } else setFormError(message)
+        return
+      }
 
       // Update local balance
       setAccountInfo({
@@ -327,18 +469,16 @@ export default function DepositPage() {
       setSuccessMessage(data.message)
       setSuccessOpen(true)
 
-      // Reset form
-      setAmount("")
-      setNarration("")
-      setVoucherType("")
-      setSelectedBatch(0)
+      clearDepositEntry()
 
-      // Refresh transactions
+      // Refresh transactions, and the day's cash total / PAN on file
       fetchTransactions(accountInfo.account_number)
-    } catch (e: any) {
-      setFormError(e.message || "Deposit failed. Please try again.")
+      fetchPrecheck(accountInfo.account_number)
+    } catch {
+      setFormError("Deposit failed. Please try again.")
     } finally {
       setIsSubmitting(false)
+      inFlightRef.current = false
     }
   }
 
@@ -350,40 +490,44 @@ export default function DepositPage() {
     setMemberAccounts([])
     setSelectedMemberAccount("")
     setMemberSearchError("")
-    setAmount("")
-    setNarration("")
-    setVoucherType("")
-    setSelectedBatch(0)
-    setFormError("")
+    clearDepositEntry()
     setTransactions([])
+    precheckForRef.current = ""
+    setPrecheck(null)
+    setPrecheckError("")
   }
 
   const isActive = accountInfo?.account_status?.toUpperCase() === "ACTIVE"
+
+  // Amount check, the same rules the server applies. Until the precheck loads, the
+  // account's own scheme minimum / maximum are used.
+  const limits: DepositLimits = precheck?.limits ?? depositLimitsOf({
+    minimum_deposit: accountInfo?.minimum_deposit,
+    maximum_deposit: accountInfo?.maximum_deposit,
+  })
+  const amountCheck = checkDepositAmount(amount, voucherType, limits)
+  const showAmountError = (amountTouched || submitAttempted) && !amountCheck.ok
+  const depositPaise: Paise = amountCheck.ok ? amountCheck.amount : ZERO_PAISE
+
+  // PAN: cash deposits today (savings + FD/RD, this branch) incl. this one above ₹10 lakh
+  const panNeeded = !!precheck && amountCheck.ok && isPanRequiredForDeposit(voucherType, precheck.cashToday, amountCheck.amount)
+  const panError = panNeeded && !precheck?.panOnFile ? depositPanError(pan, precheck?.holderName) : null
+  const showPanError = !!panError && (submitAttempted || pan.trim().length > 0)
 
   return (
     <DashboardWrapper>
       <div className="">
         <div className="">
-          <main className="flex-1 overflow-y-auto bg-background p-6">
+          <main className="flex-1 bg-background p-6">
             {/* Header */}
-            <div className="mb-6 flex items-center gap-4">
-              <Button
-                variant="outline"
-                size="icon"
-                onClick={() => router.push("/savings")}
-                className="h-10 w-10 bg-transparent"
-              >
-                <ArrowLeft className="h-5 w-5" />
-              </Button>
-              <div>
-                <h1 className="text-3xl font-bold tracking-tight text-foreground">Savings Deposit</h1>
-                <p className="text-muted-foreground">Deposit funds into a savings account</p>
-              </div>
+            <div className="mb-6">
+              <h1 className="text-3xl font-bold tracking-tight text-foreground">Savings Deposit</h1>
+              <p className="text-muted-foreground">Deposit funds into a savings account</p>
             </div>
 
-            <div className="grid gap-6 lg:grid-cols-3">
+            <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_21.25rem] xl:grid-cols-[minmax(0,1fr)_23.75rem]">
               {/* Left Column - Form */}
-              <div className="space-y-6 lg:col-span-2">
+              <div className="min-w-0 space-y-4">
                 {/* Step 1: Account Lookup */}
                 <Card>
                   <CardHeader>
@@ -544,7 +688,7 @@ export default function DepositPage() {
                 </Card>
 
                 {/* Step 2: Deposit Details */}
-                <Card className={!accountInfo || !isActive ? "pointer-events-none opacity-50" : ""}>
+                <Card className={cn("shadow-none", (!accountInfo || !isActive) && "pointer-events-none opacity-50")}>
                   <CardHeader>
                     <div className="flex items-center gap-3">
                       <div className="flex h-8 w-8 items-center justify-center rounded-full bg-teal-100 text-sm font-bold text-teal-700">
@@ -564,17 +708,19 @@ export default function DepositPage() {
                     )}
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2">
-                        <Label htmlFor="voucher-type">Transaction Type *</Label>
+                        <Label htmlFor="voucher-type">Transaction Type <span className="text-red-600">*</span></Label>
                         <Select
                           value={voucherType || ""}
                           onValueChange={(value) => {
                             setVoucherType(value === "CASH" ? "CASH" : value === "TRANSFER" ? "TRANSFER" : "")
+                            setAmountServerError("")
+                            setPanServerError("")
                             if (value !== "TRANSFER") {
                               setSelectedBatch(0)
                             }
                           }}
                         >
-                          <SelectTrigger id="voucher-type" className="w-full">
+                          <SelectTrigger id="voucher-type" className="w-full border-slate-300 text-base data-[size=default]:h-12 dark:border-input">
                             <SelectValue placeholder="Select type" />
                           </SelectTrigger>
                           <SelectContent>
@@ -584,26 +730,93 @@ export default function DepositPage() {
                         </Select>
                       </div>
                       <div className="space-y-2">
-                        <Label htmlFor="deposit-amount">Deposit Amount (INR) *</Label>
+                        <Label htmlFor="deposit-amount">Deposit Amount (INR) <span className="text-red-600">*</span></Label>
                         <Input
                           id="deposit-amount"
+                          className="h-12 border-slate-300 text-base md:text-base dark:border-input"
                           type="amount"
                           min="0"
                           step="0.01"
                           placeholder="Enter deposit amount"
                           value={amount}
-                          onChange={(e) => setAmount(e.target.value)}
+                          onChange={(e) => {
+                            setAmount(e.target.value)
+                            setAmountServerError("")
+                            setPanServerError("")
+                          }}
+                          onBlur={() => setAmountTouched(true)}
+                          aria-invalid={showAmountError || !!amountServerError}
+                          aria-describedby="deposit-amount-help"
                         />
-                        {accountInfo?.minimum_deposit ? (
-                          <p className="text-xs text-muted-foreground">
-                            Min: {formatCurrency(accountInfo.minimum_deposit)}
-                            {accountInfo.maximum_deposit && Number(accountInfo.maximum_deposit) > 0
-                              ? ` | Max: ${formatCurrency(accountInfo.maximum_deposit)}`
-                              : ""}
-                          </p>
-                        ) : null}
+                        <div id="deposit-amount-help" aria-live="polite" className="space-y-1">
+                          {showAmountError && !amountCheck.ok ? (
+                            <p className="text-sm text-red-500">{amountCheck.error}</p>
+                          ) : amountServerError ? (
+                            <p className="text-sm text-red-500">{amountServerError}</p>
+                          ) : amountCheck.ok ? (
+                            <p className="text-sm font-semibold text-teal-700 dark:text-teal-400">{depositAmountInWords(amountCheck.amount)}</p>
+                          ) : null}
+                          {limits.maximum > 0 ? (
+                            <p className="text-sm text-muted-foreground">Maximum {formatCurrency(toRupees(limits.maximum))}</p>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
+
+                    {precheckError && (
+                      <p className="text-sm text-red-500" role="alert">
+                        {precheckError}{" "}
+                        <button
+                          type="button"
+                          className="underline underline-offset-2"
+                          onClick={() => accountInfo && fetchPrecheck(accountInfo.account_number)}
+                        >
+                          Retry
+                        </button>
+                      </p>
+                    )}
+
+                    {/* PAN: cash deposits today will be above ₹10 lakh */}
+                    {panNeeded && precheck && (
+                      precheck.panOnFile ? (
+                        <div className="flex items-center gap-2 rounded-lg border border-teal-200 bg-teal-50 p-3 text-sm text-teal-700">
+                          <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>
+                            Cash deposits today are above ₹10,00,000.00. PAN on file:{" "}
+                            <span className="font-mono font-semibold">{precheck.panMasked}</span>
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                          <p className="text-sm text-amber-800">
+                            The member&apos;s cash deposits today ({formatCurrency(toRupees(precheck.cashToday))} already, plus this deposit)
+                            are above ₹10,00,000.00. PAN is required, and will be saved to the member&apos;s KYC.
+                          </p>
+                          <div className="max-w-xs space-y-1.5">
+                            <Label htmlFor="deposit-pan">PAN *</Label>
+                            <Input
+                              id="deposit-pan"
+                              placeholder="ABCDE1234F"
+                              value={pan}
+                              maxLength={10}
+                              autoComplete="off"
+                              spellCheck={false}
+                              className="font-mono uppercase"
+                              onChange={(e) => {
+                                setPan(normalizePan(e.target.value))
+                                setPanServerError("")
+                              }}
+                              aria-invalid={showPanError || !!panServerError}
+                              aria-describedby="deposit-pan-error"
+                            />
+                            <p id="deposit-pan-error" aria-live="polite" className="text-sm text-red-500">
+                              {showPanError ? panError : panServerError}
+                            </p>
+                          </div>
+                        </div>
+                      )
+                    )}
+                    {!panNeeded && panServerError && <p className="text-sm text-red-500">{panServerError}</p>}
 
                     {/* GL Batch Selection - only for TRANSFER */}
                     {voucherType === "TRANSFER" && (
@@ -639,6 +852,7 @@ export default function DepositPage() {
                         id="txn-narration"
                         placeholder="e.g. Cash Deposit, Transfer from other account"
                         rows={2}
+                        className="border-slate-300 text-base md:text-base dark:border-input"
                         value={narration}
                         onChange={(e) => setNarration(e.target.value)}
                       />
@@ -650,7 +864,7 @@ export default function DepositPage() {
 
                 {/* Step 3: Recent Transactions */}
                 {accountInfo && (
-                  <Card>
+                  <Card className="shadow-none">
                     <CardHeader>
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-3">
@@ -664,12 +878,11 @@ export default function DepositPage() {
                         </div>
                         <Button
                           variant="outline"
-                          size="sm"
                           onClick={() => fetchTransactions(accountInfo.account_number)}
                           disabled={isLoadingTxns}
-                          className="bg-transparent"
+                          className={OUTLINE_BUTTON}
                         >
-                          {isLoadingTxns ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <History className="mr-2 h-4 w-4" />}
+                          {isLoadingTxns && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
                           Refresh
                         </Button>
                       </div>
@@ -685,167 +898,103 @@ export default function DepositPage() {
                           <p className="mt-2 text-sm text-muted-foreground">No transactions found.</p>
                         </div>
                       ) : (
-                        <div className="overflow-x-auto">
-                          <Table>
-                            <TableHeader>
-                              <TableRow>
-                                <TableHead>Date</TableHead>
-                                <TableHead>Type</TableHead>
-                                <TableHead>Voucher</TableHead>
-                                <TableHead>Batch</TableHead>
-                                <TableHead>Narration</TableHead>
-                                <TableHead className="text-right">Debit</TableHead>
-                                <TableHead className="text-right">Credit</TableHead>
-                                <TableHead className="text-right">Balance</TableHead>
-                                <TableHead>Status</TableHead>
-                              </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                              {transactions.map((txn) => (
-                                <TableRow key={txn.id}>
-                                  <TableCell className="whitespace-nowrap text-sm">{formatDate(txn.transaction_date)}</TableCell>
-                                  <TableCell>
-                                    <Badge className={txn.transaction_type === "DEPOSIT" ? "bg-teal-100 text-teal-700" : "bg-orange-100 text-orange-700"}>
-                                      {txn.transaction_type === "DEPOSIT" ? <ArrowDownRight className="mr-1 h-3 w-3" /> : <ArrowUpRight className="mr-1 h-3 w-3" />}
-                                      {txn.transaction_type}
-                                    </Badge>
-                                  </TableCell>
-                                  <TableCell className="text-sm">
-                                    <Badge variant="outline">{txn.voucher_type || "---"}</Badge>
-                                    {txn.voucher_no ? <span className="ml-1 text-xs text-muted-foreground">#{txn.voucher_no}</span> : null}
-                                  </TableCell>
-                                  <TableCell className="font-mono text-sm">{txn.gl_batch_id || "---"}</TableCell>
-                                  <TableCell className="max-w-[150px] truncate text-sm">{txn.narration || "---"}</TableCell>
-                                  <TableCell className="text-right font-semibold text-orange-600">
-                                    {Number(txn.debit_amount) > 0 ? formatCurrency(txn.debit_amount) : "---"}
-                                  </TableCell>
-                                  <TableCell className="text-right font-semibold text-teal-600">
-                                    {Number(txn.credit_amount) > 0 ? formatCurrency(txn.credit_amount) : "---"}
-                                  </TableCell>
-                                  <TableCell className="text-right font-mono text-sm">{formatCurrency(txn.running_balance)}</TableCell>
-                                  <TableCell>
-                                    <Badge variant="outline" className={
-                                      txn.batch_status === "APPROVED" ? "border-teal-300 text-teal-700" :
-                                      txn.batch_status === "REJECTED" ? "border-red-300 text-red-700" :
-                                      "border-amber-300 text-amber-700"
-                                    }>
-                                      {txn.batch_status || txn.status || "---"}
-                                    </Badge>
-                                  </TableCell>
-                                </TableRow>
-                              ))}
-                            </TableBody>
-                          </Table>
-                        </div>
+                        <SavingsTransactionsTable transactions={transactions} />
                       )}
                     </CardContent>
                   </Card>
                 )}
 
-                {/* Action Buttons */}
-                <div className="flex justify-end gap-3">
-                  <Button variant="outline" onClick={handleReset} className="bg-transparent">
-                    Reset
-                  </Button>
-                  <Button variant="outline" onClick={() => router.push("/savings")} className="bg-transparent">
-                    Cancel
-                  </Button>
-                  <Button
-                    onClick={handleSubmit}
-                    disabled={!accountInfo || !isActive || !amount || isSubmitting}
-                    className="bg-teal-600 hover:bg-teal-700 text-white"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Processing...
-                      </>
-                    ) : (
-                      <>
-                        <ArrowDownRight className="mr-2 h-4 w-4" />
-                        Process Deposit
-                      </>
-                    )}
-                  </Button>
-                </div>
               </div>
 
               {/* Right Column - Summary Sidebar */}
-              <div className="space-y-6">
+              <div className="min-w-0 space-y-4">
                 {/* Member Summary */}
-                <MemberSummaryCard memberInfo={summaryMember} />
+                <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
+
+                {/* Deposit Summary — just below Member Summary */}
+                <Card className="gap-4 shadow-none">
+                  <CardHeader>
+                    <CardTitle className="text-base">Deposit Summary</CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <dl className={SUMMARY_ROWS}>
+                      <dt className="text-muted-foreground">Current Balance</dt>
+                      <dd className="font-semibold tabular-nums">
+                        {accountInfo ? formatCurrency(toRupees(paiseOf(accountInfo.available_balance))) : "---"}
+                      </dd>
+                      <dt className="text-muted-foreground">Deposit Amount</dt>
+                      <dd className="font-semibold tabular-nums text-teal-700 dark:text-teal-400">
+                        {formatCurrency(toRupees(depositPaise))}
+                      </dd>
+                    </dl>
+                    <div className="mt-4 border-t pt-4">
+                      <p className="text-sm text-muted-foreground">Balance After Deposit</p>
+                      <p className="text-2xl font-bold tabular-nums text-teal-700 dark:text-teal-400">
+                        {accountInfo && amountCheck.ok
+                          ? formatCurrency(toRupees((paiseOf(accountInfo.available_balance) + amountCheck.amount) as Paise))
+                          : "---"}
+                      </p>
+                    </div>
+                    {isLoadingPrecheck && (
+                      <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> Checking deposit limits…
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
 
                 {/* Scheme Info */}
-                <Card>
-                  <CardHeader className="pb-3">
-                    <div className="flex items-center gap-2">
-                      <CreditCard className="h-4 w-4 text-muted-foreground" />
-                      <CardTitle className="text-sm font-medium">Scheme Details</CardTitle>
-                    </div>
+                <Card className="gap-4 shadow-none">
+                  <CardHeader>
+                    <CardTitle className="text-base">Scheme Details</CardTitle>
                   </CardHeader>
                   <CardContent>
                     {accountInfo ? (
-                      <div className="space-y-3">
-                        <div>
-                          <p className="text-xs text-muted-foreground">Scheme</p>
-                          <p className="text-sm font-semibold">{accountInfo.scheme_name}</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-muted-foreground">Interest Rate</p>
-                          <p className="text-sm font-semibold text-teal-600">{accountInfo.interest_rate}% p.a.</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-muted-foreground">Min Balance</p>
-                          <p className="text-sm font-semibold">
-                            {accountInfo.min_balance ? formatCurrency(accountInfo.min_balance) : "---"}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-muted-foreground">Opening Date</p>
-                          <p className="text-sm font-semibold">{formatDate(accountInfo.opening_date)}</p>
-                        </div>
-                      </div>
+                      <dl className={SUMMARY_ROWS}>
+                        <dt className="text-muted-foreground">Scheme</dt>
+                        <dd className="font-semibold break-words">{accountInfo.scheme_name}</dd>
+                        <dt className="text-muted-foreground">Interest Rate</dt>
+                        <dd className="font-semibold tabular-nums">{formatRate(accountInfo.interest_rate)}</dd>
+                        <dt className="text-muted-foreground">Min Balance</dt>
+                        <dd className="font-semibold tabular-nums">
+                          {accountInfo.min_balance != null ? formatCurrency(toRupees(paiseOf(accountInfo.min_balance))) : "---"}
+                        </dd>
+                        <dt className="text-muted-foreground">Opening Date</dt>
+                        <dd className="font-semibold tabular-nums">{formatDate(accountInfo.opening_date)}</dd>
+                      </dl>
                     ) : (
                       <p className="text-sm text-muted-foreground">Select an account to see scheme</p>
                     )}
                   </CardContent>
                 </Card>
-
-                {/* Transaction Summary */}
-                <Card>
-                  <CardHeader className="pb-3">
-                    <div className="flex items-center gap-2">
-                      <Banknote className="h-4 w-4 text-muted-foreground" />
-                      <CardTitle className="text-sm font-medium">Deposit Summary</CardTitle>
-                    </div>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="space-y-3">
-                      <div>
-                        <p className="text-xs text-muted-foreground">Current Balance</p>
-                        <p className="text-sm font-semibold">
-                          {accountInfo ? formatCurrency(accountInfo.available_balance) : "---"}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted-foreground">Deposit Amount</p>
-                        <p className="text-sm font-semibold text-teal-600">
-                          {amount ? formatCurrency(Number(amount)) : "₹0.00"}
-                        </p>
-                      </div>
-                      <div className="border-t pt-3">
-                        <p className="text-xs text-muted-foreground">Balance After Deposit</p>
-                        <p className="text-lg font-bold text-teal-600">
-                          {accountInfo && amount
-                            ? formatCurrency(Number(accountInfo.available_balance) + Number(amount || 0))
-                            : "---"}
-                        </p>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
               </div>
             </div>
+
+            {/* Reset / Cancel / Process Deposit — always visible at the bottom (KAN-259) */}
+            {/* Edge to edge: cancels this page's and the dashboard's p-6 */}
+            <StickyActionBar className="bg-card supports-[backdrop-filter]:bg-card -bottom-6 -mx-12 -mb-12 rounded-none border-x-0 border-b-0 px-12 shadow-[0_-2px_8px_rgb(0_0_0/0.06)]">
+              <Button variant="outline" onClick={handleReset} className={OUTLINE_BUTTON}>
+                Reset
+              </Button>
+              <Button variant="outline" onClick={() => router.push("/savings")} className={OUTLINE_BUTTON}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleSubmit}
+                disabled={!accountInfo || !isActive || !amount || isSubmitting}
+                aria-busy={isSubmitting}
+                className="h-11 bg-teal-700 px-4 text-base font-semibold text-white hover:bg-teal-800"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Processing...
+                  </>
+                ) : (
+                  "Process Deposit"
+                )}
+              </Button>
+            </StickyActionBar>
 
             {/* Account Search Dialog */}
             <SavingsAccountLookupDialog

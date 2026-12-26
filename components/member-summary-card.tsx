@@ -216,11 +216,86 @@ function SummaryField({ label, value, mono = false }: { label: string; value?: s
 }
 
 // The one Member Summary card used on every screen. Screens pass their member
-// data; the layout is never varied per screen.
-export function MemberSummaryCard({ memberInfo }: { memberInfo: MemberSummaryInfo | null }) {
+// data. "compact" (Savings Deposit) shows the same fields as label/value rows for
+// a narrow side column; every other screen uses the default layout.
+export function MemberSummaryCard({
+  memberInfo,
+  variant = "default",
+}: {
+  memberInfo: MemberSummaryInfo | null
+  variant?: "default" | "compact"
+}) {
   // Member photo & signature, loaded by customer code (auth-checked by the documents API)
   const { docs, loading: docsLoading } = useCustomerDocuments(memberInfo?.customer_code)
   const [viewing, setViewing] = useState<{ src: string; kind: "photo" | "signature" } | null>(null)
+
+  if (variant === "compact") {
+    const typeLabel = memberTypeLabel(memberInfo?.member_type)
+    return (
+      <Card className="gap-4 shadow-none">
+        <CardHeader>
+          <div className="flex items-center justify-between gap-2">
+            <CardTitle className="text-base">Member Summary</CardTitle>
+            <ViewMemberDetailsButton
+              memberInfo={memberInfo}
+              label="View Details"
+              className="h-11 border-slate-300 bg-card px-4 text-base font-semibold dark:border-input"
+            />
+          </div>
+        </CardHeader>
+        <CardContent>
+          {memberInfo ? (
+            <div className="flex items-start gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-xl font-bold leading-tight break-words">{memberInfo.full_name || "---"}</p>
+                {typeLabel && (
+                  <Badge variant="secondary" className="mt-1 uppercase text-muted-foreground">{typeLabel}</Badge>
+                )}
+                {memberInfo.father_name && (
+                  <p className="mt-1 text-sm break-words text-muted-foreground">
+                    {relationPrefix(memberInfo.gender)}{" "}
+                    <span className="font-semibold text-foreground">{memberInfo.father_name}</span>
+                  </p>
+                )}
+                <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
+                  {[
+                    ["Member No", memberInfo.membership_no],
+                    ["Aadhaar", memberInfo.aadhaar_no],
+                    ["Phone", memberInfo.mobile_no],
+                    ["Ledger No", memberInfo.ledger_folio_number],
+                  ].map(([label, value]) => (
+                    <div key={label} className="contents">
+                      <dt className="whitespace-nowrap text-muted-foreground">{label}</dt>
+                      <dd className="font-semibold tabular-nums break-words">{value || "---"}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+              <div className="flex w-[5.75rem] shrink-0 flex-col items-center gap-3">
+                <CustomerImageFrame
+                  kind="photo"
+                  doc={docs.photo}
+                  loading={docsLoading}
+                  onEnlarge={(src) => setViewing({ src, kind: "photo" })}
+                  sizeClassName="h-[5.75rem] w-[5.75rem]"
+                />
+                <CustomerImageFrame
+                  kind="signature"
+                  doc={docs.signature}
+                  loading={docsLoading}
+                  onEnlarge={(src) => setViewing({ src, kind: "signature" })}
+                  sizeClassName="h-12 w-[5.75rem]"
+                />
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">Search a member to see details</p>
+          )}
+          <CustomerImageViewer image={viewing} onClose={() => setViewing(null)} />
+        </CardContent>
+      </Card>
+    )
+  }
 
   return (
     <Card>
@@ -291,9 +366,12 @@ export function MemberSummaryCard({ memberInfo }: { memberInfo: MemberSummaryInf
 export function ViewMemberDetailsButton({
   memberInfo,
   className = "",
+  label,
 }: {
   memberInfo: MemberSummaryInfo | null
   className?: string
+  /** Replaces the default icon and "View Member Details" text */
+  label?: string
 }) {
   const [viewMemberOpen, setViewMemberOpen] = useState(false)
   const [viewMemberTab, setViewMemberTab] = useState("personal")
@@ -378,8 +456,12 @@ export function ViewMemberDetailsButton({
           onClick={handleViewMember}
           className={`h-7 gap-1.5 text-xs bg-transparent ${className}`}
         >
-          <Eye className="h-3.5 w-3.5" />
-          View Member Details
+          {label ?? (
+            <>
+              <Eye className="h-3.5 w-3.5" />
+              View Member Details
+            </>
+          )}
         </Button>
       )}
 
