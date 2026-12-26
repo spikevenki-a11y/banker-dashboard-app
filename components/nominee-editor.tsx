@@ -12,7 +12,12 @@ import { formatDate } from "@/lib/date-format"
 import { LensInput } from "@/components/lens-input"
 import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { calculateAge } from "@/lib/member-age"
-import { isValidNomineePhone, normaliseNomineePhone } from "@/lib/savings-nominees"
+import {
+  NOMINEE_SAME_PHONE_WARNING,
+  isValidNomineePhone,
+  nomineeSharesMemberPhone,
+  normaliseNomineePhone,
+} from "@/lib/savings-nominees"
 import { draftNeedsGuardian, nomineeDraftErrors, type NomineeDraftField } from "@/lib/member-nominee-rules"
 import { popup } from "@/lib/popup"
 
@@ -89,6 +94,7 @@ export function NomineeEditor({
   onDraftStartedChange,
   allowEdit = false,
   confirmRemove = false,
+  memberPhone,
 }: {
   nominees: NomineeEntry[]
   onChange: (next: NomineeEntry[]) => void
@@ -115,6 +121,8 @@ export function NomineeEditor({
   allowEdit?: boolean
   /** Ask for confirmation before a nominee is removed from the list */
   confirmRemove?: boolean
+  /** The account holder's phone number: a nominee with the same number gets a warning */
+  memberPhone?: string | null
 }) {
   const [draftNomineeName, setDraftNomineeName] = useState("")
   const [draftNomineeRelation, setDraftNomineeRelation] = useState("")
@@ -442,6 +450,9 @@ export function NomineeEditor({
                       n.percentage ? `${n.percentage}%` : null,
                     ].filter(Boolean).join(" · ")}
                   </p>
+                  {nomineeSharesMemberPhone(n.phone, memberPhone) && (
+                    <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{NOMINEE_SAME_PHONE_WARNING}</p>
+                  )}
                   {n.address && <p className="break-words text-xs text-muted-foreground">{n.address}</p>}
                   {n.guardian_name && <p className="text-xs text-muted-foreground">Guardian: {n.guardian_name}</p>}
                 </div>
@@ -685,6 +696,11 @@ export function NomineeEditor({
                 <FieldError id={fid("phone-error")}>{errorFor("phone")}</FieldError>
               ) : (
                 draftPhoneError && <p className="text-xs text-red-600">{draftPhoneError}</p>
+              )}
+              {nomineeSharesMemberPhone(draftPhone, memberPhone) && (
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-400" role="status">
+                  {NOMINEE_SAME_PHONE_WARNING}
+                </p>
               )}
             </div>
             <div className="space-y-1.5 sm:col-span-2">

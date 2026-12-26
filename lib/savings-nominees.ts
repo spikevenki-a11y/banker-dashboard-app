@@ -37,6 +37,13 @@ export const normaliseNomineePhone = (v: unknown): string => {
 }
 export const isValidNomineePhone = (v: string) => /^\d{10}$/.test(v)
 
+/** True when a nominee has the member's own phone number (a warning, not an error). */
+export const nomineeSharesMemberPhone = (nomineePhone: unknown, memberPhone: unknown): boolean => {
+  const phone = normaliseNomineePhone(nomineePhone)
+  return phone !== "" && phone === normaliseNomineePhone(memberPhone)
+}
+export const NOMINEE_SAME_PHONE_WARNING = "Same phone number as the member. Please check it is correct."
+
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : v == null ? "" : String(v).trim())
 
 // Normalises the request list: drops empty rows and caps it at MAX_SAVINGS_NOMINEES.

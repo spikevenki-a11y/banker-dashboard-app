@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Checkbox } from "@/components/ui/checkbox"
+import { Switch } from "@/components/ui/switch"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,9 +23,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Textarea } from "@/components/ui/textarea"
-import { ArrowLeft, Search, Loader2, CreditCard, Banknote, Calendar, ArrowDownRight, ArrowUpRight, Edit3, Save, X, CheckCircle2, History, Plus, Minus, UserPlus, Trash2, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react"
+import { ArrowLeft, Search, Loader2, CreditCard, Banknote, Calendar, ArrowDownRight, ArrowUpRight, Edit3, Save, X, CheckCircle2, History, Plus, Minus, UserPlus, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
+import { AccountSummaryCard } from "@/components/account-summary-card"
+import { SavingsTransactionsTable, type SavingsTxnRow } from "@/components/savings-transactions-table"
 import { NomineeEditor, nomineeTotals, MAX_NOMINEES, type NomineeEntry } from "@/components/nominee-editor"
 import { duplicateNomineeError, type NomineeRecord } from "@/lib/member-nominee-history"
 import { useCustomerAgeRules } from "@/hooks/useCustomerAgeRules"
@@ -37,6 +39,8 @@ import {
   resolveSecondaryHolder,
   savingsOperationTypeLabel,
 } from "@/lib/savings-operation-types"
+import { codeLabel, hasSavingsBalance, isClosedSavingsStatus, savingsCloseError } from "@/lib/savings-account-view"
+import { NOMINEE_SAME_PHONE_WARNING, nomineeSharesMemberPhone } from "@/lib/savings-nominees"
 import { formatCurrency as formatINR, type Numeric } from "@/lib/number-format"
 
 type AccountDetails = {
@@ -95,19 +99,6 @@ type SecondaryHolder = {
   status?: string | null
 }
 
-type Transaction = {
-  id: string
-  account_number: string
-  transaction_type: string
-  amount: number
-  balance_after: number
-  description: string
-  reference_number: string | null
-  performed_by: string
-  transaction_date: string
-  created_at: string
-}
-
 type Nominee = {
   name: string
   relation: string
@@ -158,6 +149,8 @@ export default function ViewModifyAccountPage() {
     member_type: account.member_type || "---",
   } : undefined)
   const [searchError, setSearchError] = useState("")
+  // The search box folds away while an account is open; this opens it again
+  const [searchExpanded, setSearchExpanded] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [editStatus, setEditStatus] = useState("")
   const [editRefNo, setEditRefNo] = useState("")
@@ -176,7 +169,7 @@ export default function ViewModifyAccountPage() {
   const [successMessage, setSuccessMessage] = useState("")
 
   // Transaction state
-  const [transactions, setTransactions] = useState<Transaction[]>([])
+  const [transactions, setTransactions] = useState<SavingsTxnRow[]>([])
   const [isLoadingTxns, setIsLoadingTxns] = useState(false)
   const [txnType, setTxnType] = useState<"deposit" | "withdrawal">((txnTypeFromParams as "deposit" | "withdrawal") || "deposit")
   const [txnAmount, setTxnAmount] = useState("")
@@ -258,10 +251,10 @@ export default function ViewModifyAccountPage() {
         credentials: "include",
       })
       const data = await res.json()
-      console.log("account details ",data)
 
       if (res.ok && data.account) {
         setAccount(data.account)
+        setSearchExpanded(false)
         setEditStatus(data.account.account_status)
         setEditRefNo(data.account.ref_no || "")
         setEditChequeRequired(!!data.account.is_cheque_required)
@@ -385,6 +378,13 @@ export default function ViewModifyAccountPage() {
   const handleSave = async () => {
     if (!account || isSaving) return
 
+    // The server checks this again against the balance at that moment
+    const closeError = savingsCloseError(account.account_status, editStatus, account)
+    if (closeError) {
+      popup.error(closeError)
+      return
+    }
+
     // Secondary holder: required for every operation type except Single
     const secondaryCheck = resolveSecondaryHolder({
       operationType: editOperationType,
@@ -453,7 +453,6 @@ export default function ViewModifyAccountPage() {
         credentials: "include",
       })
       const data = await res.json()
-      console.log("account transaction data",data)
       if (res.ok) {
         setTransactions(data.transactions || [])
       }
@@ -691,6 +690,10 @@ export default function ViewModifyAccountPage() {
     }
   }
 
+  // Closed can't be chosen while the account has a balance
+  const closeBlocked = !!account && !isClosedSavingsStatus(account.account_status) && hasSavingsBalance(account)
+  const showSearch = !account || searchExpanded
+
   const totalPages = Math.max(1, Math.ceil(searchResults.length / pageSize))
   const paginatedResults = searchResults.slice((page - 1) * pageSize, page * pageSize)
 
@@ -749,13 +752,27 @@ export default function ViewModifyAccountPage() {
 
             {/* Search Card */}
             <Card className="mb-6">
-              <CardHeader className="">
+              <CardHeader className="flex flex-row items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2 text-base">
                   <Search className="h-4 w-4" />
                   Search Savings Account
                 </CardTitle>
+                {account && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSearchExpanded((open) => !open)}
+                    aria-expanded={showSearch}
+                    aria-controls="savings-account-search"
+                    className="hover:bg-muted hover:text-foreground"
+                  >
+                    {showSearch ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                    {showSearch ? "Hide Search" : "Search Another Account"}
+                  </Button>
+                )}
               </CardHeader>
-              <CardContent>
+              <CardContent id="savings-account-search" hidden={!showSearch}>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-4 lg:grid-cols-8">
                   <div className="space-y-1.5">
                     <Label className="text-xs font-medium text-muted-foreground">Account Number</Label>
@@ -840,7 +857,7 @@ export default function ViewModifyAccountPage() {
             {/* Account Details */}
             {account && (
               <div className="space-y-4">
-                <Button variant="outline" size="sm" onClick={handleBackToResults} className="gap-2 bg-transparent">
+                <Button variant="outline" size="sm" onClick={handleBackToResults} className="gap-2 bg-transparent hover:bg-muted hover:text-foreground">
                   <ArrowLeft className="h-3.5 w-3.5" />
                   Back to results
                 </Button>
@@ -862,7 +879,7 @@ export default function ViewModifyAccountPage() {
                         <CardHeader className="flex flex-row items-center justify-between">
                           <div>
                             <CardTitle className="text-lg">Account Information</CardTitle>
-                            <CardDescription>Core account details and balances</CardDescription>
+                            <CardDescription>Core account details</CardDescription>
                           </div>
                           {!isEditing ? (
                             <Button variant="outline" size="sm" onClick={handleStartEdit} className="bg-transparent">
@@ -890,44 +907,36 @@ export default function ViewModifyAccountPage() {
                         </CardHeader>
                         <CardContent>
                           <div className="grid gap-6">
-                            <div className="grid grid-cols-2 gap-x-8 gap-y-5">
-                              <div>
-                                <Label className="text-xs text-muted-foreground">Account Number</Label>
-                                <p className="mt-1 font-mono text-sm font-semibold">{account.account_number}</p>
-                              </div>
-                              <div>
-                                <Label className="text-xs text-muted-foreground">Membership Number</Label>
-                                <p className="mt-1 font-mono text-sm font-semibold">{account.membership_no}</p>
-                              </div>
+                            <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2 xl:grid-cols-3">
                               <div>
                                 <Label className="text-xs text-muted-foreground">Opening Date</Label>
                                 <p className="mt-1 text-sm font-medium">{formatDate(account.opening_date)}</p>
                               </div>
-                              <div>
-                                <Label className="text-xs text-muted-foreground">Account Status</Label>
-                                {isEditing ? (
+                              {/* The current status is shown in the Account Summary card */}
+                              {isEditing && (
+                                <div>
+                                  <Label htmlFor="edit-account-status" className="text-xs text-muted-foreground">Account Status</Label>
                                   <Select value={editStatus} onValueChange={setEditStatus}>
-                                    <SelectTrigger className="mt-1 h-8 w-50">
+                                    <SelectTrigger id="edit-account-status" className="mt-1 h-8 w-full">
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
                                       <SelectItem value="Active">Active</SelectItem>
-                                      <SelectItem value="Active">Inactive</SelectItem>
+                                      <SelectItem value="Inactive">Inactive</SelectItem>
                                       <SelectItem value="Dormant">Dormant</SelectItem>
-                                      <SelectItem value="Frozen">Suspended</SelectItem>
+                                      <SelectItem value="Suspended">Suspended</SelectItem>
                                       <SelectItem value="Frozen">Frozen</SelectItem>
-                                      <SelectItem value="Closed">Closed</SelectItem>
-                                      <SelectItem value="Closed">Deceased</SelectItem>
+                                      <SelectItem value="Closed" disabled={closeBlocked}>Closed</SelectItem>
+                                      <SelectItem value="Deceased" disabled={closeBlocked}>Deceased</SelectItem>
                                     </SelectContent>
                                   </Select>
-                                ) : (
-                                  <div className="mt-1">
-                                    <Badge className={getStatusColor(account.account_status)}>
-                                      {account.account_status}
-                                    </Badge>
-                                  </div>
-                                )}
-                              </div>
+                                  {closeBlocked && (
+                                    <p className="mt-1 text-xs text-muted-foreground">
+                                      Closed is not available while the account has a balance.
+                                    </p>
+                                  )}
+                                </div>
+                              )}
                               <div>
                                 <Label className="text-xs text-muted-foreground">Interest Rate</Label>
                                 <p className="mt-1 text-sm font-semibold text-teal-600">{account.interest_rate}% p.a.</p>
@@ -940,7 +949,7 @@ export default function ViewModifyAccountPage() {
                                 <Label className="text-xs text-muted-foreground">Operation Type</Label>
                                 {isEditing ? (
                                   <Select value={editOperationType} onValueChange={handleOperationTypeChange}>
-                                    <SelectTrigger id="edit-operation-type" aria-label="Operation Type" className="mt-1 h-8 w-50">
+                                    <SelectTrigger id="edit-operation-type" aria-label="Operation Type" className="mt-1 h-8 w-full">
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -958,7 +967,7 @@ export default function ViewModifyAccountPage() {
                                 )}
                               </div>
                               {isEditing && needsSecondaryHolder(editOperationType) && (
-                                <div className="col-span-2 space-y-3 rounded-lg border-2 border-dashed border-teal-500/60 p-4">
+                                <div className="col-span-full space-y-3 rounded-lg border-2 border-dashed border-teal-500/60 p-4">
                                   <Label htmlFor="edit-secondary-holder" className="text-sm font-semibold text-foreground">
                                     Secondary Holder <span className="text-red-600" aria-hidden="true">*</span>
                                   </Label>
@@ -1066,7 +1075,7 @@ export default function ViewModifyAccountPage() {
                                     value={editRefNo}
                                     onChange={(e) => setEditRefNo(e.target.value)}
                                     placeholder="Enter ledger folio no."
-                                    className="mt-1 h-8 w-50"
+                                    className="mt-1 h-8 w-full"
                                   />
                                 ) : (
                                   <p className="mt-1 font-mono text-sm font-medium">{account.ref_no || "---"}</p>
@@ -1076,10 +1085,12 @@ export default function ViewModifyAccountPage() {
                                 <Label className="text-xs text-muted-foreground">Cheque Required</Label>
                                 {isEditing ? (
                                   <div className="mt-1 flex h-8 items-center gap-2">
-                                    <Checkbox
+                                    <Switch
                                       id="edit-cheque-required"
+                                      aria-label="Cheque Required"
                                       checked={editChequeRequired}
-                                      onCheckedChange={(checked) => setEditChequeRequired(checked === true)}
+                                      onCheckedChange={setEditChequeRequired}
+                                      disabled={isSaving}
                                     />
                                     <Label htmlFor="edit-cheque-required" className="text-sm font-normal cursor-pointer">
                                       {editChequeRequired ? "Yes" : "No"}
@@ -1092,25 +1103,6 @@ export default function ViewModifyAccountPage() {
                                     </Badge>
                                   </div>
                                 )}
-                              </div>
-                            </div>
-
-                            {/* Balances */}
-                            <div className="rounded-lg border bg-muted/30 p-4">
-                              <h4 className="mb-3 text-sm font-semibold text-foreground">Balance Summary</h4>
-                              <div className="grid grid-cols-3 gap-4">
-                                <div className="rounded-md border bg-background p-3 text-center">
-                                  <p className="text-xs text-muted-foreground">Available Balance</p>
-                                  <p className="mt-1 text-lg font-bold text-foreground">{formatCurrency(account.available_balance)}</p>
-                                </div>
-                                <div className="rounded-md border bg-background p-3 text-center">
-                                  <p className="text-xs text-muted-foreground">Clear Balance</p>
-                                  <p className="mt-1 text-lg font-bold text-foreground">{formatCurrency(account.clear_balance)}</p>
-                                </div>
-                                <div className="rounded-md border bg-background p-3 text-center">
-                                  <p className="text-xs text-muted-foreground">Unclear Balance</p>
-                                  <p className="mt-1 text-lg font-bold text-foreground">{formatCurrency(account.unclear_balance)}</p>
-                                </div>
                               </div>
                             </div>
 
@@ -1248,60 +1240,7 @@ export default function ViewModifyAccountPage() {
                               <p className="mt-3 text-sm text-muted-foreground">No transactions found for this account.</p>
                             </div>
                           ) : (
-                            <div className="overflow-x-auto">
-                              <Table>
-                                <TableHeader>
-                                  <TableRow>
-                                    <TableHead>Date</TableHead>
-                                    <TableHead>Type</TableHead>
-                                    <TableHead>Description</TableHead>
-                                    <TableHead className="text-right">Amount</TableHead>
-                                    <TableHead className="text-right">Balance</TableHead>
-                                    <TableHead>By</TableHead>
-                                  </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                  {transactions.map((txn) => (
-                                    <TableRow key={txn.id}>
-                                      <TableCell className="whitespace-nowrap text-sm">
-                                        {formatDate(txn.transaction_date)}
-                                      </TableCell>
-                                      <TableCell>
-                                        <Badge
-                                          className={
-                                            txn.transaction_type === "DEPOSIT"
-                                              ? "bg-teal-100 text-teal-700"
-                                              : txn.transaction_type === "withdrawal"
-                                                ? "bg-orange-100 text-orange-700"
-                                                : "bg-blue-100 text-blue-700"
-                                          }
-                                        >
-                                          {txn.transaction_type === "DEPOSIT" ? (
-                                            <ArrowDownRight className="mr-1 h-3 w-3" />
-                                          ) : (
-                                            <ArrowUpRight className="mr-1 h-3 w-3" />
-                                          )}
-                                          {txn.transaction_type}
-                                        </Badge>
-                                      </TableCell>
-                                      <TableCell className="max-w-[200px] truncate text-sm">
-                                        {txn.description || "---"}
-                                      </TableCell>
-                                      <TableCell className="text-right font-semibold">
-                                        <span className={txn.transaction_type === "DEPOSIT" ? "text-teal-600" : "text-orange-600"}>
-                                          {txn.transaction_type === "DEPOSIT" ? "+" : "-"}
-                                          {formatCurrency(txn.credit_amount || txn.debit_amount)}
-                                        </span>
-                                      </TableCell>
-                                      <TableCell className="text-right font-mono text-sm">
-                                        {formatCurrency(txn.running_balance)}
-                                      </TableCell>
-                                      <TableCell className="text-sm text-muted-foreground">{txn.performed_by}</TableCell>
-                                    </TableRow>
-                                  ))}
-                                </TableBody>
-                              </Table>
-                            </div>
+                            <SavingsTransactionsTable transactions={transactions} showBy />
                           )}
                         </CardContent>
                       </Card>
@@ -1439,6 +1378,9 @@ export default function ViewModifyAccountPage() {
                                       <p className="text-xs text-muted-foreground">
                                         {n.relation}{n.phone ? ` · Ph ${n.phone}` : ""}{n.percentage ? ` · ${n.percentage}%` : ""}
                                       </p>
+                                      {nomineeSharesMemberPhone(n.phone, account.mobile_no) && (
+                                        <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{NOMINEE_SAME_PHONE_WARNING}</p>
+                                      )}
                                     </div>
                                   </div>
                                 ))}
@@ -1465,6 +1407,7 @@ export default function ViewModifyAccountPage() {
                                 enrollRules
                                 allowEdit
                                 confirmRemove
+                                memberPhone={account.mobile_no}
                                 onDraftStartedChange={setNomineeDraftOpen}
                               />
                               {nomineesDirty && nomineeSaveBlocker && !nomineeError && (
@@ -1504,7 +1447,7 @@ export default function ViewModifyAccountPage() {
                             </div>
                             <div>
                               <Label className="text-xs text-muted-foreground">Interest Calculation Method</Label>
-                              <p className="mt-1 text-sm font-medium">{account.interest_calculation_method || "---"}</p>
+                              <p className="mt-1 text-sm font-medium">{codeLabel(account.interest_calculation_method) || "---"}</p>
                             </div>
                             <div>
                               <Label className="text-xs text-muted-foreground">Minimum Balance</Label>
@@ -1564,6 +1507,21 @@ export default function ViewModifyAccountPage() {
 
                   {/* Member Summary — shared card and View Member Details popup */}
                   <MemberSummaryCard memberInfo={summaryMember} />
+
+                  {/* Account number, status and balances: outside the tabs, so shown on every tab */}
+                  <AccountSummaryCard
+                    rows={[
+                      { label: "Account Number", value: account.account_number, valueClassName: "font-mono font-semibold" },
+                      {
+                        label: "Status",
+                        value: <Badge className={getStatusColor(account.account_status)}>{account.account_status}</Badge>,
+                      },
+                      "divider",
+                      { label: "Available Balance", value: formatCurrency(account.available_balance), valueClassName: "tabular-nums", total: true },
+                      { label: "Clear Balance", value: formatCurrency(account.clear_balance), valueClassName: "font-medium tabular-nums" },
+                      { label: "Unclear Balance", value: formatCurrency(account.unclear_balance), valueClassName: "font-medium tabular-nums" },
+                    ]}
+                  />
 
                   {/* Scheme Quick Info */}
                   {/* <Card>

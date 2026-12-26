@@ -78,11 +78,16 @@ export async function GET(request: NextRequest) {
        LEFT JOIN gl_batches gb ON gb.branch_id = st.branch_id AND gb.batch_id = st.gl_batch_id
        WHERE st.account_number = $1 AND st.branch_id = $2${postedFilter}`
 
+    // created_by is users.id (current login) or staff_users.id (older rows)
     const { rows: transactions } = await pool.query(
       `SELECT
          st.*,
          gb.status as batch_status,
-         gb.voucher_type as batch_voucher_type
+         gb.voucher_type as batch_voucher_type,
+         COALESCE(
+           (SELECT u.full_name FROM users u WHERE u.id::text = st.created_by::text LIMIT 1),
+           (SELECT s.full_name FROM staff_users s WHERE s.id::text = st.created_by::text LIMIT 1)
+         ) AS created_by_name
        ${fromWhere}
        ORDER BY st.transaction_date DESC, st.created_at DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,

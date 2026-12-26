@@ -2,6 +2,7 @@ import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { z } from "zod"
+import { savingsCloseError } from "@/lib/savings-account-view"
 import { isSavingsOperationType, resolveSecondaryHolder } from "@/lib/savings-operation-types"
 
 const putSchema = z.object({
@@ -98,6 +99,7 @@ export async function GET(req: NextRequest) {
 // secondary holder. Every operation type except SINGLE needs a secondary holder (an active
 // member of this branch, not the account holder); SINGLE clears it. When the request doesn't
 // send secondary_membership_no, the stored one is kept (and still has to satisfy the rule).
+// An account that still has a balance can't be set to Closed here (KAN-257).
 export async function PUT(req: NextRequest) {
   const session = await getSession()
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
@@ -119,13 +121,20 @@ export async function PUT(req: NextRequest) {
 
     const { rows: [current] } = await client.query(
       `SELECT membership_no::text AS membership_no, operation_type,
-              secondary_membership_no::text AS secondary_membership_no
+              secondary_membership_no::text AS secondary_membership_no,
+              account_status, available_balance, clear_balance, unclear_balance
          FROM savings_accounts WHERE account_number = $1 AND branch_id = $2 FOR UPDATE`,
       [body.account_number, branchId]
     )
     if (!current) {
       await client.query("ROLLBACK")
       return NextResponse.json({ error: "Account not found" }, { status: 404 })
+    }
+
+    const closeError = savingsCloseError(current.account_status, body.account_status, current)
+    if (closeError) {
+      await client.query("ROLLBACK")
+      return NextResponse.json({ error: closeError, code: "BALANCE_NOT_ZERO" }, { status: 409 })
     }
 
     const operationType = body.operation_type || current.operation_type || "SINGLE"

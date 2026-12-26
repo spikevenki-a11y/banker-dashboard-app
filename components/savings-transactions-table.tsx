@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { formatDate } from "@/lib/date-format"
 import { formatCurrency } from "@/lib/number-format"
+import { savingsTxnDescription } from "@/lib/savings-account-view"
 import { VERIFIED_VOUCHER_STATUSES } from "@/lib/voucher-verification"
 
 /** A row of GET /api/savings/transactions (pg NUMERIC values may arrive as strings). */
@@ -20,6 +21,8 @@ export type SavingsTxnRow = {
   running_balance?: number | string | null
   status?: string | null
   batch_status?: string | null
+  /** Name of the user who made the entry */
+  created_by_name?: string | null
 }
 
 const num = (v: unknown) => {
@@ -41,8 +44,15 @@ function statusClass(s: string): string {
 /**
  * Savings transactions with Deposit and Withdrawal in separate columns, like a
  * passbook (KAN-257). Completed (verified) rows show their status in green.
+ * `showBy` adds the By column (who made the entry).
  */
-export function SavingsTransactionsTable({ transactions }: { transactions: SavingsTxnRow[] }) {
+export function SavingsTransactionsTable({
+  transactions,
+  showBy = false,
+}: {
+  transactions: SavingsTxnRow[]
+  showBy?: boolean
+}) {
   return (
     <div className="overflow-x-auto">
       <Table>
@@ -56,6 +66,7 @@ export function SavingsTransactionsTable({ transactions }: { transactions: Savin
             <TableHead className="text-right">Withdrawal</TableHead>
             <TableHead className="text-right">Balance</TableHead>
             <TableHead>Status</TableHead>
+            {showBy && <TableHead>By</TableHead>}
           </TableRow>
         </TableHeader>
         <TableBody className="[&_td]:py-3 [&_tr:last-child]:border-b">
@@ -63,6 +74,7 @@ export function SavingsTransactionsTable({ transactions }: { transactions: Savin
             const status = savingsTxnStatus(txn)
             const credit = num(txn.credit_amount)
             const debit = num(txn.debit_amount)
+            const description = savingsTxnDescription(txn)
             return (
               <TableRow key={txn.id}>
                 <TableCell className="whitespace-nowrap text-sm">{txn.transaction_date ? formatDate(txn.transaction_date) : "---"}</TableCell>
@@ -70,7 +82,7 @@ export function SavingsTransactionsTable({ transactions }: { transactions: Savin
                   {[txn.voucher_type, txn.voucher_no ? `#${txn.voucher_no}` : ""].filter(Boolean).join(" ") || "---"}
                 </TableCell>
                 <TableCell className="text-sm tabular-nums">{txn.gl_batch_id || "---"}</TableCell>
-                <TableCell className="max-w-[220px] truncate text-sm" title={txn.narration || undefined}>{txn.narration || "---"}</TableCell>
+                <TableCell className="max-w-[220px] truncate text-sm" title={description || undefined}>{description || "---"}</TableCell>
                 <TableCell className="text-right font-semibold tabular-nums text-teal-700 dark:text-teal-400">
                   {credit > 0 ? formatCurrency(credit) : null}
                 </TableCell>
@@ -85,6 +97,9 @@ export function SavingsTransactionsTable({ transactions }: { transactions: Savin
                     {status || "---"}
                   </Badge>
                 </TableCell>
+                {showBy && (
+                  <TableCell className="whitespace-nowrap text-sm text-muted-foreground">{txn.created_by_name || "---"}</TableCell>
+                )}
               </TableRow>
             )
           })}
