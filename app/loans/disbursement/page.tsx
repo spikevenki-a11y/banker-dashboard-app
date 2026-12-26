@@ -1098,7 +1098,7 @@ export default function LoanDisbursementPage() {
 
           {/* Right: Member Summary (shared with Loan Collection / New Loan Application) */}
           <div className="space-y-6">
-            <MemberSummaryCard memberInfo={summaryMember} />
+            <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
           </div>
         </div>
 

@@ -216,8 +216,8 @@ function SummaryField({ label, value, mono = false }: { label: string; value?: s
 }
 
 // The one Member Summary card used on every screen. Screens pass their member
-// data. "compact" (Savings Deposit) shows the same fields as label/value rows for
-// a narrow side column; every other screen uses the default layout.
+// data. Every screen uses "compact" (label/value rows, photo above signature, for the
+// narrow right-hand column); "default" is kept for a wider placement.
 export function MemberSummaryCard({
   memberInfo,
   variant = "default",

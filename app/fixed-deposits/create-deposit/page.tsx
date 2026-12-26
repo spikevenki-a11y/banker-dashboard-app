@@ -1377,7 +1377,7 @@ const getLogindate = async () => {
               <div className="space-y-6">
 
                 {/* Member Summary — shared card and View Member Details popup (bank's perspective) */}
-                <MemberSummaryCard memberInfo={memberInfo} />
+                <MemberSummaryCard memberInfo={memberInfo} variant="compact" />
 
                 {/* Quick Info */}
                 {/* <Card>

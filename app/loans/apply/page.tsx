@@ -2264,7 +2264,7 @@ export default function LoanApplicationPage() {
               {/* ── Right Column ─────────────────────────────────────────────── */}
               <div className="space-y-6">
                 {/* Member Summary */}
-                <MemberSummaryCard memberInfo={memberInfo} />
+                <MemberSummaryCard memberInfo={memberInfo} variant="compact" />
 
                 {/* Scheme Details */}
                 <LoanSchemeDetailsCard scheme={selectedScheme as LoanSchemeDetails | undefined} />

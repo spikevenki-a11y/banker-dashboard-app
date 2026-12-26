@@ -568,7 +568,7 @@ export default function CloseSavingsAccountPage() {
 
           {/* Sidebar */}
           <div className="space-y-6">
-            <MemberSummaryCard memberInfo={summaryMember} />
+            <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
             <Card>
               <CardHeader className="pb-3">
                 <div className="flex items-center gap-2">

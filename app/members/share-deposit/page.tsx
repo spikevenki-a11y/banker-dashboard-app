@@ -542,7 +542,7 @@ function ShareDepositContent() {
               {/* Right Column - Summary Sidebar */}
               <div className="space-y-6">
                 {/* Member Summary */}
-                <MemberSummaryCard memberInfo={summaryMember} />
+                <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
 
                 {/* Share Details */}
                 <Card>

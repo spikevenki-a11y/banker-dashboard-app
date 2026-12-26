@@ -776,7 +776,7 @@ export default function WithdrawPage() {
               {/* Right Column - Summary Sidebar */}
               <div className="space-y-6">
                 {/* Member Summary */}
-                <MemberSummaryCard memberInfo={summaryMember} />
+                <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
 
                 {/* Scheme Info */}
                 <Card>

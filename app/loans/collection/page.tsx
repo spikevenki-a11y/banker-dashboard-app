@@ -787,7 +787,7 @@ function LoanCollectionContent() {
 
           {/* Right: Member Summary (shared with New Loan Application) */}
           <div className="space-y-6 lg:row-span-2">
-            <MemberSummaryCard memberInfo={memberSummary} />
+            <MemberSummaryCard memberInfo={memberSummary} variant="compact" />
 
             {/* Loan Details — below Member Summary */}
             {accountInfo && (

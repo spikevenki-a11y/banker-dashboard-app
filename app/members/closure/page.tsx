@@ -476,7 +476,7 @@ export default function MemberClosurePage() {
 
               {/* Right Column - Member Summary (shared with Share Deposit) */}
               <div className="space-y-6">
-                <MemberSummaryCard memberInfo={summaryMember} />
+                <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
               </div>
             </div>
           )}

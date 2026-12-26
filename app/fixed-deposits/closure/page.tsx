@@ -930,7 +930,7 @@ function DepositClosureContent() {
               {/* Right Sidebar */}
               <div className="space-y-6">
                 {/* Member Summary — shared card and View Member Details popup (bank's perspective) */}
-                <MemberSummaryCard memberInfo={memberInfo} />
+                <MemberSummaryCard memberInfo={memberInfo} variant="compact" />
 
                 {/* Balance Summary */}
                 <Card className="border-teal-200 bg-teal-50/30 dark:border-teal-800 dark:bg-teal-950/30">

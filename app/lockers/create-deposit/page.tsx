@@ -630,7 +630,7 @@ export default function CreateLockerDepositPage() {
           {/* ── Right column: summary sidebar ────────────────────── */}
           <div className="space-y-5">
             {/* Member Summary — shared card and View Member Details popup */}
-            <MemberSummaryCard memberInfo={memberInfo} />
+            <MemberSummaryCard memberInfo={memberInfo} variant="compact" />
 
             {/* Deposit summary */}
             <Card>

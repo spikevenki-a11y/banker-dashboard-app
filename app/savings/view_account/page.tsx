@@ -1506,7 +1506,7 @@ export default function ViewModifyAccountPage() {
                   </Card> */}
 
                   {/* Member Summary — shared card and View Member Details popup */}
-                  <MemberSummaryCard memberInfo={summaryMember} />
+                  <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
 
                   {/* Account number, status and balances: outside the tabs, so shown on every tab */}
                   <AccountSummaryCard
