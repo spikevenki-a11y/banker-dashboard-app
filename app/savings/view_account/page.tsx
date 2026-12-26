@@ -29,6 +29,15 @@ import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary
 import { NomineeEditor, nomineeTotals, MAX_NOMINEES, type NomineeEntry } from "@/components/nominee-editor"
 import { duplicateNomineeError, type NomineeRecord } from "@/lib/member-nominee-history"
 import { useCustomerAgeRules } from "@/hooks/useCustomerAgeRules"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog, type MemberLookupResult } from "@/components/lookups/member-lookup"
+import {
+  SAVINGS_OPERATION_TYPES,
+  SECONDARY_HOLDER_SAME_AS_HOLDER_MESSAGE,
+  needsSecondaryHolder,
+  resolveSecondaryHolder,
+  savingsOperationTypeLabel,
+} from "@/lib/savings-operation-types"
 import { formatCurrency as formatINR, type Numeric } from "@/lib/number-format"
 
 type AccountDetails = {
@@ -77,13 +86,14 @@ type AccountDetails = {
   join_date: string
 }
 
-const OPERATION_TYPES = [
-  { value: "SINGLE", label: "Single" },
-  { value: "EITHER_SURVIVOR", label: "Either or Survivor" },
-  { value: "JOINT_HOLDER", label: "Joint holder" },
-  { value: "FORMER_SURVIVOR", label: "Former or Survivor" },
-  { value: "LATTER_SURVIVOR", label: "Latter or Survivor" },
-]
+// Secondary holder shown / chosen in Modify (from the member lookup, or the account's saved one)
+type SecondaryHolder = {
+  membership_no: string
+  full_name: string
+  father_name?: string | null
+  mobile_no?: string | null
+  status?: string | null
+}
 
 type Transaction = {
   id: string
@@ -153,6 +163,12 @@ export default function ViewModifyAccountPage() {
   const [editRefNo, setEditRefNo] = useState("")
   const [editChequeRequired, setEditChequeRequired] = useState(false)
   const [editOperationType, setEditOperationType] = useState("SINGLE")
+  // Secondary holder (every operation type except Single)
+  const [editSecondaryNo, setEditSecondaryNo] = useState("")
+  const [editSecondary, setEditSecondary] = useState<SecondaryHolder | null>(null)
+  const [secondaryError, setSecondaryError] = useState("")
+  const [isSecondarySearching, setIsSecondarySearching] = useState(false)
+  const [secondarySearchOpen, setSecondarySearchOpen] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [successOpen, setSuccessOpen] = useState(false)
   const [successMessage, setSuccessMessage] = useState("")
@@ -260,8 +276,115 @@ export default function ViewModifyAccountPage() {
     }
   }
 
-  const handleSave = async () => {
+  // The account's saved secondary holder, as the starting point of Modify
+  const savedSecondaryOf = (a: AccountDetails): SecondaryHolder | null =>
+    needsSecondaryHolder(a.operation_type) && a.secondary_membership_no
+      ? {
+          membership_no: String(a.secondary_membership_no),
+          full_name: a.secondary_holder_name || "",
+          mobile_no: a.secondary_holder_mobile ?? null,
+        }
+      : null
+
+  const resetSecondaryEdit = (a: AccountDetails | null) => {
+    const saved = a ? savedSecondaryOf(a) : null
+    setEditSecondary(saved)
+    setEditSecondaryNo(saved?.membership_no ?? "")
+    setSecondaryError("")
+  }
+
+  const handleStartEdit = () => {
     if (!account) return
+    setEditStatus(account.account_status)
+    setEditRefNo(account.ref_no || "")
+    setEditChequeRequired(!!account.is_cheque_required)
+    setEditOperationType(account.operation_type || "SINGLE")
+    resetSecondaryEdit(account)
+    setIsEditing(true)
+  }
+
+  const handleCancelEdit = () => {
+    if (!account) return
+    setIsEditing(false)
+    setEditStatus(account.account_status)
+    setEditRefNo(account.ref_no || "")
+    setEditChequeRequired(!!account.is_cheque_required)
+    setEditOperationType(account.operation_type || "SINGLE")
+    resetSecondaryEdit(account)
+  }
+
+  // Single → no secondary holder (hidden and cleared). Single → joint type: a new secondary
+  // holder must be chosen. Between joint types the chosen holder is kept.
+  const handleOperationTypeChange = (value: string) => {
+    setEditOperationType(value)
+    setSecondaryError("")
+    if (!needsSecondaryHolder(value)) {
+      setEditSecondary(null)
+      setEditSecondaryNo("")
+    }
+  }
+
+  // Look up the secondary holder by membership number (active member of this branch)
+  const loadSecondaryHolder = async (memberNo: string) => {
+    const no = memberNo.trim()
+    if (!no || !account) return
+    setEditSecondaryNo(no)
+    setEditSecondary(null)
+    setSecondaryError("")
+    if (String(account.membership_no) === no) {
+      setSecondaryError(SECONDARY_HOLDER_SAME_AS_HOLDER_MESSAGE)
+      return
+    }
+    setIsSecondarySearching(true)
+    try {
+      const res = await fetch("/api/savings/member-lookup", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ membership_no: no }),
+      })
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.found && data.member) {
+        setEditSecondary({
+          membership_no: String(data.member.membership_no),
+          full_name: data.member.full_name || "",
+          father_name: data.member.father_name ?? null,
+          mobile_no: data.member.mobile_no ?? null,
+          status: data.member.status ?? null,
+        })
+      } else {
+        setSecondaryError("No active member found with this membership number.")
+      }
+    } catch {
+      setSecondaryError("Failed to search member. Please try again.")
+    } finally {
+      setIsSecondarySearching(false)
+    }
+  }
+
+  // Select in the common Search Member popup = same lookup as typing the number
+  const handleSelectSecondary = (member: MemberLookupResult) => {
+    setSecondarySearchOpen(false)
+    loadSecondaryHolder(String(member.membership_no))
+  }
+
+  const handleSave = async () => {
+    if (!account || isSaving) return
+
+    // Secondary holder: required for every operation type except Single
+    const secondaryCheck = resolveSecondaryHolder({
+      operationType: editOperationType,
+      holderMembershipNo: account.membership_no,
+      secondaryMembershipNo: editSecondary?.membership_no ?? null,
+    })
+    if (!secondaryCheck.ok) {
+      setSecondaryError(secondaryCheck.error)
+      return
+    }
 
     setIsSaving(true)
     try {
@@ -275,11 +398,22 @@ export default function ViewModifyAccountPage() {
           ref_no: editRefNo,
           is_cheque_required: editChequeRequired,
           operation_type: editOperationType,
+          secondary_membership_no: secondaryCheck.secondaryNo,
         }),
       })
 
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error)
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        if (data.code === "SECONDARY_HOLDER_INVALID") {
+          setSecondaryError(data.error || "Please select a Secondary Holder.")
+          return
+        }
+        throw new Error(data.error || "Failed to update account")
+      }
 
       setAccount({
         ...account,
@@ -287,10 +421,10 @@ export default function ViewModifyAccountPage() {
         ref_no: editRefNo,
         is_cheque_required: editChequeRequired,
         operation_type: editOperationType,
-        // a Single account has no secondary holder (cleared by the API too)
-        ...(editOperationType === "SINGLE"
-          ? { secondary_membership_no: null, secondary_holder_name: null, secondary_holder_mobile: null }
-          : {}),
+        // Secondary holder as saved (none for Single)
+        secondary_membership_no: data.account?.secondary_membership_no ?? secondaryCheck.secondaryNo,
+        secondary_holder_name: data.account?.secondary_holder_name ?? editSecondary?.full_name ?? null,
+        secondary_holder_mobile: data.account?.secondary_holder_mobile ?? editSecondary?.mobile_no ?? null,
       })
       setIsEditing(false)
       setSuccessMessage(`The account ${account.account_number} has been updated successfully.`)
@@ -721,7 +855,7 @@ export default function ViewModifyAccountPage() {
                             <CardDescription>Core account details and balances</CardDescription>
                           </div>
                           {!isEditing ? (
-                            <Button variant="outline" size="sm" onClick={() => setIsEditing(true)} className="bg-transparent">
+                            <Button variant="outline" size="sm" onClick={handleStartEdit} className="bg-transparent">
                               <Edit3 className="mr-2 h-4 w-4" />
                               Modify
                             </Button>
@@ -730,13 +864,8 @@ export default function ViewModifyAccountPage() {
                               <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => {
-                                  setIsEditing(false)
-                                  setEditStatus(account.account_status)
-                                  setEditRefNo(account.ref_no || "")
-                                  setEditChequeRequired(!!account.is_cheque_required)
-                                  setEditOperationType(account.operation_type || "SINGLE")
-                                }}
+                                onClick={handleCancelEdit}
+                                disabled={isSaving}
                                 className="bg-transparent"
                               >
                                 <X className="mr-2 h-4 w-4" />
@@ -800,12 +929,12 @@ export default function ViewModifyAccountPage() {
                               <div>
                                 <Label className="text-xs text-muted-foreground">Operation Type</Label>
                                 {isEditing ? (
-                                  <Select value={editOperationType} onValueChange={setEditOperationType}>
-                                    <SelectTrigger className="mt-1 h-8 w-50">
+                                  <Select value={editOperationType} onValueChange={handleOperationTypeChange}>
+                                    <SelectTrigger id="edit-operation-type" aria-label="Operation Type" className="mt-1 h-8 w-50">
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
-                                      {OPERATION_TYPES.map((op) => (
+                                      {SAVINGS_OPERATION_TYPES.map((op) => (
                                         <SelectItem key={op.value} value={op.value}>
                                           {op.label}
                                         </SelectItem>
@@ -814,11 +943,80 @@ export default function ViewModifyAccountPage() {
                                   </Select>
                                 ) : (
                                   <p className="mt-1 text-sm font-medium">
-                                    {OPERATION_TYPES.find((op) => op.value === account.operation_type)?.label || account.operation_type || "---"}
+                                    {savingsOperationTypeLabel(account.operation_type)}
                                   </p>
                                 )}
                               </div>
-                              {account.operation_type !== "SINGLE" && account.secondary_membership_no && (
+                              {isEditing && needsSecondaryHolder(editOperationType) && (
+                                <div className="col-span-2 space-y-2">
+                                  <Label htmlFor="edit-secondary-holder" className="text-xs text-muted-foreground">
+                                    Secondary Holder <span className="text-red-600" aria-hidden="true">*</span>
+                                  </Label>
+                                  <div className="flex max-w-xl gap-2">
+                                    <LensInput
+                                      id="edit-secondary-holder"
+                                      placeholder="Enter secondary holder's membership number"
+                                      value={editSecondaryNo}
+                                      onChange={(e) => {
+                                        setEditSecondaryNo(e.target.value)
+                                        setEditSecondary(null)
+                                        setSecondaryError("")
+                                      }}
+                                      onKeyDown={(e) => e.key === "Enter" && loadSecondaryHolder(editSecondaryNo)}
+                                      autoComplete="off"
+                                      busy={isSecondarySearching}
+                                      disabled={isSaving}
+                                      onLensClick={() => setSecondarySearchOpen(true)}
+                                      lensLabel="Find Member"
+                                      className="h-8"
+                                      aria-invalid={!!secondaryError}
+                                      aria-describedby="edit-secondary-holder-error"
+                                    />
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-8 shrink-0"
+                                      disabled={!editSecondaryNo.trim() || isSecondarySearching || isSaving}
+                                      onClick={() => loadSecondaryHolder(editSecondaryNo)}
+                                    >
+                                      Load
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-8 shrink-0 gap-1.5"
+                                      disabled={isSaving}
+                                      onClick={() => setSecondarySearchOpen(true)}
+                                    >
+                                      <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                                      Find Member
+                                    </Button>
+                                  </div>
+                                  <p id="edit-secondary-holder-error" className="text-xs text-red-600" aria-live="polite">
+                                    {secondaryError}
+                                  </p>
+                                  {editSecondary && (
+                                    <div className="max-w-xl rounded-lg border border-teal-200 bg-teal-50/40 p-3 dark:border-teal-800 dark:bg-teal-950/20">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <p className="text-sm font-semibold">{editSecondary.full_name || "---"}</p>
+                                        {editSecondary.status && (
+                                          <Badge variant="outline" className="border-teal-300 text-teal-700">{editSecondary.status}</Badge>
+                                        )}
+                                      </div>
+                                      <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                                        <div><span className="text-muted-foreground">Membership No: </span><span className="font-mono">{editSecondary.membership_no}</span></div>
+                                        <div><span className="text-muted-foreground">Mobile: </span>{editSecondary.mobile_no || "---"}</div>
+                                        {editSecondary.father_name ? (
+                                          <div><span className="text-muted-foreground">Father&apos;s Name: </span>{editSecondary.father_name}</div>
+                                        ) : null}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              {!isEditing && account.operation_type !== "SINGLE" && account.secondary_membership_no && (
                                 <div>
                                   <Label className="text-xs text-muted-foreground">Secondary Holder</Label>
                                   <p className="mt-1 text-sm font-medium">
@@ -1508,6 +1706,14 @@ export default function ViewModifyAccountPage() {
           </main>
         </div>
       </div>
+      {/* Find Member — common Search Member popup, for the secondary holder */}
+      <MemberLookupDialog
+        open={secondarySearchOpen}
+        onOpenChange={setSecondarySearchOpen}
+        onSelect={handleSelectSecondary}
+        typedMembershipNo={editSecondaryNo}
+        excludeMembershipNo={account ? String(account.membership_no) : undefined}
+      />
     </DashboardWrapper>
   )
 }

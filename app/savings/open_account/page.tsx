@@ -28,6 +28,7 @@ import { isValidNomineePhone, normaliseNomineePhone } from "@/lib/savings-nomine
 import { MemberSummaryCard } from "@/components/member-summary-card"
 import { LensInput } from "@/components/lens-input"
 import { MemberLookupDialog, type MemberLookupResult } from "@/components/lookups/member-lookup"
+import { SAVINGS_OPERATION_TYPES } from "@/lib/savings-operation-types"
 import { formatCurrency } from "@/lib/number-format"
 
 type MemberInfo = {
@@ -84,13 +85,8 @@ type Scheme = {
   savings_gl_account: number
 }
 
-const OPERATION_TYPES = [
-  { value: "SINGLE", label: "Single" },
-  { value: "EITHER_SURVIVOR", label: "Either or Survivor" },
-  { value: "JOINT_HOLDER", label: "Joint holder" },
-  { value: "FORMER_SURVIVOR", label: "Former or Survivor" },
-  { value: "LATTER_SURVIVOR", label: "Latter or Survivor" },
-]
+// Shared with View / Modify Account; values match the database (JOINT_MINOR, not JOINT_HOLDER)
+const OPERATION_TYPES = SAVINGS_OPERATION_TYPES
 
 export default function OpenSavingsAccountPage() {
   const router = useRouter()
