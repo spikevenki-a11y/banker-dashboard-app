@@ -48,6 +48,7 @@ import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { SearchableSelect } from "@/components/ui/searchable-select"
 import { formatCurrency } from "@/lib/number-format"
 import { AccountSearchDialog, type AccountSearchCriteria } from "@/components/account-search-dialog"
+import { LensInput } from "@/components/lens-input"
 import { AccountSummaryCard } from "@/components/account-summary-card"
 import { ModuleReportsButton } from "@/components/module-reports/module-reports-page"
 
@@ -920,38 +921,23 @@ export default function InvestmentsPage() {
 
                           <div className="space-y-2 sm:col-span-2">
                             <Label htmlFor="credit-account-number">Account Number *</Label>
-                            <div className="flex gap-2">
-                              <div className="relative flex-1">
-                                <Input
-                                  id="credit-account-number"
-                                  placeholder="Enter investment account number"
-                                  value={creditAccount}
-                                  autoComplete="off"
-                                  onChange={(e) => handleCreditAccountInput(e.target.value)}
-                                  onBlur={(e) => lookupCreditAccount(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault()
-                                      lookupCreditAccount(creditAccount)
-                                    }
-                                  }}
-                                />
-                                {isLookingUpCredit && (
-                                  <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
-                                )}
-                              </div>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                className="gap-2 shrink-0"
-                                // Keep focus on the input so the blur lookup doesn't fire when opening search
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => openAccountSearch("credit")}
-                              >
-                                <Search className="h-4 w-4" />
-                                Search
-                              </Button>
-                            </div>
+                            <LensInput
+                              id="credit-account-number"
+                              placeholder="Enter investment account number"
+                              value={creditAccount}
+                              autoComplete="off"
+                              onChange={(e) => handleCreditAccountInput(e.target.value)}
+                              onBlur={(e) => lookupCreditAccount(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault()
+                                  lookupCreditAccount(creditAccount)
+                                }
+                              }}
+                              busy={isLookingUpCredit}
+                              onLensClick={() => openAccountSearch("credit")}
+                              lensLabel="Search investment account"
+                            />
                           </div>
 
                           <div className="space-y-2 sm:col-span-2">
@@ -1095,38 +1081,23 @@ export default function InvestmentsPage() {
 
                           <div className="space-y-2 sm:col-span-2">
                             <Label htmlFor="close-account-number">Account Number *</Label>
-                            <div className="flex gap-2">
-                              <div className="relative flex-1">
-                                <Input
-                                  id="close-account-number"
-                                  placeholder="Enter investment account number"
-                                  value={closeAccount}
-                                  autoComplete="off"
-                                  onChange={(e) => handleCloseAccountInput(e.target.value)}
-                                  onBlur={(e) => lookupCloseAccount(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault()
-                                      lookupCloseAccount(closeAccount)
-                                    }
-                                  }}
-                                />
-                                {isLookingUpClose && (
-                                  <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
-                                )}
-                              </div>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                className="gap-2 shrink-0"
-                                // Keep focus on the input so the blur lookup doesn't fire when opening search
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => openAccountSearch("close")}
-                              >
-                                <Search className="h-4 w-4" />
-                                Search
-                              </Button>
-                            </div>
+                            <LensInput
+                              id="close-account-number"
+                              placeholder="Enter investment account number"
+                              value={closeAccount}
+                              autoComplete="off"
+                              onChange={(e) => handleCloseAccountInput(e.target.value)}
+                              onBlur={(e) => lookupCloseAccount(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault()
+                                  lookupCloseAccount(closeAccount)
+                                }
+                              }}
+                              busy={isLookingUpClose}
+                              onLensClick={() => openAccountSearch("close")}
+                              lensLabel="Search investment account"
+                            />
                           </div>
 
                           <div className="space-y-2">

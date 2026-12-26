@@ -4,6 +4,7 @@ import { formatDate as formatDisplayDate } from "@/lib/date-format"
 import { useState, useEffect, useCallback } from "react"
 import { popup } from "@/lib/popup"
 import { AccountSearchDialog, type AccountSearchCriteria } from "@/components/account-search-dialog"
+import { LensInput } from "@/components/lens-input"
 import { AccountSummaryCard } from "@/components/account-summary-card"
 import { sum, toPaise, toRupees, type Paise } from "@/lib/money"
 import { BorrowingRepaymentChart } from "./_components/repayment-chart"
@@ -1256,38 +1257,23 @@ export default function BorrowingsPage() {
                         <div className="grid gap-4 sm:grid-cols-2">
                           <div className="space-y-2 sm:col-span-2">
                             <Label htmlFor="drawal-account-number">Account Number *</Label>
-                            <div className="flex gap-2">
-                              <div className="relative flex-1">
-                                <Input
-                                  id="drawal-account-number"
-                                  placeholder="Enter borrowing account number"
-                                  value={drawalAccount}
-                                  autoComplete="off"
-                                  onChange={(e) => handleDrawalAccountInput(e.target.value)}
-                                  onBlur={(e) => lookupDrawalAccount(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault()
-                                      lookupDrawalAccount(drawalAccount)
-                                    }
-                                  }}
-                                />
-                                {isLookingUpDrawal && (
-                                  <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
-                                )}
-                              </div>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                className="gap-2 shrink-0"
-                                // Keep focus on the input so the blur lookup doesn't fire when opening search
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => openAccountSearch("drawal")}
-                              >
-                                <Search className="h-4 w-4" />
-                                Search
-                              </Button>
-                            </div>
+                            <LensInput
+                              id="drawal-account-number"
+                              placeholder="Enter borrowing account number"
+                              value={drawalAccount}
+                              autoComplete="off"
+                              onChange={(e) => handleDrawalAccountInput(e.target.value)}
+                              onBlur={(e) => lookupDrawalAccount(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault()
+                                  lookupDrawalAccount(drawalAccount)
+                                }
+                              }}
+                              busy={isLookingUpDrawal}
+                              onLensClick={() => openAccountSearch("drawal")}
+                              lensLabel="Search borrowing account"
+                            />
                           </div>
 
                           {/* {selectedDrawalAccount && (
@@ -1483,38 +1469,23 @@ export default function BorrowingsPage() {
                         <div className="grid gap-4 sm:grid-cols-2">
                           <div className="space-y-2 sm:col-span-2">
                             <Label htmlFor="repayment-account-number">Account Number *</Label>
-                            <div className="flex gap-2">
-                              <div className="relative flex-1">
-                                <Input
-                                  id="repayment-account-number"
-                                  placeholder="Enter borrowing account number"
-                                  value={repaymentAccount}
-                                  autoComplete="off"
-                                  onChange={(e) => handleRepaymentAccountInput(e.target.value)}
-                                  onBlur={(e) => lookupRepaymentAccount(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault()
-                                      lookupRepaymentAccount(repaymentAccount)
-                                    }
-                                  }}
-                                />
-                                {isLookingUpRepayment && (
-                                  <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
-                                )}
-                              </div>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                className="gap-2 shrink-0"
-                                // Keep focus on the input so the blur lookup doesn't fire when opening search
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => openAccountSearch("repayment")}
-                              >
-                                <Search className="h-4 w-4" />
-                                Search
-                              </Button>
-                            </div>
+                            <LensInput
+                              id="repayment-account-number"
+                              placeholder="Enter borrowing account number"
+                              value={repaymentAccount}
+                              autoComplete="off"
+                              onChange={(e) => handleRepaymentAccountInput(e.target.value)}
+                              onBlur={(e) => lookupRepaymentAccount(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault()
+                                  lookupRepaymentAccount(repaymentAccount)
+                                }
+                              }}
+                              busy={isLookingUpRepayment}
+                              onLensClick={() => openAccountSearch("repayment")}
+                              lensLabel="Search borrowing account"
+                            />
                           </div>
 
                           {/* Amounts: four manual entries, Total = their sum (read-only) */}

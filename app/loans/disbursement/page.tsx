@@ -43,13 +43,14 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { ArrowLeft, Loader2, CheckCircle2, Wallet, CreditCard, Search, Calendar, IndianRupee, Banknote, Building2, RefreshCw, ChevronRight, AlertCircle, Receipt, FileText, Home } from "lucide-react"
+import { ArrowLeft, Loader2, CheckCircle2, Wallet, CreditCard, Calendar, IndianRupee, Banknote, Building2, RefreshCw, ChevronRight, AlertCircle, Receipt, FileText, Home } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { APPRAISER_ACCOUNT_TYPES } from "@/lib/appraiser-history"
 import { APPRAISER_SHARE_PERCENT, INCOME_SHARE_PERCENT, splitAppraiserCharge } from "@/lib/appraiser-account"
 import { APPRAISER_CHARGE_GOLD_ONLY_MESSAGE, appraiserChargeApplies } from "@/lib/appraiser-charge-eligibility"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
-import { MemberSearchDialog } from "@/components/member-search-dialog"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { formatCurrency } from "@/lib/number-format"
 
 type LoanAppraiser = {
@@ -582,26 +583,19 @@ export default function LoanDisbursementPage() {
               <CardContent className="space-y-4">
                 <div className="space-y-2">
                   <Label htmlFor="membership-no">Membership Number *</Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="membership-no"
-                      placeholder="Enter membership number"
-                      value={membershipNo}
-                      onChange={(e) => setMembershipNo(e.target.value)}
-                      onBlur={handleMembershipBlur}
-                      onKeyDown={(e) => e.key === "Enter" && searchMember()}
-                      className="flex-1"
-                      autoFocus={!preSelectedLoanId}
-                    />
-                    <Button
-                      variant="outline"
-                      onClick={() => setSearchDialogOpen(true)}
-                      disabled={isSearchingMember}
-                      className="gap-2 bg-transparent"
-                    >
-                      <Search className="h-4 w-4" /> Search
-                    </Button>
-                  </div>
+                  <LensInput
+                    id="membership-no"
+                    placeholder="Enter membership number"
+                    value={membershipNo}
+                    onChange={(e) => setMembershipNo(e.target.value)}
+                    onBlur={handleMembershipBlur}
+                    onKeyDown={(e) => e.key === "Enter" && searchMember()}
+                    autoFocus={!preSelectedLoanId}
+                    autoComplete="off"
+                    busy={isSearchingMember}
+                    onLensClick={() => setSearchDialogOpen(true)}
+                    lensLabel="Search member"
+                  />
                   {isSearchingMember && (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -1109,11 +1103,11 @@ export default function LoanDisbursementPage() {
         </div>
 
         {/* Member Search Dialog (shared with Loan Collection / Loan Apply / Savings) */}
-        <MemberSearchDialog
+        <MemberLookupDialog
           open={searchDialogOpen}
           onOpenChange={setSearchDialogOpen}
+          typedMembershipNo={membershipNo}
           onSelect={(member) => {
-            setSearchDialogOpen(false)
             setMembershipNo(String(member.membership_no))
             searchMember(String(member.membership_no))
           }}

@@ -17,14 +17,14 @@ import { buildLoanApplicationDocument } from "@/lib/print/print-loan-application
 import { printHtml } from "@/lib/print/print-html"
 import { downloadHtmlAsPdf } from "@/lib/print/html-to-pdf"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
-import { MemberSearchDialog, type MemberSearchResult } from "@/components/member-search-dialog"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ArrowLeft, FileDown, FileText, Loader2, Printer, Search, Users } from "lucide-react"
+import { ArrowLeft, FileDown, FileText, Loader2, Printer } from "lucide-react"
 import { reportBackHref } from "../../_components/report-origin"
 
 type LoanRow = {
@@ -181,21 +181,20 @@ export default function LoanApplicationReportPage() {
             <div className="flex flex-wrap items-end gap-3">
               <div className="w-full max-w-xs space-y-2">
                 <Label htmlFor="la-membership-no">Membership Number</Label>
-                <Input
+                <LensInput
                   id="la-membership-no"
                   placeholder="Enter membership number"
                   value={membershipNo}
                   onChange={(e) => setMembershipNo(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && loadMember(membershipNo)}
+                  autoComplete="off"
+                  busy={loading}
+                  onLensClick={() => setSearchOpen(true)}
+                  lensLabel="Search member"
                 />
               </div>
-              <Button onClick={() => loadMember(membershipNo)} disabled={loading}>
-                {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Search className="mr-2 h-4 w-4" />}
+              <Button type="button" onClick={() => loadMember(membershipNo)} disabled={loading}>
                 Load
-              </Button>
-              <Button variant="outline" onClick={() => setSearchOpen(true)} disabled={loading}>
-                <Users className="mr-2 h-4 w-4" />
-                Search Member
               </Button>
             </div>
             {error && <p className="text-sm text-red-600">{error}</p>}
@@ -316,11 +315,11 @@ export default function LoanApplicationReportPage() {
         )}
       </div>
 
-      <MemberSearchDialog<MemberSearchResult>
+      <MemberLookupDialog
         open={searchOpen}
         onOpenChange={setSearchOpen}
+        typedMembershipNo={membershipNo}
         onSelect={(m) => {
-          setSearchOpen(false)
           setMembershipNo(String(m.membership_no))
           loadMember(String(m.membership_no))
         }}

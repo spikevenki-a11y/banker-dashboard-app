@@ -19,7 +19,6 @@ import {
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
@@ -42,7 +41,6 @@ import {
 } from "@/components/ui/table"
 import {
   ArrowLeft,
-  Search,
   Loader2,
   CheckCircle2,
   User,
@@ -52,13 +50,11 @@ import {
   ArrowUpRight,
   History,
   AlertTriangle,
-  Users,
-  X,
-  ChevronLeft,
-  ChevronRight,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
+import { LensInput } from "@/components/lens-input"
+import { SavingsAccountLookupDialog, type SavingsAccountSearchResult } from "@/components/lookups/savings-account-lookup"
 import { formatCurrency } from "@/lib/number-format"
 
 type AccountInfo = {
@@ -150,33 +146,8 @@ export default function WithdrawPage() {
   const [successMessage, setSuccessMessage] = useState("")
   const [formError, setFormError] = useState("")
 
-  // Account search popup state
-  type SearchResult = {
-    account_number: string
-    available_balance: number
-    account_status: string
-    opening_date: string
-    scheme_name: string
-    membership_no: number
-    full_name: string
-    father_name: string
-    spouse_name: string
-    mobile_no: string
-    aadhaar_no: string
-  }
+  // Account search popup (shared Search Savings Account lookup)
   const [searchDialogOpen, setSearchDialogOpen] = useState(false)
-  const [searchAccountNumber, setSearchAccountNumber] = useState("")
-  const [searchMemberNo, setSearchMemberNo] = useState("")
-  const [searchMemberName, setSearchMemberName] = useState("")
-  const [searchFatherName, setSearchFatherName] = useState("")
-  const [searchSpouseName, setSearchSpouseName] = useState("")
-  const [searchLedgerFolio, setSearchLedgerFolio] = useState("")
-  const [searchAadhaar, setSearchAadhaar] = useState("")
-  const [searchContact, setSearchContact] = useState("")
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([])
-  const [isPopupSearching, setIsPopupSearching] = useState(false)
-  const [searchResultsPage, setSearchResultsPage] = useState(1)
-  const searchResultsPageSize = 10
 
   const fetchTransactions = async (accNo: string) => {
     setIsLoadingTxns(true)
@@ -281,67 +252,16 @@ export default function WithdrawPage() {
     loadAccount(accNo)
   }
 
-  // Popup advanced search
-  const handlePopupSearch = async () => {
-    if (!searchAccountNumber.trim() && !searchMemberNo.trim() && !searchMemberName.trim() && !searchFatherName.trim() && !searchSpouseName.trim() && !searchLedgerFolio.trim() && !searchAadhaar.trim() && !searchContact.trim()) return
-
-    setIsPopupSearching(true)
-    setSearchResults([])
-    setSearchResultsPage(1)
-
-    try {
-      const res = await fetch("/api/savings/account-search", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          accountNumber: searchAccountNumber.trim(),
-          memberNumber: searchMemberNo.trim(),
-          memberName: searchMemberName.trim(),
-          fatherName: searchFatherName.trim(),
-          spouseName: searchSpouseName.trim(),
-          ledgerFolioNumber: searchLedgerFolio.trim(),
-          aadhaarNumber: searchAadhaar.trim(),
-          contactNo: searchContact.trim(),
-        }),
-      })
-
-      const data = await res.json()
-      if (data.success) {
-        setSearchResults(data.results || [])
-      }
-    } catch {
-      // silent
-    } finally {
-      setIsPopupSearching(false)
-    }
-  }
-
-  const totalSearchResultPages = Math.max(1, Math.ceil(searchResults.length / searchResultsPageSize))
-  const paginatedSearchResults = searchResults.slice(
-    (searchResultsPage - 1) * searchResultsPageSize,
-    searchResultsPage * searchResultsPageSize
-  )
-
-  const handleSelectAccount = (result: SearchResult) => {
-    setAccountNumber(result.account_number)
+  // Select in the popup = same as looking the account up by number
+  const handleSelectAccount = (result: SavingsAccountSearchResult) => {
+    const accNo = String(result.account_number)
+    setAccountNumber(accNo)
     setMemberAccounts([])
     setSelectedMemberAccount("")
     setMemberSearchError("")
-    setSearchDialogOpen(false)
-    setSearchAccountNumber("")
-    setSearchMemberNo("")
-    setSearchMemberName("")
-    setSearchFatherName("")
-    setSearchSpouseName("")
-    setSearchLedgerFolio("")
-    setSearchAadhaar("")
-    setSearchContact("")
-    setSearchResults([])
-    setSearchResultsPage(1)
     // Show the selected account's membership number in the Account Information card
     setMembershipNo(result.membership_no != null ? String(result.membership_no) : "")
-    loadAccount(result.account_number)
+    loadAccount(accNo)
   }
 
   const availableBalance = accountInfo ? Number(accountInfo.available_balance) : 0
@@ -479,37 +399,30 @@ export default function WithdrawPage() {
                     {/* Membership number lookup */}
                     <div className="space-y-2">
                       <Label htmlFor="membership-no">Membership Number</Label>
-                      <div className="flex gap-2">
-                        <Input
-                          id="membership-no"
-                          placeholder="Enter membership number"
-                          value={membershipNo}
-                          onChange={(e) => {
-                            setMembershipNo(e.target.value)
-                            if (memberAccounts.length > 0) {
-                              setMemberAccounts([])
-                              setSelectedMemberAccount("")
-                            }
-                            setMemberSearchError("")
-                          }}
-                          onBlur={() => {
-                            // Skip when it's still the loaded account's own number (e.g. filled from Search),
-                            // so leaving the field doesn't reset the selected account
-                            if (accountInfo && String(accountInfo.membership_no) === membershipNo.trim()) return
-                            if (membershipNo.trim() && !isMemberSearching) handleMemberLookup()
-                          }}
-                          onKeyDown={(e) => e.key === "Enter" && handleMemberLookup()}
-                          className="flex-1"
-                        />
-                        <Button
-                          variant="outline"
-                          onClick={() => setSearchDialogOpen(true)}
-                          className="gap-2 bg-transparent"
-                        >
-                          <Search className="h-4 w-4" />
-                          Search
-                        </Button>
-                      </div>
+                      <LensInput
+                        id="membership-no"
+                        placeholder="Enter membership number"
+                        value={membershipNo}
+                        onChange={(e) => {
+                          setMembershipNo(e.target.value)
+                          if (memberAccounts.length > 0) {
+                            setMemberAccounts([])
+                            setSelectedMemberAccount("")
+                          }
+                          setMemberSearchError("")
+                        }}
+                        onBlur={() => {
+                          // Skip when it's still the loaded account's own number (e.g. filled from Search),
+                          // so leaving the field doesn't reset the selected account
+                          if (accountInfo && String(accountInfo.membership_no) === membershipNo.trim()) return
+                          if (membershipNo.trim() && !isMemberSearching) handleMemberLookup()
+                        }}
+                        onKeyDown={(e) => e.key === "Enter" && handleMemberLookup()}
+                        autoComplete="off"
+                        busy={isMemberSearching || isSearching}
+                        onLensClick={() => setSearchDialogOpen(true)}
+                        lensLabel="Search savings account"
+                      />
                       {isMemberSearching && (
                         <div className="flex items-center gap-2 text-sm text-muted-foreground">
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -945,161 +858,12 @@ export default function WithdrawPage() {
             </div>
 
             {/* Account Search Dialog */}
-            <Dialog open={searchDialogOpen} onOpenChange={setSearchDialogOpen}>
-              <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
-                <DialogHeader>
-                  <DialogTitle className="flex items-center gap-2">
-                    <Users className="h-5 w-5 text-orange-600" />
-                    Search Savings Account
-                  </DialogTitle>
-                  <DialogDescription>
-                    Search for a savings account using one or more criteria below
-                  </DialogDescription>
-                </DialogHeader>
-
-                <div className="grid grid-cols-2 gap-4 py-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="wd-search-account-no" className="text-xs">Account Number</Label>
-                    <Input id="wd-search-account-no" placeholder="Enter account number" value={searchAccountNumber} onChange={(e) => setSearchAccountNumber(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="wd-search-member-no" className="text-xs">Member Number</Label>
-                    <Input id="wd-search-member-no" placeholder="Enter member number" value={searchMemberNo} onChange={(e) => setSearchMemberNo(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="wd-search-member-name" className="text-xs">Member Name</Label>
-                    <Input id="wd-search-member-name" placeholder="Enter member name" value={searchMemberName} onChange={(e) => setSearchMemberName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="wd-search-father-name" className="text-xs">Father{"'"}s Name</Label>
-                    <Input id="wd-search-father-name" placeholder="Enter father's name" value={searchFatherName} onChange={(e) => setSearchFatherName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="wd-search-spouse-name" className="text-xs">Spouse{"'"}s Name</Label>
-                    <Input id="wd-search-spouse-name" placeholder="Enter spouse's name" value={searchSpouseName} onChange={(e) => setSearchSpouseName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="wd-search-ledger-folio" className="text-xs">Ledger Folio Number</Label>
-                    <Input id="wd-search-ledger-folio" placeholder="Enter ledger folio number" value={searchLedgerFolio} onChange={(e) => setSearchLedgerFolio(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="wd-search-aadhaar" className="text-xs">Aadhaar Number</Label>
-                    <Input id="wd-search-aadhaar" placeholder="Enter Aadhaar number" value={searchAadhaar} onChange={(e) => setSearchAadhaar(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5 col-span-2 sm:col-span-1">
-                    <Label htmlFor="wd-search-contact" className="text-xs">Contact No</Label>
-                    <Input id="wd-search-contact" placeholder="Enter contact number" value={searchContact} onChange={(e) => setSearchContact(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <Button variant="outline" size="sm" onClick={() => { setSearchAccountNumber(""); setSearchMemberNo(""); setSearchMemberName(""); setSearchFatherName(""); setSearchSpouseName(""); setSearchLedgerFolio(""); setSearchAadhaar(""); setSearchContact(""); setSearchResults([]); setSearchResultsPage(1) }} className="gap-1.5 bg-transparent text-xs">
-                    <X className="h-3 w-3" />
-                    Clear
-                  </Button>
-                  <Button size="sm" onClick={handlePopupSearch} disabled={isPopupSearching || (!searchAccountNumber.trim() && !searchMemberNo.trim() && !searchMemberName.trim() && !searchFatherName.trim() && !searchSpouseName.trim() && !searchLedgerFolio.trim() && !searchAadhaar.trim() && !searchContact.trim())} className="gap-2 bg-orange-600 hover:bg-orange-700 text-white">
-                    {isPopupSearching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-                    Search
-                  </Button>
-                </div>
-
-                <div className="flex-1 overflow-auto border rounded-lg min-h-0">
-                  {isPopupSearching ? (
-                    <div className="flex items-center justify-center py-12">
-                      <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-                      <span className="ml-2 text-sm text-muted-foreground">Searching accounts...</span>
-                    </div>
-                  ) : searchResults.length > 0 ? (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead className="text-xs">Account No</TableHead>
-                          <TableHead className="text-xs">Member Name</TableHead>
-                          <TableHead className="text-xs">Member No</TableHead>
-                          <TableHead className="text-xs">Scheme</TableHead>
-                          <TableHead className="text-xs">Balance</TableHead>
-                          <TableHead className="text-xs">Status</TableHead>
-                          {/* <TableHead className="text-xs w-20">Action</TableHead> */}
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {paginatedSearchResults.map((result) => (
-                          <TableRow key={result.account_number} className="cursor-pointer hover:bg-orange-50/50 dark:hover:bg-orange-950/20" onClick={() => handleSelectAccount(result)}>
-                            <TableCell className="font-mono text-xs font-medium">{result.account_number}</TableCell>
-                            <TableCell className="text-xs font-medium">{result.full_name}</TableCell>
-                            <TableCell className="font-mono text-xs text-muted-foreground">{result.membership_no}</TableCell>
-                            <TableCell className="text-xs text-muted-foreground">{result.scheme_name}</TableCell>
-                            <TableCell className="text-xs font-medium">{`${formatCurrency(result.available_balance)}`}</TableCell>
-                            <TableCell>
-                              <Badge className={`text-[10px] ${result.account_status?.toLowerCase() === "active" ? "bg-teal-100 text-teal-700" : result.account_status?.toLowerCase() === "closed" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
-                                {result.account_status}
-                              </Badge>
-                            </TableCell>
-                            {/* <TableCell>
-                              <Button size="sm" variant="ghost" className="h-7 text-xs text-orange-600 hover:text-orange-700 hover:bg-orange-50" onClick={(e) => { e.stopPropagation(); handleSelectAccount(result) }}>
-                                Select
-                              </Button>
-                            </TableCell> */}
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  ) : (
-                    <div className="flex flex-col items-center justify-center py-12 text-center">
-                      <CreditCard className="h-8 w-8 text-muted-foreground/30" />
-                      <p className="mt-2 text-sm text-muted-foreground">
-                        {searchAccountNumber || searchMemberNo || searchMemberName || searchFatherName || searchSpouseName || searchLedgerFolio || searchAadhaar || searchContact
-                          ? "No accounts found. Try different search criteria."
-                          : "Enter search criteria and click Search to find accounts."}
-                      </p>
-                    </div>
-                  )}
-                </div>
-
-                {searchResults.length > 0 && (
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs text-muted-foreground">
-                      Showing {(searchResultsPage - 1) * searchResultsPageSize + 1}
-                      {"–"}
-                      {Math.min(searchResultsPage * searchResultsPageSize, searchResults.length)} of {searchResults.length}
-                    </p>
-                    {totalSearchResultPages > 1 && (
-                      <div className="flex items-center gap-1">
-                        <Button
-                          variant="outline"
-                          size="icon"
-                          className="h-7 w-7 bg-transparent"
-                          onClick={() => setSearchResultsPage((p) => Math.max(1, p - 1))}
-                          disabled={searchResultsPage === 1}
-                        >
-                          <ChevronLeft className="h-3.5 w-3.5" />
-                        </Button>
-                        {Array.from({ length: totalSearchResultPages }, (_, i) => i + 1).map((pn) => (
-                          <Button
-                            key={pn}
-                            variant={pn === searchResultsPage ? "default" : "outline"}
-                            size="icon"
-                            className={`h-7 w-7 text-xs ${pn === searchResultsPage ? "bg-orange-600 hover:bg-orange-700 text-white" : "bg-transparent"}`}
-                            onClick={() => setSearchResultsPage(pn)}
-                          >
-                            {pn}
-                          </Button>
-                        ))}
-                        <Button
-                          variant="outline"
-                          size="icon"
-                          className="h-7 w-7 bg-transparent"
-                          onClick={() => setSearchResultsPage((p) => Math.min(totalSearchResultPages, p + 1))}
-                          disabled={searchResultsPage === totalSearchResultPages}
-                        >
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </DialogContent>
-            </Dialog>
+            <SavingsAccountLookupDialog
+              open={searchDialogOpen}
+              onOpenChange={setSearchDialogOpen}
+              typedMembershipNo={membershipNo}
+              onSelect={handleSelectAccount}
+            />
 
             {/* Success Dialog */}
             <AlertDialog open={successOpen} onOpenChange={setSuccessOpen}>

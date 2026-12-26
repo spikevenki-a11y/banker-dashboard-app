@@ -20,9 +20,10 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { ArrowLeft, Loader2, CheckCircle2, AlertTriangle, IndianRupee, Calendar, TrendingUp, Landmark, PiggyBank, AlertCircle, XCircle, ShieldAlert, Search, Users, History } from "lucide-react"
+import { ArrowLeft, Loader2, CheckCircle2, AlertTriangle, IndianRupee, Calendar, TrendingUp, Landmark, PiggyBank, AlertCircle, XCircle, ShieldAlert, Search, History } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
-import { DepositAccountSearchDialog } from "../_components/deposit-account-search-dialog"
+import { LensInput } from "@/components/lens-input"
+import { DepositAccountLookupDialog } from "@/components/lookups/deposit-account-lookup"
 import { MemberSummaryCard } from "@/components/member-summary-card"
 import { formatCurrency as formatINR, type Numeric } from "@/lib/number-format"
 
@@ -502,7 +503,7 @@ function DepositClosureContent() {
                     <div className="space-y-2">
                       <Label htmlFor="member-number">Member Number</Label>
                       <div className="flex gap-2">
-                        <Input
+                        <LensInput
                           id="member-number"
                           placeholder="Enter member number"
                           value={membershipNoInput}
@@ -513,24 +514,19 @@ function DepositClosureContent() {
                             setMemberSearchError("")
                           }}
                           onKeyDown={(e) => e.key === "Enter" && handleMemberLookup()}
-                          className="flex-1"
                           autoFocus
+                          autoComplete="off"
+                          busy={isMemberSearching}
+                          onLensClick={() => setSearchDialogOpen(true)}
+                          lensLabel="Search deposit account"
                         />
                         <Button
+                          type="button"
                           onClick={handleMemberLookup}
                           disabled={!membershipNoInput.trim() || isMemberSearching}
-                          className="gap-2"
+                          className="shrink-0"
                         >
-                          {isMemberSearching ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                          ) : (
-                            <Search className="h-4 w-4" />
-                          )}
-                          Search
-                        </Button>
-                        <Button variant="outline" onClick={() => setSearchDialogOpen(true)} className="gap-2 bg-transparent">
-                          <Users className="h-4 w-4" />
-                          Advanced Search
+                          Load
                         </Button>
                       </div>
                       {isMemberSearching && (
@@ -571,10 +567,10 @@ function DepositClosureContent() {
               </div>
 
               {/* Same Active/Matured scope as the member number lookup (statuses=1,2) */}
-              <DepositAccountSearchDialog
+              <DepositAccountLookupDialog
                 open={searchDialogOpen}
                 onOpenChange={setSearchDialogOpen}
-                idPrefix="closure-search"
+                typedMembershipNo={membershipNoInput}
                 filterResult={(r) => r.account_status === "Active" || r.account_status === "Matured"}
                 onSelect={(result) => {
                   setMembershipNoInput(result.membership_no)

@@ -7,9 +7,10 @@ import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Loader2, Pencil, Plus, Search, Trash2, UserPlus } from "lucide-react"
+import { Loader2, Pencil, Plus, Trash2, UserPlus } from "lucide-react"
 import { formatDate } from "@/lib/date-format"
-import { MemberSearchDialog } from "@/components/member-search-dialog"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { calculateAge } from "@/lib/member-age"
 import { isValidNomineePhone, normaliseNomineePhone } from "@/lib/savings-nominees"
 import { draftNeedsGuardian, nomineeDraftErrors, type NomineeDraftField } from "@/lib/member-nominee-rules"
@@ -97,7 +98,7 @@ export function NomineeEditor({
   excludeMembershipNo?: string | null
   excludeMessage?: string
   disabled?: boolean
-  /** Show a Search Member button (member search popup) next to Membership ID */
+  /** Show the search lens (Search Member popup) on the Membership ID field */
   showMemberSearch?: boolean
   /**
    * Membership > Enroll Member rules (lib/member-nominee-rules.ts): every field of a
@@ -520,8 +521,29 @@ export function NomineeEditor({
             <Label htmlFor={fid("membership")} className="text-xs">
               Membership ID{enrollRules && <Req when="conditional" />}
             </Label>
-            <div className="flex gap-2">
-              <div className="relative flex-1">
+            {showMemberSearch ? (
+              <LensInput
+                id={fid("membership")}
+                placeholder={draftIsMember ? "Enter membership number" : "Tick Is Member to enable"}
+                value={draftMembershipId}
+                disabled={!draftIsMember}
+                {...invalidProps("membershipId")}
+                onChange={(e) => {
+                  // A changed or cleared ID drops the previously loaded member
+                  setDraftMembershipId(e.target.value)
+                  clearDraftPersonal()
+                  setDraftNomineeError("")
+                  cancelNomineeLookup()
+                }}
+                onBlur={handleNomineeMembershipBlur}
+                onKeyDown={(e) => e.key === "Enter" && handleNomineeMembershipBlur()}
+                autoComplete="off"
+                busy={draftMemberLoading}
+                onLensClick={() => setMemberSearchOpen(true)}
+                lensLabel="Search member nominee"
+              />
+            ) : (
+              <div className="relative">
                 <Input
                   id={fid("membership")}
                   placeholder={draftIsMember ? "Enter membership number" : "Tick Is Member to enable"}
@@ -546,19 +568,7 @@ export function NomineeEditor({
                   />
                 )}
               </div>
-              {showMemberSearch && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="shrink-0 gap-1.5 bg-white"
-                  disabled={!draftIsMember}
-                  onClick={() => setMemberSearchOpen(true)}
-                >
-                  <Search className="h-4 w-4" />
-                  Search Member
-                </Button>
-              )}
-            </div>
+            )}
             <FieldError id={fid("membershipId-error")}>{errorFor("membershipId")}</FieldError>
           </div>
 
@@ -735,9 +745,10 @@ export function NomineeEditor({
       )}
 
       {showMemberSearch && (
-        <MemberSearchDialog
+        <MemberLookupDialog
           open={memberSearchOpen}
           onOpenChange={setMemberSearchOpen}
+          typedMembershipNo={draftMembershipId}
           excludeMembershipNo={excludeMembershipNo ? String(excludeMembershipNo) : undefined}
           // Picked member goes through the same lookup and checks as a typed Membership ID
           onSelect={(member) => loadNomineeMember(String(member.membership_no))}

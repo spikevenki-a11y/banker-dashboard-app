@@ -24,7 +24,7 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
-  ArrowLeft, Search, Loader2, CheckCircle2, Calculator,
+  ArrowLeft, Loader2, CheckCircle2, Calculator,
   FileText, Users, IndianRupee, Clock, ChevronRight, AlertCircle,
   Upload, ImageIcon, X, Camera, RefreshCw, Printer,
 } from "lucide-react"
@@ -33,7 +33,8 @@ import { printLtLoanApplication } from "@/lib/print/print-lt-loan-application"
 import { printLoanApplication } from "@/lib/print/print-loan-application"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { MemberSummaryCard } from "@/components/member-summary-card"
-import { MemberSearchDialog } from "@/components/member-search-dialog"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog, type MemberLookupResult } from "@/components/lookups/member-lookup"
 import { LoanSchemeDetailsCard, type LoanSchemeDetails } from "@/components/loan-scheme-details-card"
 import {
   getEcDateError, getEcYearsError, calculateEcYears, calculatePropertyMaxSanctionAmount, PATTA_NO_MAX_LENGTH,
@@ -718,14 +719,15 @@ export default function LoanApplicationPage() {
 
   // ── Member handlers ────────────────────────────────────────────────────────
 
-  const handleMemberSearch = async () => {
-    if (!membershipNo.trim()) return
+  const handleMemberSearch = async (memberNo: string = membershipNo) => {
+    const no = memberNo.trim()
+    if (!no) return
     setIsSearching(true); setMemberError(""); setMemberInfo(null)
     try {
       const res = await fetch("/api/savings/member-lookup", {
         method: "POST", credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ membership_no: membershipNo.trim() }),
+        body: JSON.stringify({ membership_no: no }),
       })
       const data = await res.json()
       if (res.ok && data.found) setMemberInfo(data.member)
@@ -735,8 +737,8 @@ export default function LoanApplicationPage() {
   }
 
   // Surety must be an active member of this branch and cannot be the applicant
-  const handleSuretySearch = async () => {
-    const suretyNo = securityForm.surety_membership_no.trim()
+  const handleSuretySearch = async (memberNo: string = securityForm.surety_membership_no) => {
+    const suretyNo = memberNo.trim()
     if (!suretyNo) return
     if (memberInfo && suretyNo === memberInfo.membership_no) {
       setSuretyError("Applicant cannot stand as their own surety.")
@@ -764,20 +766,12 @@ export default function LoanApplicationPage() {
     finally { setIsSuretySearching(false) }
   }
 
-  const handleSelectSurety = (member: MemberInfo) => {
-    if (memberInfo && member.membership_no === memberInfo.membership_no) {
-      handleSuretyNoChange(member.membership_no)
-      setSuretyError("Applicant cannot stand as their own surety.")
-      return
-    }
-    setSecurityForm((prev) => ({
-      ...prev,
-      surety_membership_no: member.membership_no,
-      surety_customer_code: String(member.customer_code),
-      surety_name: member.full_name || "",
-      surety_mobile_no: member.mobile_no || "",
-    }))
+  // Select in the Search Member popup = same lookup and checks as typing the surety's number
+  const handleSelectSurety = (member: MemberLookupResult) => {
+    const no = String(member.membership_no)
+    handleSuretyNoChange(no)
     setSuretyError("")
+    handleSuretySearch(no)
   }
 
   const handleSuretyNoChange = (value: string) =>
@@ -793,9 +787,12 @@ export default function LoanApplicationPage() {
     if (membershipNo.trim() && !memberInfo && !isSearching) handleMemberSearch()
   }
 
-  const handleSelectMember = (member: MemberInfo) => {
-    setMemberInfo(member); setMembershipNo(member.membership_no)
+  // Select in the Search Member popup = same lookup as typing the number
+  const handleSelectMember = (member: MemberLookupResult) => {
+    const no = String(member.membership_no)
+    setMembershipNo(no)
     setMemberError("")
+    handleMemberSearch(no)
   }
 
   // ── Submit ─────────────────────────────────────────────────────────────────
@@ -1142,20 +1139,18 @@ export default function LoanApplicationPage() {
                   <CardContent className="space-y-4">
                     <div className="space-y-2">
                       <Label htmlFor="membership-no">Membership Number *</Label>
-                      <div className="flex gap-2">
-                        <Input
-                          id="membership-no"
-                          placeholder="Enter membership number"
-                          value={membershipNo}
-                          onChange={(e) => { setMembershipNo(e.target.value); if (memberInfo) { setMemberInfo(null); setMemberError("") } }}
-                          onBlur={handleMemberBlur}
-                          onKeyDown={(e) => e.key === "Enter" && handleMemberSearch()}
-                          className="flex-1"
-                        />
-                        <Button variant="outline" onClick={() => setSearchDialogOpen(true)} className="gap-2 bg-transparent">
-                          <Search className="h-4 w-4" /> Search
-                        </Button>
-                      </div>
+                      <LensInput
+                        id="membership-no"
+                        placeholder="Enter membership number"
+                        value={membershipNo}
+                        onChange={(e) => { setMembershipNo(e.target.value); if (memberInfo) { setMemberInfo(null); setMemberError("") } }}
+                        onBlur={handleMemberBlur}
+                        onKeyDown={(e) => e.key === "Enter" && handleMemberSearch()}
+                        autoComplete="off"
+                        busy={isSearching}
+                        onLensClick={() => setSearchDialogOpen(true)}
+                        lensLabel="Search member"
+                      />
                       {isSearching && <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" />Loading member details...</div>}
                       {memberError && <p className="text-sm text-red-500">{memberError}</p>}
                     </div>
@@ -2159,22 +2154,21 @@ export default function LoanApplicationPage() {
 
                         <div className="grid grid-cols-3 gap-3">
                           <div className="space-y-1">
-                            <Label className="text-xs">Surety Membership No *</Label>
-                            <div className="flex gap-2">
-                              <Input className="h-8 text-xs" placeholder="Enter membership no"
-                                value={securityForm.surety_membership_no}
-                                onChange={(e) => {
-                                  handleSuretyNoChange(e.target.value)
-                                  setSuretyError(memberInfo && e.target.value.trim() === memberInfo.membership_no
-                                    ? "Applicant cannot stand as their own surety." : "")
-                                }}
-                                onBlur={() => { if (securityForm.surety_membership_no.trim() && !securityForm.surety_customer_code && !isSuretySearching) handleSuretySearch() }}
-                                onKeyDown={(e) => { if (e.key === "Enter") handleSuretySearch() }} />
-                              <Button type="button" variant="outline" size="sm" className="h-8 gap-1 bg-transparent text-xs"
-                                onClick={() => setSuretySearchOpen(true)} title="Search member">
-                                <Search className="h-3 w-3" /> Search
-                              </Button>
-                            </div>
+                            <Label htmlFor="surety-membership-no" className="text-xs">Surety Membership No *</Label>
+                            <LensInput id="surety-membership-no" className="h-8 text-xs" placeholder="Enter membership no"
+                              value={securityForm.surety_membership_no}
+                              onChange={(e) => {
+                                handleSuretyNoChange(e.target.value)
+                                setSuretyError(memberInfo && e.target.value.trim() === memberInfo.membership_no
+                                  ? "Applicant cannot stand as their own surety." : "")
+                              }}
+                              onBlur={() => { if (securityForm.surety_membership_no.trim() && !securityForm.surety_customer_code && !isSuretySearching) handleSuretySearch() }}
+                              onKeyDown={(e) => { if (e.key === "Enter") handleSuretySearch() }}
+                              autoComplete="off"
+                              lensSize="sm"
+                              busy={isSuretySearching}
+                              onLensClick={() => setSuretySearchOpen(true)}
+                              lensLabel="Search surety member" />
                             {isSuretySearching && (
                               <div className="flex items-center gap-1 text-xs text-muted-foreground">
                                 <Loader2 className="h-3 w-3 animate-spin" />Loading member details...
@@ -2345,16 +2339,18 @@ export default function LoanApplicationPage() {
       </div>
 
       {/* Member Search Dialog */}
-      <MemberSearchDialog<MemberInfo>
+      <MemberLookupDialog
         open={searchDialogOpen}
         onOpenChange={setSearchDialogOpen}
+        typedMembershipNo={membershipNo}
         onSelect={handleSelectMember}
       />
 
       {/* Surety Member Search Dialog (Personal Surety) */}
-      <MemberSearchDialog<MemberInfo>
+      <MemberLookupDialog
         open={suretySearchOpen}
         onOpenChange={setSuretySearchOpen}
+        typedMembershipNo={securityForm.surety_membership_no}
         onSelect={handleSelectSurety}
         excludeMembershipNo={memberInfo?.membership_no}
       />

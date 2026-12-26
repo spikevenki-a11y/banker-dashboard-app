@@ -7,6 +7,8 @@ import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { LensInput } from "@/components/lens-input"
+import { DepositAccountLookupDialog } from "@/components/lookups/deposit-account-lookup"
 import { Label } from "@/components/ui/label"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -52,6 +54,7 @@ function RegisterContent() {
   const [toDate, setToDate] = useState(isoDate(now))
   const [scheme, setScheme] = useState(ALL)
   const [account, setAccount] = useState("")
+  const [accountSearchOpen, setAccountSearchOpen] = useState(false)
   const [schemes, setSchemes] = useState<Scheme[]>([])
   const [data, setData] = useState<Proforma22Data | null>(null)
   const [loading, setLoading] = useState(false)
@@ -182,7 +185,7 @@ function RegisterContent() {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="p22-acc">F.D. No. (optional)</Label>
-                <Input id="p22-acc" value={account} inputMode="numeric" placeholder="All deposits" className="font-mono" onChange={(e) => setAccount(e.target.value)} />
+                <LensInput id="p22-acc" value={account} inputMode="numeric" autoComplete="off" placeholder="All deposits" className="font-mono" onChange={(e) => setAccount(e.target.value)} onLensClick={() => setAccountSearchOpen(true)} lensLabel="Search deposit account" />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="p22-from">From Date</Label>
@@ -319,6 +322,13 @@ function RegisterContent() {
           </Card>
         )}
       </main>
+      {/* Select only fills the F.D. No., the same as typing it */}
+      <DepositAccountLookupDialog
+        open={accountSearchOpen}
+        onOpenChange={setAccountSearchOpen}
+        typedAccountNo={account}
+        onSelect={(row) => setAccount(String(row.account_number))}
+      />
     </DashboardWrapper>
   )
 }
