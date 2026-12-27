@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   AlertDialog,
@@ -21,10 +22,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { ArrowLeft, Loader2, CheckCircle2, User, CreditCard, Banknote, Eye, UserPlus, Trash2, Home } from "lucide-react"
+import { ArrowLeft, Loader2, CheckCircle2, User, CreditCard, Banknote, Eye, UserPlus, Trash2, Home, Pencil } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { calculateAge } from "@/lib/member-age"
 import { isValidNomineePhone, normaliseNomineePhone } from "@/lib/savings-nominees"
+import { basicNomineeDraftErrors, type NomineeDraftField } from "@/lib/member-nominee-rules"
 import { MemberSummaryCard } from "@/components/member-summary-card"
 import { LensInput } from "@/components/lens-input"
 import { MemberLookupDialog, type MemberLookupResult } from "@/components/lookups/member-lookup"
@@ -183,11 +185,19 @@ export default function OpenSavingsAccountPage() {
   const [draftLookedUpNo, setDraftLookedUpNo] = useState("")
   // Bumped whenever the Membership ID changes, so a slower earlier lookup is ignored
   const nomineeLookupSeq = useRef(0)
+  // Nominee loaded into the entry form by Edit; null = adding a new one
+  const [editingNomineeIndex, setEditingNomineeIndex] = useState<number | null>(null)
+  // Add Nominee was clicked: show what is missing or wrong under each field
+  const [nomineeAddAttempted, setNomineeAddAttempted] = useState(false)
+  const isEditingNominee = editingNomineeIndex !== null && editingNomineeIndex < nominees.length
 
   // Member search popup is shared: account holder (default) or nominee
   const [searchTarget, setSearchTarget] = useState<"holder" | "nominee" | "secondary">("holder")
 
-  const canAddNominee = nominees.length < MAX_NOMINEES
+  // Room for another nominee: fewer than 4, and the shares don't already total 100%
+  const sharesComplete =
+    nominees.length > 0 && nominees.reduce((s, n) => s + Math.round((n.percentage || 0) * 100), 0) === 10000
+  const canAddNominee = nominees.length < MAX_NOMINEES && !sharesComplete
 
   // Forget the current lookup (and ignore any still in flight)
   const cancelNomineeLookup = () => {
@@ -215,6 +225,30 @@ export default function OpenSavingsAccountPage() {
     setDraftMembershipId("")
     setDraftNomineeError("")
     cancelNomineeLookup()
+    setEditingNomineeIndex(null)
+    setNomineeAddAttempted(false)
+  }
+
+  // Edit: load a nominee into the entry form; Update Nominee writes it back in place
+  const startEditNominee = (idx: number) => {
+    const n = nominees[idx]
+    if (!n) return
+    cancelNomineeLookup()
+    setDraftIsMember(n.is_member)
+    setDraftMembershipId(n.is_member ? n.membership_id || "" : "")
+    setDraftLookedUpNo(n.is_member ? n.membership_id || "" : "") // already loaded: don't look it up again
+    setDraftMemberLoaded(n.is_member)
+    setDraftMemberNotFound(false)
+    setDraftNomineeName(n.name || "")
+    setDraftNomineeRelation(n.relation || "")
+    setDraftDob(n.dob || "")
+    setDraftGender(n.gender || "")
+    setDraftAge(n.age !== null && n.age !== undefined ? String(n.age) : "")
+    setDraftAddress(n.address || "")
+    setDraftPhone(n.phone || "")
+    setDraftPercentage(n.percentage !== null && n.percentage !== undefined ? String(n.percentage) : "")
+    setDraftNomineeError("")
+    setEditingNomineeIndex(idx)
   }
 
   const handleDraftIsMemberChange = (checked: boolean) => {
@@ -246,7 +280,7 @@ export default function OpenSavingsAccountPage() {
       setDraftNomineeError("The account holder cannot be their own nominee.")
       return
     }
-    if (nominees.some((n) => n.is_member && n.membership_id === no)) {
+    if (nominees.some((n, i) => i !== editingNomineeIndex && n.is_member && n.membership_id === no)) {
       setDraftNomineeError("This member is already added as a nominee.")
       return
     }
@@ -296,7 +330,6 @@ export default function OpenSavingsAccountPage() {
       : !Number.isFinite(draftPctNum) || draftPctNum <= 0 || draftPctNum > 100
         ? "Percentage must be greater than 0 and not more than 100."
         : ""
-  const draftPctValid = draftPercentage.trim() !== "" && !draftPctError
 
   // Nominee phone (optional): 10 digits when given
   const draftPhoneValue = normaliseNomineePhone(draftPhone)
@@ -311,28 +344,41 @@ export default function OpenSavingsAccountPage() {
   const draftAsMember = draftIsMember && draftMemberLoaded
   const detailsLocked = draftIsMember && !(draftMembershipId.trim() === "" || draftMemberNotFound)
 
-  const draftReady =
-    draftPctValid &&
-    !draftPhoneError &&
-    !!draftNomineeRelation &&
-    (draftAsMember || (!detailsLocked && !!draftNomineeName.trim()))
-
   // Total nominee percentage — must be exactly 100% when any nominee is added
   const nomineeTotalHundredths = nominees.reduce((s, n) => s + Math.round((n.percentage || 0) * 100), 0)
   const nomineeTotal = nomineeTotalHundredths / 100
   const nomineeTotalOk = nominees.length === 0 || nomineeTotalHundredths === 10000
   const nomineeDiff = Math.abs(10000 - nomineeTotalHundredths) / 100
 
+  // Mandatory fields of the entry form (the nominee being edited gives back its share)
+  const otherNomineesHundredths =
+    nomineeTotalHundredths - (isEditingNominee ? Math.round((nominees[editingNomineeIndex!]?.percentage || 0) * 100) : 0)
+  const nomineeFieldErrors = basicNomineeDraftErrors(
+    {
+      isMember: draftIsMember,
+      membershipId: draftMembershipId,
+      memberLoaded: draftMemberLoaded,
+      memberNotFound: draftMemberNotFound,
+      name: draftNomineeName,
+      relation: draftNomineeRelation,
+      phone: draftPhone,
+      percentage: draftPercentage,
+    },
+    { existingTotal: otherNomineesHundredths / 100 },
+  )
+  const nomineeErrorFor = (f: NomineeDraftField) => (nomineeAddAttempted ? nomineeFieldErrors[f] : undefined)
+
   const handleAddNominee = () => {
-    if (!draftReady) return
+    if (Object.keys(nomineeFieldErrors).length > 0) {
+      setNomineeAddAttempted(true)
+      return
+    }
     const age = draftAge === "" ? null : Number(draftAge)
     if (!draftAsMember && age !== null && (!Number.isInteger(age) || age < 0 || age > 150)) {
       setDraftNomineeError("Age must be a whole number between 0 and 150.")
       return
     }
-    setNominees((prev) => [
-      ...prev,
-      {
+    const entry: Nominee = {
         name: draftNomineeName.trim(),
         relation: draftNomineeRelation,
         is_member: draftAsMember,
@@ -343,13 +389,19 @@ export default function OpenSavingsAccountPage() {
         address: draftAddress.trim() || null,
         phone: draftPhoneValue || null,
         percentage: Math.round(draftPctNum * 100) / 100,
-      },
-    ])
+    }
+    setNominees((prev) =>
+      isEditingNominee ? prev.map((n, i) => (i === editingNomineeIndex ? entry : n)) : [...prev, entry]
+    )
     resetDraftNominee()
   }
 
-  const handleRemoveNominee = (idx: number) =>
+  const handleRemoveNominee = (idx: number) => {
+    // Keep the nominee being edited pointed at the right row
+    if (editingNomineeIndex === idx) resetDraftNominee()
+    else if (editingNomineeIndex !== null && idx < editingNomineeIndex) setEditingNomineeIndex(editingNomineeIndex - 1)
     setNominees((prev) => prev.filter((_, i) => i !== idx))
+  }
 
 
   // Submit
@@ -770,12 +822,12 @@ const getLogindate = async () => {
 
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2">
-                        <Label>Cheque Required</Label>
+                        <Label htmlFor="cheque-required">Cheque Required</Label>
                         <div className="flex h-9 items-center gap-2 rounded-md border border-input px-3">
-                          <Checkbox
+                          <Switch
                             id="cheque-required"
                             checked={chequeRequired}
-                            onCheckedChange={(checked) => setChequeRequired(checked === true)}
+                            onCheckedChange={setChequeRequired}
                           />
                           <Label htmlFor="cheque-required" className="text-sm font-normal cursor-pointer">
                             {chequeRequired ? "Yes" : "No"}
@@ -827,7 +879,10 @@ const getLogindate = async () => {
                     {nominees.length > 0 && (
                       <div className="rounded-lg border divide-y">
                         {nominees.map((n, idx) => (
-                          <div key={idx} className="flex items-center justify-between px-3 py-2">
+                          <div
+                            key={idx}
+                            className={`flex items-center justify-between px-3 py-2 ${editingNomineeIndex === idx ? "bg-teal-50/60 dark:bg-teal-950/20" : ""}`}
+                          >
                             <div className="flex items-center gap-3">
                               <div className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-100 text-xs font-bold text-teal-700">
                                 {idx + 1}
@@ -854,14 +909,30 @@ const getLogindate = async () => {
                                 {n.address && <p className="text-xs text-muted-foreground">{n.address}</p>}
                               </div>
                             </div>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-7 w-7 text-muted-foreground hover:text-red-500 hover:bg-red-50"
-                              onClick={() => handleRemoveNominee(idx)}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:bg-teal-50 hover:text-teal-700"
+                                onClick={() => startEditNominee(idx)}
+                                aria-label={`Edit nominee ${idx + 1}`}
+                                title="Edit nominee"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-red-500 hover:bg-red-50"
+                                onClick={() => handleRemoveNominee(idx)}
+                                aria-label={`Remove nominee ${idx + 1}`}
+                                title="Remove nominee"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -887,12 +958,20 @@ const getLogindate = async () => {
                       </div>
                     )}
 
-                    {/* Add nominee entry form */}
-                    {canAddNominee && (
+                    {/* Add nominee entry form — hidden once the shares total 100% */}
+                    {sharesComplete && !isEditingNominee && nominees.length < MAX_NOMINEES && (
+                      <p className="text-xs text-muted-foreground">
+                        Shares total 100%. To add another nominee, first edit or remove a nominee to free up a share.
+                      </p>
+                    )}
+                    {(canAddNominee || isEditingNominee) && (
                       <div className="rounded-lg border border-dashed border-teal-200 bg-teal-50/30 p-4 space-y-3">
                         <p className="text-xs font-medium text-teal-700 flex items-center gap-1.5">
-                          <UserPlus className="h-3.5 w-3.5" />
-                          Add Nominee
+                          {isEditingNominee ? <Pencil className="h-3.5 w-3.5" /> : <UserPlus className="h-3.5 w-3.5" />}
+                          {isEditingNominee ? `Edit Nominee ${editingNomineeIndex! + 1}` : "Add Nominee"}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          <span className="text-red-600">*</span> Required field · <span className="text-orange-500">*</span> Required when it applies
                         </p>
                         {/* Is Member */}
                         <div className="flex items-center gap-2">
@@ -908,7 +987,7 @@ const getLogindate = async () => {
 
                         {/* Membership ID — enabled only for a member nominee */}
                         <div className="space-y-1.5">
-                          <Label htmlFor="draft-nominee-membership" className="text-xs">Membership ID</Label>
+                          <Label htmlFor="draft-nominee-membership" className="text-xs">Membership ID<span className="text-orange-500" aria-hidden="true"> *</span></Label>
                           <div className="flex gap-2">
                             <LensInput
                               id="draft-nominee-membership"
@@ -933,11 +1012,12 @@ const getLogindate = async () => {
                               lensLabel="Search member nominee"
                             />
                           </div>
+                          {(nomineeErrorFor("membershipId")) && <p className="text-xs text-red-600">{nomineeErrorFor("membershipId")}</p>}
                         </div>
 
                         <div className="grid grid-cols-2 gap-3">
                           <div className="space-y-1.5">
-                            <Label htmlFor="draft-nominee-name" className="text-xs">Nominee Name</Label>
+                            <Label htmlFor="draft-nominee-name" className="text-xs">Nominee Name{!draftAsMember && <span className="text-red-600" aria-hidden="true"> *</span>}</Label>
                             <Input
                               id="draft-nominee-name"
                               placeholder={detailsLocked ? "Filled from member record" : "Enter nominee name"}
@@ -945,10 +1025,12 @@ const getLogindate = async () => {
                               disabled={detailsLocked}
                               onChange={(e) => setDraftNomineeName(e.target.value)}
                               onKeyDown={(e) => e.key === "Enter" && handleAddNominee()}
+                              aria-invalid={!!nomineeErrorFor("name")}
                             />
+                            {(nomineeErrorFor("name")) && <p className="text-xs text-red-600">{nomineeErrorFor("name")}</p>}
                           </div>
                           <div className="space-y-1.5">
-                            <Label htmlFor="draft-nominee-relation" className="text-xs">Relationship</Label>
+                            <Label htmlFor="draft-nominee-relation" className="text-xs">Relationship<span className="text-red-600" aria-hidden="true"> *</span></Label>
                             <Select value={draftNomineeRelation} onValueChange={setDraftNomineeRelation}>
                               <SelectTrigger id="draft-nominee-relation">
                                 <SelectValue placeholder="Select relationship" />
@@ -964,6 +1046,7 @@ const getLogindate = async () => {
                                 <SelectItem value="Other">Other</SelectItem>
                               </SelectContent>
                             </Select>
+                            {(nomineeErrorFor("relation")) && <p className="text-xs text-red-600">{nomineeErrorFor("relation")}</p>}
                           </div>
                           <div className="space-y-1.5">
                             <Label htmlFor="draft-nominee-dob" className="text-xs">Date of Birth</Label>
@@ -1009,7 +1092,7 @@ const getLogindate = async () => {
                             </div>
                           </div>
                           <div className="space-y-1.5">
-                            <Label htmlFor="draft-nominee-percentage" className="text-xs">Nominee Percentage (%) *</Label>
+                            <Label htmlFor="draft-nominee-percentage" className="text-xs">Nominee Percentage (%)<span className="text-red-600" aria-hidden="true"> *</span></Label>
                             <Input
                               id="draft-nominee-percentage"
                               type="number"
@@ -1020,7 +1103,9 @@ const getLogindate = async () => {
                               value={draftPercentage}
                               onChange={(e) => setDraftPercentage(e.target.value)}
                             />
-                            {draftPctError && <p className="text-xs text-red-600">{draftPctError}</p>}
+                            {(nomineeErrorFor("percentage") || draftPctError) && (
+                              <p className="text-xs text-red-600">{nomineeErrorFor("percentage") || draftPctError}</p>
+                            )}
                           </div>
                           <div className="space-y-1.5">
                             <Label htmlFor="draft-nominee-phone" className="text-xs">Phone Number</Label>
@@ -1054,16 +1139,22 @@ const getLogindate = async () => {
                             Enter the nominee&apos;s details manually — they will be saved as a non-member nominee.
                           </p>
                         )}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={handleAddNominee}
-                          disabled={!draftReady}
-                          className="gap-1.5 bg-white border-teal-300 text-teal-700 hover:bg-teal-50 hover:text-teal-800"
-                        >
-                          <UserPlus className="h-3.5 w-3.5" />
-                          Add Nominee
-                        </Button>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={handleAddNominee}
+                            className="gap-1.5 bg-white border-teal-300 text-teal-700 hover:bg-teal-50 hover:text-teal-800"
+                          >
+                            {isEditingNominee ? <Pencil className="h-3.5 w-3.5" /> : <UserPlus className="h-3.5 w-3.5" />}
+                            {isEditingNominee ? "Update Nominee" : "Add Nominee"}
+                          </Button>
+                          {isEditingNominee && (
+                            <Button size="sm" variant="ghost" onClick={resetDraftNominee}>
+                              Cancel
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     )}
 

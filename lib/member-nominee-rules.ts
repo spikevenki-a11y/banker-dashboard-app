@@ -86,20 +86,64 @@ export function nomineeDraftErrors(
   }
 
   if (!draft.relation) e.relation = "Select a relationship."
-
-  const pctText = draft.percentage.trim()
-  const pct = Number(pctText)
-  if (!pctText) e.percentage = "Nominee percentage is required."
-  else if (!Number.isFinite(pct) || pct <= 0) e.percentage = "Percentage must be greater than 0."
-  else if (pct > 100) e.percentage = "Percentage cannot be more than 100."
-  else if (opts.existingTotal !== undefined && Math.round((opts.existingTotal + pct) * 100) > 10000) {
-    const left = Math.round((100 - opts.existingTotal) * 100) / 100
-    e.percentage = `Only ${left}% is left to allocate.`
-  }
+  const pctError = nomineePercentageError(draft.percentage, opts.existingTotal)
+  if (pctError) e.percentage = pctError
 
   if ((draft.isMember ? draft.memberLoaded : !e.dob) && draftNeedsGuardian(draft, opts.asOf) && !draft.guardianName.trim()) {
     e.guardianName = "Guardian name is required for a nominee under 18."
   }
+  return e
+}
+
+/** Error of the nominee share as typed ("" = fine). `existingTotal` = share of the other nominees. */
+export function nomineePercentageError(percentage: string, existingTotal?: number): string {
+  const pctText = percentage.trim()
+  const pct = Number(pctText)
+  if (!pctText) return "Nominee percentage is required."
+  if (!Number.isFinite(pct) || pct <= 0) return "Percentage must be greater than 0."
+  if (pct > 100) return "Percentage cannot be more than 100."
+  if (existingTotal !== undefined && Math.round((existingTotal + pct) * 100) > 10000) {
+    const left = Math.round((100 - existingTotal) * 100) / 100
+    return `Only ${left}% is left to allocate.`
+  }
+  return ""
+}
+
+/** The entry form of one nominee outside Enroll Member (Savings, FD and similar screens). */
+export interface BasicNomineeDraft {
+  isMember: boolean
+  membershipId: string
+  /** A member record was loaded for membershipId */
+  memberLoaded: boolean
+  /** The lookup found no member: the details may be entered by hand */
+  memberNotFound: boolean
+  name: string
+  relation: string
+  phone: string
+  percentage: string
+}
+
+/**
+ * Field-level errors of the nominee entry form outside Enroll Member. Required: the nominee
+ * (a loaded member, or a name), Relationship and Percentage. Phone is optional but must be
+ * 10 digits when given. These match what saveSavingsNominees accepts.
+ */
+export function basicNomineeDraftErrors(
+  draft: BasicNomineeDraft,
+  opts: { existingTotal?: number } = {},
+): Partial<Record<NomineeDraftField, string>> {
+  const e: Partial<Record<NomineeDraftField, string>> = {}
+  const asMember = draft.isMember && draft.memberLoaded
+  if (draft.isMember && draft.membershipId.trim() && !draft.memberLoaded && !draft.memberNotFound) {
+    e.membershipId = "Load the member's record, or clear the Membership ID to enter the details by hand."
+  } else if (!asMember && !draft.name.trim()) {
+    e.name = "Nominee name is required."
+  }
+  if (!draft.relation) e.relation = "Select a relationship."
+  const pctError = nomineePercentageError(draft.percentage, opts.existingTotal)
+  if (pctError) e.percentage = pctError
+  const phone = normaliseNomineePhone(draft.phone)
+  if (phone && !isValidNomineePhone(phone)) e.phone = "Phone number must be 10 digits."
   return e
 }
 
