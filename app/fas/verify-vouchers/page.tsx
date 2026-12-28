@@ -112,12 +112,15 @@ export default function VerifyVouchersPage() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<10 | 20 | 50>(10)
 
-  const fetchPendingVouchers = useCallback(async () => {
+  // keepMessages: reload after an action without wiping its result (message, failure reasons)
+  const fetchPendingVouchers = useCallback(async (opts: { keepMessages?: boolean } = {}) => {
     setLoading(true)
-    setError("")
-    setSuccess("")
+    if (!opts.keepMessages) {
+      setError("")
+      setSuccess("")
+      setBulkResults(null)
+    }
     setSelectedIds(new Set())
-    setBulkResults(null)
     setPage(1)
     try {
       const res = await fetch("/api/fas/pending-vouchers")
@@ -169,7 +172,7 @@ export default function VerifyVouchersPage() {
       setSuccess(data.message)
       setSelectedVoucher(null)
       setLines([])
-      fetchPendingVouchers()
+      fetchPendingVouchers({ keepMessages: true })
     } catch {
       setError("Network error. Please try again.")
     } finally {
@@ -191,15 +194,16 @@ export default function VerifyVouchersPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ batchIds: Array.from(selectedIds), action: bulkAction }),
       })
-      const data = await res.json()
-      if (!res.ok) { setError(data.error || "Bulk action failed"); return }
+      if (res.status === 401) { router.push("/login"); return }
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data) { setError(data?.error || `Bulk action failed (HTTP ${res.status}). Please try again.`); return }
       setBulkResults(data.results || [])
       if (data.failed === 0) {
         setSuccess(data.message)
       } else {
-        setError(data.message)
+        setError(`${data.message} The reason for each failed voucher is listed below.`)
       }
-      fetchPendingVouchers()
+      fetchPendingVouchers({ keepMessages: true })
     } catch {
       setError("Network error. Please try again.")
     } finally {
@@ -287,7 +291,7 @@ export default function VerifyVouchersPage() {
                     : "Review pending vouchers (read-only)."}
                 </p>
               </div>
-              <Button variant="outline" className="gap-2" onClick={fetchPendingVouchers} disabled={loading}>
+              <Button variant="outline" className="gap-2" onClick={() => fetchPendingVouchers()} disabled={loading}>
                 <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
                 Refresh
               </Button>
@@ -354,10 +358,15 @@ export default function VerifyVouchersPage() {
             {bulkResults && bulkResults.some((r) => !r.success) && (
               <Card className="mb-4 border-yellow-300">
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-sm flex items-center gap-2">
-                    <AlertCircle className="h-4 w-4 text-yellow-600" />
-                    Bulk Action Results
-                  </CardTitle>
+                  <div className="flex items-center justify-between gap-2">
+                    <CardTitle className="text-sm flex items-center gap-2">
+                      <AlertCircle className="h-4 w-4 text-yellow-600" />
+                      Bulk Action Results — {bulkResults.filter((r) => !r.success).length} of {bulkResults.length} failed
+                    </CardTitle>
+                    <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Dismiss bulk action results" onClick={() => setBulkResults(null)}>
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </CardHeader>
                 <CardContent className="p-0">
                   <Table>
@@ -370,7 +379,8 @@ export default function VerifyVouchersPage() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {bulkResults.map((r) => (
+                      {/* Failed vouchers first, so their reasons are seen at once */}
+                      {[...bulkResults].sort((a, b) => Number(a.success) - Number(b.success)).map((r) => (
                         <TableRow key={r.batchId}>
                           <TableCell className="pl-6 font-mono text-xs">{r.batchId}</TableCell>
                           <TableCell className="font-mono text-xs">{r.voucherId ?? "—"}</TableCell>
@@ -381,8 +391,8 @@ export default function VerifyVouchersPage() {
                               <Badge variant="destructive" className="text-[10px]">Failed</Badge>
                             )}
                           </TableCell>
-                          <TableCell className="text-xs text-muted-foreground pr-6">
-                            {r.success ? r.newStatus : r.error}
+                          <TableCell className={`text-xs pr-6 ${r.success ? "text-muted-foreground" : "font-medium text-red-700"}`}>
+                            {r.success ? r.newStatus : r.error || "Reason not available."}
                           </TableCell>
                         </TableRow>
                       ))}

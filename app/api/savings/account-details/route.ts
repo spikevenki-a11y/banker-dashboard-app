@@ -1,8 +1,19 @@
 import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import { z } from "zod"
+import { savingsCloseError } from "@/lib/savings-account-view"
+import { isSavingsOperationType, resolveSecondaryHolder } from "@/lib/savings-operation-types"
 
-const OPERATION_TYPES = ["SINGLE", "EITHER_SURVIVOR", "JOINT_MINOR", "FORMER_SURVIVOR", "LATTER_SURVIVOR"]
+const putSchema = z.object({
+  account_number: z.union([z.string(), z.number()]).transform((v) => String(v).trim()),
+  account_status: z.string().nullish(),
+  ref_no: z.string().nullish(),
+  is_cheque_required: z.boolean().nullish(),
+  operation_type: z.string().nullish(),
+  /** Secondary holder's membership number; required unless the operation type is SINGLE */
+  secondary_membership_no: z.union([z.string(), z.number()]).nullish(),
+})
 
 export async function GET(req: NextRequest) {
   const session = await getSession()
@@ -84,41 +95,108 @@ export async function GET(req: NextRequest) {
   }
 }
 
+// Account Overview → Modify: status, ledger folio no, cheque required, operation type and
+// secondary holder. Every operation type except SINGLE needs a secondary holder (an active
+// member of this branch, not the account holder); SINGLE clears it. When the request doesn't
+// send secondary_membership_no, the stored one is kept (and still has to satisfy the rule).
+// An account that still has a balance can't be set to Closed here (KAN-257).
 export async function PUT(req: NextRequest) {
   const session = await getSession()
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
+  const parsed = putSchema.safeParse(await req.json().catch(() => null))
+  if (!parsed.success) return NextResponse.json({ error: "Invalid request body" }, { status: 400 })
+  const body = parsed.data
+  if (!body.account_number) {
+    return NextResponse.json({ error: "Account number is required" }, { status: 400 })
+  }
+  if (body.operation_type && !isSavingsOperationType(body.operation_type)) {
+    return NextResponse.json({ error: "Invalid operation type" }, { status: 400 })
+  }
+
+  const branchId = session.branch
+  const client = await pool.connect()
   try {
-    const branchId = session.branch
-    const body = await req.json()
+    await client.query("BEGIN")
 
-    const { account_number, account_status, ref_no, is_cheque_required, operation_type } = body
-
-    if (!account_number) {
-      return NextResponse.json({ error: "Account number is required" }, { status: 400 })
-    }
-
-    if (operation_type && !OPERATION_TYPES.includes(operation_type)) {
-      return NextResponse.json({ error: "Invalid operation type" }, { status: 400 })
-    }
-
-    const { rowCount } = await pool.query(
-      `UPDATE savings_accounts
-       SET account_status = $1, ref_no = $2, is_cheque_required = $3, operation_type = COALESCE($4, operation_type),
-           -- a Single account has no secondary holder
-           secondary_membership_no = CASE WHEN COALESCE($4, operation_type) = 'SINGLE' THEN NULL ELSE secondary_membership_no END,
-           updated_at = NOW()
-       WHERE account_number = $5 AND branch_id = $6`,
-      [account_status, ref_no?.trim() || null, !!is_cheque_required, operation_type || null, account_number, branchId]
+    const { rows: [current] } = await client.query(
+      `SELECT membership_no::text AS membership_no, operation_type,
+              secondary_membership_no::text AS secondary_membership_no,
+              account_status, available_balance, clear_balance, unclear_balance
+         FROM savings_accounts WHERE account_number = $1 AND branch_id = $2 FOR UPDATE`,
+      [body.account_number, branchId]
     )
-
-    if (rowCount === 0) {
+    if (!current) {
+      await client.query("ROLLBACK")
       return NextResponse.json({ error: "Account not found" }, { status: 404 })
     }
 
-    return NextResponse.json({ success: true, message: "Account updated successfully" })
+    const closeError = savingsCloseError(current.account_status, body.account_status, current)
+    if (closeError) {
+      await client.query("ROLLBACK")
+      return NextResponse.json({ error: closeError, code: "BALANCE_NOT_ZERO" }, { status: 409 })
+    }
+
+    const operationType = body.operation_type || current.operation_type || "SINGLE"
+    const secondary = resolveSecondaryHolder({
+      operationType,
+      holderMembershipNo: current.membership_no,
+      secondaryMembershipNo: body.secondary_membership_no === undefined ? current.secondary_membership_no : body.secondary_membership_no,
+    })
+    if (!secondary.ok) {
+      await client.query("ROLLBACK")
+      return NextResponse.json({ error: secondary.error, code: "SECONDARY_HOLDER_INVALID" }, { status: 400 })
+    }
+
+    // A newly chosen secondary holder must be an active member of this branch
+    // (same rule as Open Savings Account). An unchanged one is kept as it is.
+    if (secondary.secondaryNo && secondary.secondaryNo !== current.secondary_membership_no) {
+      if (!/^\d+$/.test(secondary.secondaryNo)) {
+        await client.query("ROLLBACK")
+        return NextResponse.json({ error: "Invalid secondary holder membership number", code: "SECONDARY_HOLDER_INVALID" }, { status: 400 })
+      }
+      const { rows: active } = await client.query(
+        `SELECT 1 FROM memberships
+          WHERE CAST(membership_no AS VARCHAR) = $1 AND branch_id = $2 AND status = 'ACTIVE'`,
+        [secondary.secondaryNo, branchId]
+      )
+      if (active.length === 0) {
+        await client.query("ROLLBACK")
+        return NextResponse.json(
+          { error: `Secondary holder ${secondary.secondaryNo} is not an active member of this branch`, code: "SECONDARY_HOLDER_INVALID" },
+          { status: 400 }
+        )
+      }
+    }
+
+    await client.query(
+      `UPDATE savings_accounts
+       SET account_status = $1, ref_no = $2, is_cheque_required = $3, operation_type = $4,
+           secondary_membership_no = $5,
+           updated_at = NOW()
+       WHERE account_number = $6 AND branch_id = $7`,
+      [body.account_status, body.ref_no?.trim() || null, !!body.is_cheque_required, operationType,
+        secondary.secondaryNo, body.account_number, branchId]
+    )
+
+    // Secondary holder as saved, for the screen
+    const { rows: [saved] } = await client.query(
+      `SELECT sa.operation_type, sa.secondary_membership_no::text AS secondary_membership_no,
+              c.full_name AS secondary_holder_name, c.mobile_no AS secondary_holder_mobile
+         FROM savings_accounts sa
+         LEFT JOIN memberships m ON m.membership_no::text = sa.secondary_membership_no::text AND m.branch_id = sa.branch_id
+         LEFT JOIN customers c ON c.customer_code = m.customer_code
+        WHERE sa.account_number = $1 AND sa.branch_id = $2`,
+      [body.account_number, branchId]
+    )
+
+    await client.query("COMMIT")
+    return NextResponse.json({ success: true, message: "Account updated successfully", account: saved })
   } catch (error: any) {
-    console.error("Error updating account:", error)
+    await client.query("ROLLBACK").catch(() => {})
+    console.error("Error updating account:", error?.code, error?.message)
     return NextResponse.json({ error: "Failed to update account" }, { status: 500 })
+  } finally {
+    client.release()
   }
 }

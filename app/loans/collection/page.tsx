@@ -42,7 +42,6 @@ import {
 } from "@/components/ui/table"
 import {
   ArrowLeft,
-  Search,
   Loader2,
   CheckCircle2,
   User,
@@ -54,7 +53,8 @@ import {
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { Progress } from "@/components/ui/progress"
-import { MemberSearchDialog } from "@/components/member-search-dialog"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { MemberSummaryCard, type MemberSummaryInfo } from "@/components/member-summary-card"
 import { formatCurrency } from "@/lib/number-format"
 import { sum, toPaise, toRupees } from "@/lib/money"
@@ -690,25 +690,18 @@ function LoanCollectionContent() {
               <CardContent className="space-y-4">
                 <div className="space-y-2">
                   <Label htmlFor="membership-no">Membership Number *</Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="membership-no"
-                      placeholder="Enter membership number"
-                      value={membershipNo}
-                      onChange={(e) => setMembershipNo(e.target.value)}
-                      onBlur={handleMembershipBlur}
-                      onKeyDown={(e) => e.key === "Enter" && searchMember()}
-                      className="flex-1"
-                    />
-                    <Button
-                      variant="outline"
-                      onClick={() => setSearchDialogOpen(true)}
-                      disabled={isSearching}
-                      className="gap-2 bg-transparent"
-                    >
-                      <Search className="h-4 w-4" /> Search
-                    </Button>
-                  </div>
+                  <LensInput
+                    id="membership-no"
+                    placeholder="Enter membership number"
+                    value={membershipNo}
+                    onChange={(e) => setMembershipNo(e.target.value)}
+                    onBlur={handleMembershipBlur}
+                    onKeyDown={(e) => e.key === "Enter" && searchMember()}
+                    autoComplete="off"
+                    busy={isSearching}
+                    onLensClick={() => setSearchDialogOpen(true)}
+                    lensLabel="Search member"
+                  />
                   {isSearching && (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -794,7 +787,7 @@ function LoanCollectionContent() {
 
           {/* Right: Member Summary (shared with New Loan Application) */}
           <div className="space-y-6 lg:row-span-2">
-            <MemberSummaryCard memberInfo={memberSummary} />
+            <MemberSummaryCard memberInfo={memberSummary} variant="compact" />
 
             {/* Loan Details — below Member Summary */}
             {accountInfo && (
@@ -1428,11 +1421,11 @@ function LoanCollectionContent() {
 
         {/* Success Dialog */}
         {/* Member Search Dialog (shared with Loan Apply / Savings) */}
-        <MemberSearchDialog
+        <MemberLookupDialog
           open={searchDialogOpen}
           onOpenChange={setSearchDialogOpen}
+          typedMembershipNo={membershipNo}
           onSelect={(member) => {
-            setSearchDialogOpen(false)
             setMembershipNo(String(member.membership_no))
             searchMember(String(member.membership_no))
           }}

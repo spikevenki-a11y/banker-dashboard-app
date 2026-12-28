@@ -19,7 +19,6 @@ import {
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
@@ -40,9 +39,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { ArrowLeft, Search, Loader2, CheckCircle2, CreditCard, Banknote, ArrowDownRight, Users, X, History } from "lucide-react"
+import { ArrowLeft, Loader2, CheckCircle2, CreditCard, Banknote, ArrowDownRight, History } from "lucide-react"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog, type MemberLookupResult } from "@/components/lookups/member-lookup"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
+import { ShareTransactionsTable } from "@/components/share-transactions-table"
 import { formatCurrency } from "@/lib/number-format"
 
 type MemberInfo = {
@@ -56,14 +58,6 @@ type MemberInfo = {
   status: string
   joined_date: string
   branch_id: number
-}
-
-type SearchResult = {
-  membership_no: string
-  full_name: string
-  father_name: string
-  phone_no: string
-  member_type: string
 }
 
 type ShareTransaction = {
@@ -117,13 +111,6 @@ function ShareDepositContent() {
 
   // Member search dialog
   const [searchDialogOpen, setSearchDialogOpen] = useState(false)
-  const [searchMemberName, setSearchMemberName] = useState("")
-  const [searchFatherName, setSearchFatherName] = useState("")
-  const [searchPhone, setSearchPhone] = useState("")
-  const [searchAadhaar, setSearchAadhaar] = useState("")
-  const [searchLedger, setSearchLedger] = useState("")
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([])
-  const [isPopupSearching, setIsPopupSearching] = useState(false)
 
   // View member details popup
 
@@ -139,7 +126,7 @@ function ShareDepositContent() {
     setIsLoadingTxns(true)
     try {
       const res = await fetch(
-        `/api/share/transactions?membership_no=${encodeURIComponent(no)}&type=DEPOSIT&limit=10`,
+        `/api/share/transactions?membership_no=${encodeURIComponent(no)}&limit=10`,
         { credentials: "include" }
       )
       const data = await res.json()
@@ -188,39 +175,10 @@ function ShareDepositContent() {
     if (memberNo.trim() && !memberInfo && !isSearching) fetchMember(memberNo)
   }
 
-  const handlePopupSearch = async () => {
-    if (!searchMemberName.trim() && !searchFatherName.trim() && !searchPhone.trim() && !searchAadhaar.trim() && !searchLedger.trim()) return
-    setIsPopupSearching(true)
-    setSearchResults([])
-    try {
-      const res = await fetch("/api/memberships/view_member", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          member_name: searchMemberName.trim(),
-          father_name: searchFatherName.trim(),
-          phone_number: searchPhone.trim(),
-          aadhaar_number: searchAadhaar.trim(),
-          ledger_folio_number: searchLedger.trim(),
-        }),
-      })
-      const data = await res.json()
-      if (data.found && data.memberData) setSearchResults(data.memberData)
-      else setSearchResults([])
-    } catch {
-      setSearchResults([])
-    } finally {
-      setIsPopupSearching(false)
-    }
-  }
-
-  const handleSelectMember = (result: SearchResult) => {
-    const no = result.membership_no || ""
+  // Lens popup: Select runs the same lookup as typing the number
+  const handleSelectMember = (result: MemberLookupResult) => {
+    const no = String(result.membership_no || "")
     setMemberNo(no)
-    setSearchDialogOpen(false)
-    setSearchMemberName(""); setSearchFatherName(""); setSearchPhone(""); setSearchAadhaar(""); setSearchLedger("")
-    setSearchResults([])
     fetchMember(no)
   }
 
@@ -318,28 +276,21 @@ function ShareDepositContent() {
                   <CardContent className="space-y-4">
                     <div className="space-y-2">
                       <Label htmlFor="member-no">Membership Number *</Label>
-                      <div className="flex gap-2">
-                        <Input
-                          id="member-no"
-                          placeholder="Enter membership number"
-                          value={memberNo}
-                          onChange={(e) => {
-                            setMemberNo(e.target.value)
-                            if (memberInfo) { setMemberInfo(null); setSearchError("") }
-                          }}
-                          onBlur={handleMemberBlur}
-                          onKeyDown={(e) => e.key === "Enter" && fetchMember(memberNo)}
-                          className="flex-1"
-                        />
-                        <Button
-                          variant="outline"
-                          onClick={() => setSearchDialogOpen(true)}
-                          className="gap-2 bg-transparent"
-                        >
-                          <Search className="h-4 w-4" />
-                          Search
-                        </Button>
-                      </div>
+                      <LensInput
+                        id="member-no"
+                        placeholder="Enter membership number"
+                        value={memberNo}
+                        autoComplete="off"
+                        onChange={(e) => {
+                          setMemberNo(e.target.value)
+                          if (memberInfo) { setMemberInfo(null); setSearchError("") }
+                        }}
+                        onBlur={handleMemberBlur}
+                        onKeyDown={(e) => e.key === "Enter" && fetchMember(memberNo)}
+                        onLensClick={() => setSearchDialogOpen(true)}
+                        lensLabel="Search member"
+                        busy={isSearching}
+                      />
                       {isSearching && (
                         <div className="flex items-center gap-2 text-sm text-muted-foreground">
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -482,7 +433,7 @@ function ShareDepositContent() {
 
                 {/* Step 3: Recent Transactions */}
                 {memberInfo && (
-                  <Card>
+                  <Card className="shadow-none">
                     <CardHeader>
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-3">
@@ -491,17 +442,16 @@ function ShareDepositContent() {
                           </div>
                           <div>
                             <CardTitle className="text-lg">Recent Transactions</CardTitle>
-                            <CardDescription>Last 10 share deposit transactions for this member</CardDescription>
+                            <CardDescription>Last 10 share transactions for this member</CardDescription>
                           </div>
                         </div>
                         <Button
                           variant="outline"
-                          size="sm"
                           onClick={() => fetchTransactions(memberInfo.membership_no)}
                           disabled={isLoadingTxns}
-                          className="bg-transparent"
+                          className="h-11 border-slate-300 bg-card px-4 text-base font-semibold dark:border-input"
                         >
-                          {isLoadingTxns ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <History className="mr-2 h-4 w-4" />}
+                          {isLoadingTxns && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
                           Refresh
                         </Button>
                       </div>
@@ -514,48 +464,10 @@ function ShareDepositContent() {
                       ) : transactions.length === 0 ? (
                         <div className="flex flex-col items-center justify-center py-8 text-center">
                           <History className="h-8 w-8 text-muted-foreground" />
-                          <p className="mt-2 text-sm text-muted-foreground">No share deposit transactions found.</p>
+                          <p className="mt-2 text-sm text-muted-foreground">No share transactions found.</p>
                         </div>
                       ) : (
-                        <div className="overflow-x-auto">
-                          <Table>
-                            <TableHeader>
-                              <TableRow>
-                                <TableHead>Date</TableHead>
-                                <TableHead>Voucher</TableHead>
-                                <TableHead>Batch</TableHead>
-                                <TableHead>Narration</TableHead>
-                                <TableHead className="text-right">Amount</TableHead>
-                                <TableHead>Status</TableHead>
-                              </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                              {transactions.map((txn) => (
-                                <TableRow key={txn.id}>
-                                  <TableCell className="whitespace-nowrap text-sm">{formatDate(txn.business_date)}</TableCell>
-                                  <TableCell className="text-sm">
-                                    <Badge variant="outline">{txn.voucher_type || "---"}</Badge>
-                                    {txn.voucher_no ? <span className="ml-1 text-xs text-muted-foreground">#{txn.voucher_no}</span> : null}
-                                  </TableCell>
-                                  <TableCell className="font-mono text-sm">{txn.gl_batch_id || "---"}</TableCell>
-                                  <TableCell className="max-w-[150px] truncate text-sm">{txn.narration || "---"}</TableCell>
-                                  <TableCell className="text-right font-semibold text-teal-600">
-                                    {formatCurrency(txn.credit_amount)}
-                                  </TableCell>
-                                  <TableCell>
-                                    <Badge variant="outline" className={
-                                      txn.status === "COMPLETED" ? "border-teal-300 text-teal-700" :
-                                      txn.status === "REJECTED" ? "border-red-300 text-red-700" :
-                                      "border-amber-300 text-amber-700"
-                                    }>
-                                      {txn.status || "---"}
-                                    </Badge>
-                                  </TableCell>
-                                </TableRow>
-                              ))}
-                            </TableBody>
-                          </Table>
-                        </div>
+                        <ShareTransactionsTable transactions={transactions} />
                       )}
                     </CardContent>
                   </Card>
@@ -592,7 +504,7 @@ function ShareDepositContent() {
               {/* Right Column - Summary Sidebar */}
               <div className="space-y-6">
                 {/* Member Summary */}
-                <MemberSummaryCard memberInfo={summaryMember} />
+                <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
 
                 {/* Share Details */}
                 <Card>
@@ -660,131 +572,13 @@ function ShareDepositContent() {
               </div>
             </div>
 
-            {/* Member Search Dialog */}
-            <Dialog open={searchDialogOpen} onOpenChange={setSearchDialogOpen}>
-              <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
-                <DialogHeader>
-                  <DialogTitle className="flex items-center gap-2">
-                    <Users className="h-5 w-5 text-teal-600" />
-                    Search Member
-                  </DialogTitle>
-                  <DialogDescription>
-                    Search for a member using one or more criteria below
-                  </DialogDescription>
-                </DialogHeader>
-
-                <div className="grid grid-cols-2 gap-4 py-2">
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">Member Name</Label>
-                    <Input placeholder="Enter member name" value={searchMemberName} onChange={(e) => setSearchMemberName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">{"Father's Name"}</Label>
-                    <Input placeholder="Enter father's name" value={searchFatherName} onChange={(e) => setSearchFatherName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">Phone Number</Label>
-                    <Input placeholder="Enter phone number" value={searchPhone} onChange={(e) => setSearchPhone(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">Aadhaar Number</Label>
-                    <Input placeholder="Enter Aadhaar number" value={searchAadhaar} onChange={(e) => setSearchAadhaar(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                  <div className="space-y-1.5 col-span-2 sm:col-span-1">
-                    <Label className="text-xs">Ledger Number</Label>
-                    <Input placeholder="Enter ledger number" value={searchLedger} onChange={(e) => setSearchLedger(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()} />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setSearchMemberName(""); setSearchFatherName(""); setSearchPhone("")
-                      setSearchAadhaar(""); setSearchLedger(""); setSearchResults([])
-                    }}
-                    className="gap-1.5 bg-transparent text-xs"
-                  >
-                    <X className="h-3 w-3" />
-                    Clear
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={handlePopupSearch}
-                    disabled={isPopupSearching || (!searchMemberName.trim() && !searchFatherName.trim() && !searchPhone.trim() && !searchAadhaar.trim() && !searchLedger.trim())}
-                    className="gap-2 bg-teal-600 hover:bg-teal-700 text-white"
-                  >
-                    {isPopupSearching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-                    Search
-                  </Button>
-                </div>
-
-                <div className="flex-1 overflow-auto border rounded-lg min-h-0">
-                  {isPopupSearching ? (
-                    <div className="flex items-center justify-center py-12">
-                      <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-                      <span className="ml-2 text-sm text-muted-foreground">Searching members...</span>
-                    </div>
-                  ) : searchResults.length > 0 ? (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead className="text-xs">Membership No</TableHead>
-                          <TableHead className="text-xs">Name</TableHead>
-                          <TableHead className="text-xs">{"Father's Name"}</TableHead>
-                          <TableHead className="text-xs">Phone</TableHead>
-                          <TableHead className="text-xs">Type</TableHead>
-                          {/* <TableHead className="text-xs w-20">Action</TableHead> */}
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {searchResults.map((result) => (
-                          <TableRow
-                            key={result.membership_no}
-                            className="cursor-pointer hover:bg-teal-50/50 dark:hover:bg-teal-950/20"
-                            onClick={() => handleSelectMember(result)}
-                          >
-                            <TableCell className="font-mono text-xs font-medium">{result.membership_no}</TableCell>
-                            <TableCell className="text-xs font-medium">{result.full_name}</TableCell>
-                            <TableCell className="text-xs text-muted-foreground">{result.father_name || "---"}</TableCell>
-                            <TableCell className="text-xs text-muted-foreground">{result.phone_no || "---"}</TableCell>
-                            <TableCell>
-                              <Badge className="text-[10px] bg-teal-100 text-teal-700">{result.member_type}</Badge>
-                            </TableCell>
-                            {/* <TableCell>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 text-xs text-teal-600 hover:text-teal-700 hover:bg-teal-50"
-                                onClick={(e) => { e.stopPropagation(); handleSelectMember(result) }}
-                              >
-                                Select
-                              </Button>
-                            </TableCell> */}
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  ) : (
-                    <div className="flex flex-col items-center justify-center py-12 text-center">
-                      <Users className="h-8 w-8 text-muted-foreground/30" />
-                      <p className="mt-2 text-sm text-muted-foreground">
-                        {searchMemberName || searchFatherName || searchPhone || searchAadhaar || searchLedger
-                          ? "No members found. Try different search criteria."
-                          : "Enter search criteria and click Search to find members."}
-                      </p>
-                    </div>
-                  )}
-                </div>
-
-                {searchResults.length > 0 && (
-                  <p className="text-xs text-muted-foreground text-right">
-                    {searchResults.length} result{searchResults.length !== 1 ? "s" : ""} found
-                  </p>
-                )}
-              </DialogContent>
-            </Dialog>
+            {/* Member search popup (lens on Membership Number) */}
+            <MemberLookupDialog
+              open={searchDialogOpen}
+              onOpenChange={setSearchDialogOpen}
+              typedMembershipNo={memberNo}
+              onSelect={handleSelectMember}
+            />
 
             {/* Success Dialog */}
             <AlertDialog open={successOpen} onOpenChange={setSuccessOpen}>

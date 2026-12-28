@@ -170,6 +170,16 @@ export function compareMembershipNo(a: string, b: string): number {
   return x.length - y.length || (x < y ? -1 : x > y ? 1 : 0)
 }
 
+/**
+ * The optional Membership No filter (single-member register), trimmed.
+ * "" → no filter (null); a malformed value → undefined (reject the request).
+ */
+export function membershipNoFilter(raw: string | null | undefined): string | null | undefined {
+  const v = String(raw ?? "").trim()
+  if (!v) return null
+  return /^[A-Za-z0-9/-]{1,30}$/.test(v) ? v : undefined
+}
+
 /** Register order: by registration date, then membership number. */
 export function sortRegister(members: P2Member[]): P2Member[] {
   return [...members].sort((a, b) => (a.joinDate < b.joinDate ? -1 : a.joinDate > b.joinDate ? 1 : compareMembershipNo(a.membershipNo, b.membershipNo)))

@@ -16,12 +16,14 @@ import { Skeleton } from "@/components/ui/skeleton"
 import {
   ArrowLeft, Search, Lock, LockOpen, Loader2, AlertCircle, CheckCircle2,
   RefreshCw, LayoutGrid, Layers, User, Calendar, Banknote,
-  KeyRound, Wrench, ChevronRight, X, Info, Filter, CreditCard,
+  KeyRound, Wrench, ChevronRight, X, Info, CreditCard,
   AlertTriangle, ShieldAlert,
 } from "lucide-react"
 import { Textarea } from "@/components/ui/textarea"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { formatCurrency as fmt } from "@/lib/number-format"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -486,86 +488,6 @@ function DetailPanel({ locker, onAssign, onBreak }: { locker: LockerItem | null;
   )
 }
 
-// ─── Member Search Dialog ─────────────────────────────────────────────────────
-
-function MemberSearchDialog({
-  open, onClose, onSelect,
-}: {
-  open: boolean
-  onClose: () => void
-  onSelect: (m: MemberResult) => void
-}) {
-  const [no, setNo]         = useState("")
-  const [name, setName]     = useState("")
-  const [results, setResults] = useState<MemberResult[]>([])
-  const [searching, setSearching] = useState(false)
-
-  const reset = () => { setNo(""); setName(""); setResults([]) }
-
-  const search = async () => {
-    if (!no.trim() && !name.trim()) return
-    setSearching(true)
-    setResults([])
-    try {
-      const res = await fetch("/api/savings/member-search", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ memberNumber: no.trim(), memberName: name.trim() }),
-      })
-      const data = await res.json()
-      if (data.success) setResults(data.results || [])
-    } catch {}
-    setSearching(false)
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={(v) => { if (!v) { reset(); onClose() } }}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <User className="h-5 w-5 text-amber-600" /> Search Member
-          </DialogTitle>
-          <DialogDescription>Find a member by membership number or name.</DialogDescription>
-        </DialogHeader>
-
-        <div className="flex gap-2">
-          <Input placeholder="Membership No" value={no} onChange={(e) => setNo(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && search()} />
-          <Input placeholder="Name" value={name} onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && search()} />
-          <Button onClick={search} disabled={searching} className="shrink-0">
-            {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-          </Button>
-        </div>
-
-        {results.length > 0 && (
-          <div className="max-h-60 overflow-y-auto space-y-1 rounded-lg border p-2">
-            {results.map((m) => (
-              <button
-                key={m.membership_no}
-                onClick={() => { onSelect(m); reset(); onClose() }}
-                className="w-full rounded-lg border px-3 py-2 text-left hover:bg-muted/60 transition-colors"
-              >
-                <p className="font-semibold text-sm">{m.full_name}</p>
-                <p className="text-xs text-muted-foreground font-mono">
-                  M# {m.membership_no} · {m.mobile_no}
-                </p>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {searching && (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" /> Searching…
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 // ─── Locker Deposit Transaction Window ───────────────────────────────────────
 
 type DepositWindowResult = {
@@ -941,8 +863,8 @@ function AssignmentWizard({
     return d.toISOString().split("T")[0]
   }, [assignedDate, periodYears])
 
-  const lookupMember = async () => {
-    const term = memberSearch.trim()
+  const lookupMember = async (memberNo: string = memberSearch) => {
+    const term = memberNo.trim()
     if (!term) return
     setMemberLookupLoading(true)
     setMemberError("")
@@ -1020,10 +942,16 @@ function AssignmentWizard({
 
   return (
     <>
-      <MemberSearchDialog
+      {/* Select = same lookup as typing the number */}
+      <MemberLookupDialog
         open={memberPickerOpen}
-        onClose={() => setMemberPickerOpen(false)}
-        onSelect={(m) => { setMember(m); setMemberSearch(m.membership_no); setMemberError("") }}
+        onOpenChange={setMemberPickerOpen}
+        typedMembershipNo={memberSearch}
+        onSelect={(m) => {
+          const no = String(m.membership_no)
+          setMemberSearch(no)
+          lookupMember(no)
+        }}
       />
 
       <LockerDepositWindow
@@ -1107,20 +1035,21 @@ function AssignmentWizard({
           {step === 2 && (
             <div className="space-y-4">
               <div>
-                <Label className="mb-1.5 block">Membership Number</Label>
+                <Label htmlFor="assign-membership-no" className="mb-1.5 block">Membership Number</Label>
                 <div className="flex gap-2">
-                  <Input
+                  <LensInput
+                    id="assign-membership-no"
                     placeholder="Enter membership no…"
                     value={memberSearch}
                     onChange={(e) => setMemberSearch(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && lookupMember()}
-                    className="flex-1"
+                    autoComplete="off"
+                    busy={memberLookupLoading}
+                    onLensClick={() => setMemberPickerOpen(true)}
+                    lensLabel="Search member"
                   />
-                  <Button variant="outline" onClick={lookupMember} disabled={memberLookupLoading}>
-                    {memberLookupLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                  </Button>
-                  <Button variant="outline" onClick={() => setMemberPickerOpen(true)} title="Search by name">
-                    <Filter className="h-4 w-4" />
+                  <Button type="button" variant="outline" className="shrink-0" onClick={() => lookupMember()} disabled={memberLookupLoading || !memberSearch.trim()}>
+                    Load
                   </Button>
                 </div>
                 {memberError && <p className="mt-1.5 text-xs text-destructive">{memberError}</p>}

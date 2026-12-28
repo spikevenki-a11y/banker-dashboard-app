@@ -8,6 +8,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { LensInput } from "@/components/lens-input"
+import { SavingsAccountLookupDialog } from "@/components/lookups/savings-account-lookup"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { reportBackHref } from "../../_components/report-origin"
@@ -54,6 +56,7 @@ function LedgerContent() {
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState<"" | "print" | "preview" | "pdf" | "excel">("")
   const [error, setError] = useState("")
+  const [accountSearchOpen, setAccountSearchOpen] = useState(false)
 
   function validate(): string {
     if (!accountNo.trim()) return "Please enter the Account Number"
@@ -157,7 +160,16 @@ function LedgerContent() {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="p3-acc">Account Number</Label>
-                <Input id="p3-acc" value={accountNo} placeholder="Savings account number" className="font-mono" onChange={(e) => setAccountNo(e.target.value)} />
+                <LensInput
+                  id="p3-acc"
+                  value={accountNo}
+                  placeholder="Savings account number"
+                  className="font-mono"
+                  autoComplete="off"
+                  onChange={(e) => setAccountNo(e.target.value)}
+                  onLensClick={() => setAccountSearchOpen(true)}
+                  lensLabel="Search savings account"
+                />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="p3-from">From Date</Label>
@@ -169,6 +181,14 @@ function LedgerContent() {
               </div>
               <button type="submit" hidden />
             </form>
+
+            {/* Lens popup: Select only fills the field, the same as typing the number */}
+            <SavingsAccountLookupDialog
+              open={accountSearchOpen}
+              onOpenChange={setAccountSearchOpen}
+              typedAccountNo={accountNo}
+              onSelect={(row) => setAccountNo(String(row.account_number))}
+            />
 
             <div className="flex flex-wrap gap-2">
               <Button onClick={() => load()} disabled={loading || !!busy} className="gap-2">

@@ -7,6 +7,8 @@ import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { LensInput } from "@/components/lens-input"
+import { DepositAccountLookupDialog } from "@/components/lookups/deposit-account-lookup"
 import { Label } from "@/components/ui/label"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -65,6 +67,7 @@ function LedgerContent() {
 
   const now = new Date()
   const [accountNo, setAccountNo] = useState(searchParams.get("account") ?? "")
+  const [accountSearchOpen, setAccountSearchOpen] = useState(false)
   const [fromDate, setFromDate] = useState(isoDate(new Date(now.getFullYear(), now.getMonth(), 1)))
   const [toDate, setToDate] = useState(isoDate(now))
   const [data, setData] = useState<Proforma4Data | null>(null)
@@ -175,7 +178,7 @@ function LedgerContent() {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="p4-acc">Deposit Account Number</Label>
-                <Input id="p4-acc" value={accountNo} inputMode="numeric" placeholder={reinvestment ? "Reinvestment deposit account number" : "Term / recurring deposit account number"} className="font-mono" onChange={(e) => setAccountNo(e.target.value)} />
+                <LensInput id="p4-acc" value={accountNo} inputMode="numeric" autoComplete="off" placeholder={reinvestment ? "Reinvestment deposit account number" : "Term / recurring deposit account number"} className="font-mono" onChange={(e) => setAccountNo(e.target.value)} onLensClick={() => setAccountSearchOpen(true)} lensLabel="Search deposit account" />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="p4-from">From Date</Label>
@@ -450,6 +453,13 @@ function LedgerContent() {
           </Card>
         )}
       </main>
+      {/* Select only fills the account number, the same as typing it */}
+      <DepositAccountLookupDialog
+        open={accountSearchOpen}
+        onOpenChange={setAccountSearchOpen}
+        typedAccountNo={accountNo}
+        onSelect={(row) => setAccountNo(String(row.account_number))}
+      />
     </DashboardWrapper>
   )
 }

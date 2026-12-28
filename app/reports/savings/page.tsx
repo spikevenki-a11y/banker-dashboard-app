@@ -12,6 +12,8 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { ArrowLeft, Printer, Loader2, Search, Wallet, FileDown } from "lucide-react"
+import { LensInput } from "@/components/lens-input"
+import { SavingsAccountLookupDialog } from "@/components/lookups/savings-account-lookup"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { useBranchInfo } from "../_components/use-branch-info"
 import { openPrintWindow } from "../_components/open-print-window"
@@ -39,6 +41,7 @@ function SavingsReportContent() {
   const [fromDate, setFromDate] = useState("")
   const [toDate, setToDate] = useState("")
   const [accountNumber, setAccountNumber] = useState("")
+  const [accountSearchOpen, setAccountSearchOpen] = useState(false)
   const [reportDate, setReportDate] = useState("")
   const [schemeId, setSchemeId] = useState("")
   const [schemes, setSchemes] = useState<{ scheme_id: number; scheme_name: string }[]>([])
@@ -173,13 +176,17 @@ function SavingsReportContent() {
                 )}
                 {activeTab === "statement" && (
                   <div className="space-y-1">
-                    <Label className="text-xs">Account Number *</Label>
-                    <Input
+                    <Label htmlFor="sr-statement-acc" className="text-xs">Account Number *</Label>
+                    <LensInput
+                      id="sr-statement-acc"
                       placeholder="e.g. 23108001000001"
                       value={accountNumber}
                       onChange={e => setAccountNumber(e.target.value)}
-                      className="w-52"
+                      wrapperClassName="w-60"
+                      autoComplete="off"
                       onKeyDown={e => e.key === "Enter" && fetchReport()}
+                      onLensClick={() => setAccountSearchOpen(true)}
+                      lensLabel="Search savings account"
                     />
                   </div>
                 )}
@@ -436,6 +443,13 @@ function SavingsReportContent() {
           )}
         </Tabs>
       </div>
+      {/* Select only fills the account number, the same as typing it */}
+      <SavingsAccountLookupDialog
+        open={accountSearchOpen}
+        onOpenChange={setAccountSearchOpen}
+        typedAccountNo={accountNumber}
+        onSelect={(row) => setAccountNumber(String(row.account_number))}
+      />
     </DashboardWrapper>
   )
 }

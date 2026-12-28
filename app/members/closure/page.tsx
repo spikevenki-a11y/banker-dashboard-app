@@ -10,15 +10,15 @@ import { useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ArrowLeft, Loader2, Users, XCircle, CheckCircle2, AlertTriangle, RefreshCw } from "lucide-react"
+import { ArrowLeft, Loader2, XCircle, CheckCircle2, AlertTriangle, RefreshCw } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
-import { MemberSearchDialog, type MemberSearchResult } from "@/components/member-search-dialog"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
 import { formatCurrency } from "@/lib/number-format"
 import { formatDate } from "@/lib/date-format"
@@ -297,29 +297,21 @@ export default function MemberClosurePage() {
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                 <div className="flex-1 space-y-2">
                   <Label htmlFor="closure-membership-no">Membership Number</Label>
-                  <div className="relative">
-                    <Input
-                      id="closure-membership-no"
-                      placeholder="Enter membership number"
-                      value={membershipNoInput}
-                      onChange={(e) => handleMembershipNoChange(e.target.value)}
-                      onBlur={handleMembershipNoBlur}
-                      onKeyDown={(e) => {
-                        // Enter moves focus out, which runs the same lookup as onBlur
-                        if (e.key === "Enter") e.currentTarget.blur()
-                      }}
-                      className="pr-9"
-                    />
-                    {isLoading && (
-                      <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
-                    )}
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <Button variant="outline" onClick={() => setSearchOpen(true)} className="bg-transparent">
-                    <Users className="mr-2 h-4 w-4" />
-                    Search Member
-                  </Button>
+                  <LensInput
+                    id="closure-membership-no"
+                    placeholder="Enter membership number"
+                    value={membershipNoInput}
+                    autoComplete="off"
+                    onChange={(e) => handleMembershipNoChange(e.target.value)}
+                    onBlur={handleMembershipNoBlur}
+                    onKeyDown={(e) => {
+                      // Enter moves focus out, which runs the same lookup as onBlur
+                      if (e.key === "Enter") e.currentTarget.blur()
+                    }}
+                    onLensClick={() => setSearchOpen(true)}
+                    lensLabel="Search member"
+                    busy={isLoading}
+                  />
                 </div>
               </div>
               {loadError && <p className="mt-2 text-sm text-destructive">{loadError}</p>}
@@ -484,19 +476,22 @@ export default function MemberClosurePage() {
 
               {/* Right Column - Member Summary (shared with Share Deposit) */}
               <div className="space-y-6">
-                <MemberSummaryCard memberInfo={summaryMember} />
+                <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
               </div>
             </div>
           )}
         </div>
       </main>
 
-      <MemberSearchDialog<MemberSearchResult>
+      {/* Lens popup: Select fills the field and runs the same member check */}
+      <MemberLookupDialog
         open={searchOpen}
         onOpenChange={setSearchOpen}
+        typedMembershipNo={membershipNoInput}
         onSelect={(m) => {
-          setSearchOpen(false)
-          loadMember(String(m.membership_no))
+          const no = String(m.membership_no)
+          handleMembershipNoChange(no)
+          loadMember(no)
         }}
       />
     </DashboardWrapper>

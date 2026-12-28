@@ -65,14 +65,26 @@ export function nomineeSummary(n: NomineeRecord): string {
     .join("; ")
 }
 
-/** History field name for a nominee: "Nominee - <name>", within the column's 50 characters. */
-export function nomineeFieldName(n: Pick<NomineeRecord, "name">): string {
+/**
+ * History field name for a nominee: "Nominee - <name>", within the column's 50 characters.
+ * `prefix` names where the nominee belongs when it isn't the membership itself, e.g.
+ * "A/c 2310800101000025 " for a savings account's nominee.
+ */
+export function nomineeFieldName(n: Pick<NomineeRecord, "name">, prefix = ""): string {
   const name = text(n.name) || "(no name)"
-  return `Nominee - ${name}`.slice(0, FIELD_NAME_MAX)
+  return `${prefix}Nominee - ${name}`.slice(0, FIELD_NAME_MAX)
 }
 
+/** Field-name prefix for a savings account's nominees in member_edit_history. */
+export const savingsNomineeFieldPrefix = (accountNumber: string | number) => `A/c ${String(accountNumber).trim()} `
+
 /** History rows for replacing `before` (saved) with `after` (as stored after the save). */
-export function diffNominees(before: NomineeRecord[], after: NomineeRecord[]): NomineeHistoryChange[] {
+export function diffNominees(
+  before: NomineeRecord[],
+  after: NomineeRecord[],
+  opts: { fieldPrefix?: string } = {}
+): NomineeHistoryChange[] {
+  const fieldName = (n: NomineeRecord) => nomineeFieldName(n, opts.fieldPrefix)
   const saved = new Map(before.filter((n) => n.id).map((n) => [String(n.id), n]))
   const kept = new Set<string>()
   const changes: NomineeHistoryChange[] = []
@@ -81,20 +93,20 @@ export function diffNominees(before: NomineeRecord[], after: NomineeRecord[]): N
     const id = n.id ? String(n.id) : ""
     const prev = id && !kept.has(id) ? saved.get(id) : undefined
     if (!prev) {
-      changes.push({ kind: "added", field_name: nomineeFieldName(n), old_value: null, new_value: nomineeSummary(n) })
+      changes.push({ kind: "added", field_name: fieldName(n), old_value: null, new_value: nomineeSummary(n) })
       continue
     }
     kept.add(id)
     const oldText = nomineeSummary(prev)
     const newText = nomineeSummary(n)
     if (oldText !== newText) {
-      changes.push({ kind: "modified", field_name: nomineeFieldName(n), old_value: oldText, new_value: newText })
+      changes.push({ kind: "modified", field_name: fieldName(n), old_value: oldText, new_value: newText })
     }
   }
 
   for (const n of before) {
     if (n.id && kept.has(String(n.id))) continue
-    changes.push({ kind: "removed", field_name: nomineeFieldName(n), old_value: nomineeSummary(n), new_value: null })
+    changes.push({ kind: "removed", field_name: fieldName(n), old_value: nomineeSummary(n), new_value: null })
   }
   return changes
 }

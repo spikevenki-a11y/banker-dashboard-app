@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   AlertDialog,
@@ -21,13 +22,15 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ArrowLeft, Search, Loader2, CheckCircle2, User, CreditCard, Banknote, Users, X, Eye, UserPlus, Trash2, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Home } from "lucide-react"
+import { ArrowLeft, Loader2, CheckCircle2, User, CreditCard, Banknote, Eye, UserPlus, Trash2, Home, Pencil } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { calculateAge } from "@/lib/member-age"
 import { isValidNomineePhone, normaliseNomineePhone } from "@/lib/savings-nominees"
+import { basicNomineeDraftErrors, type NomineeDraftField } from "@/lib/member-nominee-rules"
 import { MemberSummaryCard } from "@/components/member-summary-card"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog, type MemberLookupResult } from "@/components/lookups/member-lookup"
+import { SAVINGS_OPERATION_TYPES } from "@/lib/savings-operation-types"
 import { formatCurrency } from "@/lib/number-format"
 
 type MemberInfo = {
@@ -84,13 +87,8 @@ type Scheme = {
   savings_gl_account: number
 }
 
-const OPERATION_TYPES = [
-  { value: "SINGLE", label: "Single" },
-  { value: "EITHER_SURVIVOR", label: "Either or Survivor" },
-  { value: "JOINT_HOLDER", label: "Joint holder" },
-  { value: "FORMER_SURVIVOR", label: "Former or Survivor" },
-  { value: "LATTER_SURVIVOR", label: "Latter or Survivor" },
-]
+// Shared with View / Modify Account; values match the database (JOINT_MINOR, not JOINT_HOLDER)
+const OPERATION_TYPES = SAVINGS_OPERATION_TYPES
 
 export default function OpenSavingsAccountPage() {
   const router = useRouter()
@@ -101,19 +99,8 @@ export default function OpenSavingsAccountPage() {
   const [memberInfo, setMemberInfo] = useState<MemberInfo | null>(null)
   const [memberError, setMemberError] = useState("")
 
-  // Member search popup
+  // Member search popup (shared Search Member lookup)
   const [searchDialogOpen, setSearchDialogOpen] = useState(false)
-  const [searchMemberNo, setSearchMemberNo] = useState("")
-  const [searchMemberName, setSearchMemberName] = useState("")
-  const [searchFatherName, setSearchFatherName] = useState("")
-  const [searchPhone, setSearchPhone] = useState("")
-  const [searchAadhaar, setSearchAadhaar] = useState("")
-  const [searchLedgerFolio, setSearchLedgerFolio] = useState("")
-  const [searchResults, setSearchResults] = useState<MemberInfo[]>([])
-  const [isPopupSearching, setIsPopupSearching] = useState(false)
-  const [hasPopupSearched, setHasPopupSearched] = useState(false)
-  const [popupPage, setPopupPage] = useState(1)
-  const [popupPageSize, setPopupPageSize] = useState(10)
 
   // Schemes
   const [schemes, setSchemes] = useState<Scheme[]>([])
@@ -198,11 +185,19 @@ export default function OpenSavingsAccountPage() {
   const [draftLookedUpNo, setDraftLookedUpNo] = useState("")
   // Bumped whenever the Membership ID changes, so a slower earlier lookup is ignored
   const nomineeLookupSeq = useRef(0)
+  // Nominee loaded into the entry form by Edit; null = adding a new one
+  const [editingNomineeIndex, setEditingNomineeIndex] = useState<number | null>(null)
+  // Add Nominee was clicked: show what is missing or wrong under each field
+  const [nomineeAddAttempted, setNomineeAddAttempted] = useState(false)
+  const isEditingNominee = editingNomineeIndex !== null && editingNomineeIndex < nominees.length
 
   // Member search popup is shared: account holder (default) or nominee
   const [searchTarget, setSearchTarget] = useState<"holder" | "nominee" | "secondary">("holder")
 
-  const canAddNominee = nominees.length < MAX_NOMINEES
+  // Room for another nominee: fewer than 4, and the shares don't already total 100%
+  const sharesComplete =
+    nominees.length > 0 && nominees.reduce((s, n) => s + Math.round((n.percentage || 0) * 100), 0) === 10000
+  const canAddNominee = nominees.length < MAX_NOMINEES && !sharesComplete
 
   // Forget the current lookup (and ignore any still in flight)
   const cancelNomineeLookup = () => {
@@ -230,6 +225,30 @@ export default function OpenSavingsAccountPage() {
     setDraftMembershipId("")
     setDraftNomineeError("")
     cancelNomineeLookup()
+    setEditingNomineeIndex(null)
+    setNomineeAddAttempted(false)
+  }
+
+  // Edit: load a nominee into the entry form; Update Nominee writes it back in place
+  const startEditNominee = (idx: number) => {
+    const n = nominees[idx]
+    if (!n) return
+    cancelNomineeLookup()
+    setDraftIsMember(n.is_member)
+    setDraftMembershipId(n.is_member ? n.membership_id || "" : "")
+    setDraftLookedUpNo(n.is_member ? n.membership_id || "" : "") // already loaded: don't look it up again
+    setDraftMemberLoaded(n.is_member)
+    setDraftMemberNotFound(false)
+    setDraftNomineeName(n.name || "")
+    setDraftNomineeRelation(n.relation || "")
+    setDraftDob(n.dob || "")
+    setDraftGender(n.gender || "")
+    setDraftAge(n.age !== null && n.age !== undefined ? String(n.age) : "")
+    setDraftAddress(n.address || "")
+    setDraftPhone(n.phone || "")
+    setDraftPercentage(n.percentage !== null && n.percentage !== undefined ? String(n.percentage) : "")
+    setDraftNomineeError("")
+    setEditingNomineeIndex(idx)
   }
 
   const handleDraftIsMemberChange = (checked: boolean) => {
@@ -261,7 +280,7 @@ export default function OpenSavingsAccountPage() {
       setDraftNomineeError("The account holder cannot be their own nominee.")
       return
     }
-    if (nominees.some((n) => n.is_member && n.membership_id === no)) {
+    if (nominees.some((n, i) => i !== editingNomineeIndex && n.is_member && n.membership_id === no)) {
       setDraftNomineeError("This member is already added as a nominee.")
       return
     }
@@ -311,7 +330,6 @@ export default function OpenSavingsAccountPage() {
       : !Number.isFinite(draftPctNum) || draftPctNum <= 0 || draftPctNum > 100
         ? "Percentage must be greater than 0 and not more than 100."
         : ""
-  const draftPctValid = draftPercentage.trim() !== "" && !draftPctError
 
   // Nominee phone (optional): 10 digits when given
   const draftPhoneValue = normaliseNomineePhone(draftPhone)
@@ -326,28 +344,41 @@ export default function OpenSavingsAccountPage() {
   const draftAsMember = draftIsMember && draftMemberLoaded
   const detailsLocked = draftIsMember && !(draftMembershipId.trim() === "" || draftMemberNotFound)
 
-  const draftReady =
-    draftPctValid &&
-    !draftPhoneError &&
-    !!draftNomineeRelation &&
-    (draftAsMember || (!detailsLocked && !!draftNomineeName.trim()))
-
   // Total nominee percentage — must be exactly 100% when any nominee is added
   const nomineeTotalHundredths = nominees.reduce((s, n) => s + Math.round((n.percentage || 0) * 100), 0)
   const nomineeTotal = nomineeTotalHundredths / 100
   const nomineeTotalOk = nominees.length === 0 || nomineeTotalHundredths === 10000
   const nomineeDiff = Math.abs(10000 - nomineeTotalHundredths) / 100
 
+  // Mandatory fields of the entry form (the nominee being edited gives back its share)
+  const otherNomineesHundredths =
+    nomineeTotalHundredths - (isEditingNominee ? Math.round((nominees[editingNomineeIndex!]?.percentage || 0) * 100) : 0)
+  const nomineeFieldErrors = basicNomineeDraftErrors(
+    {
+      isMember: draftIsMember,
+      membershipId: draftMembershipId,
+      memberLoaded: draftMemberLoaded,
+      memberNotFound: draftMemberNotFound,
+      name: draftNomineeName,
+      relation: draftNomineeRelation,
+      phone: draftPhone,
+      percentage: draftPercentage,
+    },
+    { existingTotal: otherNomineesHundredths / 100 },
+  )
+  const nomineeErrorFor = (f: NomineeDraftField) => (nomineeAddAttempted ? nomineeFieldErrors[f] : undefined)
+
   const handleAddNominee = () => {
-    if (!draftReady) return
+    if (Object.keys(nomineeFieldErrors).length > 0) {
+      setNomineeAddAttempted(true)
+      return
+    }
     const age = draftAge === "" ? null : Number(draftAge)
     if (!draftAsMember && age !== null && (!Number.isInteger(age) || age < 0 || age > 150)) {
       setDraftNomineeError("Age must be a whole number between 0 and 150.")
       return
     }
-    setNominees((prev) => [
-      ...prev,
-      {
+    const entry: Nominee = {
         name: draftNomineeName.trim(),
         relation: draftNomineeRelation,
         is_member: draftAsMember,
@@ -358,13 +389,19 @@ export default function OpenSavingsAccountPage() {
         address: draftAddress.trim() || null,
         phone: draftPhoneValue || null,
         percentage: Math.round(draftPctNum * 100) / 100,
-      },
-    ])
+    }
+    setNominees((prev) =>
+      isEditingNominee ? prev.map((n, i) => (i === editingNomineeIndex ? entry : n)) : [...prev, entry]
+    )
     resetDraftNominee()
   }
 
-  const handleRemoveNominee = (idx: number) =>
+  const handleRemoveNominee = (idx: number) => {
+    // Keep the nominee being edited pointed at the right row
+    if (editingNomineeIndex === idx) resetDraftNominee()
+    else if (editingNomineeIndex !== null && idx < editingNomineeIndex) setEditingNomineeIndex(editingNomineeIndex - 1)
     setNominees((prev) => prev.filter((_, i) => i !== idx))
+  }
 
 
   // Submit
@@ -393,8 +430,9 @@ export default function OpenSavingsAccountPage() {
 
   const selectedScheme = schemes.find((s) => String(s.scheme_id) === selectedSchemeId)
 
-  const handleMemberSearch = async () => {
-    if (!membershipNo.trim()) return
+  const handleMemberSearch = async (memberNo: string = membershipNo) => {
+    const no = memberNo.trim()
+    if (!no) return
 
     setIsSearching(true)
     setMemberError("")
@@ -405,7 +443,7 @@ export default function OpenSavingsAccountPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ membership_no: membershipNo.trim() }),
+        body: JSON.stringify({ membership_no: no }),
       })
 
       const data = await res.json()
@@ -428,79 +466,28 @@ export default function OpenSavingsAccountPage() {
     }
   }
 
-  // Popup advanced search
-  const handlePopupSearch = async () => {
-    if (!searchMemberNo.trim() && !searchMemberName.trim() && !searchFatherName.trim() && !searchPhone.trim() && !searchAadhaar.trim() && !searchLedgerFolio.trim()) return
-
-    setIsPopupSearching(true)
-    setHasPopupSearched(true)
-    setPopupPage(1)
-    setSearchResults([])
-
-    try {
-      const res = await fetch("/api/savings/member-search", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          memberNumber: searchMemberNo.trim(),
-          memberName: searchMemberName.trim(),
-          fatherName: searchFatherName.trim(),
-          contactNo: searchPhone.trim(),
-          aadhaarNumber: searchAadhaar.trim(),
-          ledgerFolioNumber: searchLedgerFolio.trim(),
-        }),
-      })
-
-      const data = await res.json()
-      if (data.success) {
-        setSearchResults(data.results || [])
-      } else {
-        setSearchResults([])
-      }
-    } catch {
-      setSearchResults([])
-    } finally {
-      setIsPopupSearching(false)
-    }
-  }
-
-  const popupTotalPages = Math.max(1, Math.ceil(searchResults.length / popupPageSize))
-  const paginatedSearchResults = searchResults.slice((popupPage - 1) * popupPageSize, popupPage * popupPageSize)
-
-  const resetPopupSearch = () => {
-    setSearchMemberNo("")
-    setSearchMemberName("")
-    setSearchFatherName("")
-    setSearchPhone("")
-    setSearchAadhaar("")
-    setSearchLedgerFolio("")
-    setSearchResults([])
-    setHasPopupSearched(false)
-    setPopupPage(1)
-  }
-
-  const handleSelectMember = (member: MemberInfo) => {
+  // Select in the Search Member popup = same lookup as typing the number into that field
+  const handleSelectMember = (member: MemberLookupResult) => {
+    const no = String(member.membership_no)
     if (searchTarget === "nominee") {
       setSearchTarget("holder")
-      setSearchDialogOpen(false)
-      resetPopupSearch()
-      loadNomineeMember(String(member.membership_no))
+      loadNomineeMember(no)
       return
     }
     if (searchTarget === "secondary") {
       setSearchTarget("holder")
-      setSearchDialogOpen(false)
-      resetPopupSearch()
-      loadSecondaryHolder(String(member.membership_no))
+      loadSecondaryHolder(no)
       return
     }
-    setMemberInfo(member)
-    setMembershipNo(member.membership_no)
+    setMembershipNo(no)
+    setMemberInfo(null)
     setMemberError("")
-    setSearchDialogOpen(false)
-    resetPopupSearch()
+    handleMemberSearch(no)
   }
+
+  // The number already typed in the field whose lens opened the popup
+  const lookupTypedNo =
+    searchTarget === "nominee" ? draftMembershipId : searchTarget === "secondary" ? secondaryNo : membershipNo
 
   const handleSubmit = async () => {
     if (!memberInfo || !selectedSchemeId || !openingDate) return
@@ -623,31 +610,27 @@ const getLogindate = async () => {
                   <CardContent className="space-y-4">
                     <div className="space-y-2">
                       <Label htmlFor="membership-no">Membership Number *</Label>
-                      <div className="flex gap-2">
-                        <Input
-                          id="membership-no"
-                          placeholder="Enter membership number"
-                          value={membershipNo}
-                          onChange={(e) => {
-                            setMembershipNo(e.target.value)
-                            if (memberInfo) {
-                              setMemberInfo(null)
-                              setMemberError("")
-                            }
-                          }}
-                          onBlur={handleMemberBlur}
-                          onKeyDown={(e) => e.key === "Enter" && handleMemberSearch()}
-                          className="flex-1"
-                        />
-                        <Button
-                          variant="outline"
-                          onClick={() => setSearchDialogOpen(true)}
-                          className="gap-2 bg-transparent"
-                        >
-                          <Search className="h-4 w-4" />
-                          Search
-                        </Button>
-                      </div>
+                      <LensInput
+                        id="membership-no"
+                        placeholder="Enter membership number"
+                        value={membershipNo}
+                        onChange={(e) => {
+                          setMembershipNo(e.target.value)
+                          if (memberInfo) {
+                            setMemberInfo(null)
+                            setMemberError("")
+                          }
+                        }}
+                        onBlur={handleMemberBlur}
+                        onKeyDown={(e) => e.key === "Enter" && handleMemberSearch()}
+                        autoComplete="off"
+                        busy={isSearching}
+                        onLensClick={() => {
+                          setSearchTarget("holder")
+                          setSearchDialogOpen(true)
+                        }}
+                        lensLabel="Search member"
+                      />
                       {isSearching && (
                         <div className="flex items-center gap-2 text-sm text-muted-foreground">
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -782,7 +765,7 @@ const getLogindate = async () => {
                       <div className="space-y-2">
                         <Label htmlFor="secondary-holder">Secondary Holder *</Label>
                         <div className="flex gap-2">
-                          <Input
+                          <LensInput
                             id="secondary-holder"
                             placeholder="Enter secondary holder's membership number"
                             value={secondaryNo}
@@ -792,28 +775,22 @@ const getLogindate = async () => {
                               setSecondaryError("")
                             }}
                             onKeyDown={(e) => e.key === "Enter" && loadSecondaryHolder(secondaryNo)}
+                            autoComplete="off"
+                            busy={isSecondarySearching}
+                            onLensClick={() => {
+                              setSearchTarget("secondary")
+                              setSearchDialogOpen(true)
+                            }}
+                            lensLabel="Search secondary holder"
                           />
                           <Button
                             type="button"
                             variant="outline"
-                            size="icon"
                             className="shrink-0"
                             disabled={!secondaryNo.trim() || isSecondarySearching}
                             onClick={() => loadSecondaryHolder(secondaryNo)}
-                            title="Load member"
                           >
-                            {isSecondarySearching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            className="shrink-0"
-                            onClick={() => {
-                              setSearchTarget("secondary")
-                              setSearchDialogOpen(true)
-                            }}
-                          >
-                            Find Member
+                            Load
                           </Button>
                         </div>
                         {secondaryError && <p className="text-xs text-red-600">{secondaryError}</p>}
@@ -845,12 +822,12 @@ const getLogindate = async () => {
 
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2">
-                        <Label>Cheque Required</Label>
+                        <Label htmlFor="cheque-required">Cheque Required</Label>
                         <div className="flex h-9 items-center gap-2 rounded-md border border-input px-3">
-                          <Checkbox
+                          <Switch
                             id="cheque-required"
                             checked={chequeRequired}
-                            onCheckedChange={(checked) => setChequeRequired(checked === true)}
+                            onCheckedChange={setChequeRequired}
                           />
                           <Label htmlFor="cheque-required" className="text-sm font-normal cursor-pointer">
                             {chequeRequired ? "Yes" : "No"}
@@ -902,7 +879,10 @@ const getLogindate = async () => {
                     {nominees.length > 0 && (
                       <div className="rounded-lg border divide-y">
                         {nominees.map((n, idx) => (
-                          <div key={idx} className="flex items-center justify-between px-3 py-2">
+                          <div
+                            key={idx}
+                            className={`flex items-center justify-between px-3 py-2 ${editingNomineeIndex === idx ? "bg-teal-50/60 dark:bg-teal-950/20" : ""}`}
+                          >
                             <div className="flex items-center gap-3">
                               <div className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-100 text-xs font-bold text-teal-700">
                                 {idx + 1}
@@ -929,14 +909,30 @@ const getLogindate = async () => {
                                 {n.address && <p className="text-xs text-muted-foreground">{n.address}</p>}
                               </div>
                             </div>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-7 w-7 text-muted-foreground hover:text-red-500 hover:bg-red-50"
-                              onClick={() => handleRemoveNominee(idx)}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:bg-teal-50 hover:text-teal-700"
+                                onClick={() => startEditNominee(idx)}
+                                aria-label={`Edit nominee ${idx + 1}`}
+                                title="Edit nominee"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-red-500 hover:bg-red-50"
+                                onClick={() => handleRemoveNominee(idx)}
+                                aria-label={`Remove nominee ${idx + 1}`}
+                                title="Remove nominee"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -962,12 +958,20 @@ const getLogindate = async () => {
                       </div>
                     )}
 
-                    {/* Add nominee entry form */}
-                    {canAddNominee && (
+                    {/* Add nominee entry form — hidden once the shares total 100% */}
+                    {sharesComplete && !isEditingNominee && nominees.length < MAX_NOMINEES && (
+                      <p className="text-xs text-muted-foreground">
+                        Shares total 100%. To add another nominee, first edit or remove a nominee to free up a share.
+                      </p>
+                    )}
+                    {(canAddNominee || isEditingNominee) && (
                       <div className="rounded-lg border border-dashed border-teal-200 bg-teal-50/30 p-4 space-y-3">
                         <p className="text-xs font-medium text-teal-700 flex items-center gap-1.5">
-                          <UserPlus className="h-3.5 w-3.5" />
-                          Add Nominee
+                          {isEditingNominee ? <Pencil className="h-3.5 w-3.5" /> : <UserPlus className="h-3.5 w-3.5" />}
+                          {isEditingNominee ? `Edit Nominee ${editingNomineeIndex! + 1}` : "Add Nominee"}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          <span className="text-red-600">*</span> Required field · <span className="text-orange-500">*</span> Required when it applies
                         </p>
                         {/* Is Member */}
                         <div className="flex items-center gap-2">
@@ -983,50 +987,37 @@ const getLogindate = async () => {
 
                         {/* Membership ID — enabled only for a member nominee */}
                         <div className="space-y-1.5">
-                          <Label htmlFor="draft-nominee-membership" className="text-xs">Membership ID</Label>
+                          <Label htmlFor="draft-nominee-membership" className="text-xs">Membership ID<span className="text-orange-500" aria-hidden="true"> *</span></Label>
                           <div className="flex gap-2">
-                            <div className="relative flex-1">
-                              <Input
-                                id="draft-nominee-membership"
-                                placeholder={draftIsMember ? "Enter membership number" : "Tick Is Member to enable"}
-                                value={draftMembershipId}
-                                disabled={!draftIsMember}
-                                className={draftMemberLoading ? "pr-9" : undefined}
-                                onChange={(e) => {
-                                  // A changed or cleared ID drops the previously loaded member
-                                  setDraftMembershipId(e.target.value)
-                                  clearDraftPersonal()
-                                  setDraftNomineeError("")
-                                  cancelNomineeLookup()
-                                }}
-                                onBlur={handleNomineeMembershipBlur}
-                                onKeyDown={(e) => e.key === "Enter" && handleNomineeMembershipBlur()}
-                              />
-                              {draftMemberLoading && (
-                                <Loader2
-                                  className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground"
-                                  aria-label="Loading member"
-                                />
-                              )}
-                            </div>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              className="shrink-0 bg-white"
+                            <LensInput
+                              id="draft-nominee-membership"
+                              placeholder={draftIsMember ? "Enter membership number" : "Tick Is Member to enable"}
+                              value={draftMembershipId}
                               disabled={!draftIsMember}
-                              onClick={() => {
+                              onChange={(e) => {
+                                // A changed or cleared ID drops the previously loaded member
+                                setDraftMembershipId(e.target.value)
+                                clearDraftPersonal()
+                                setDraftNomineeError("")
+                                cancelNomineeLookup()
+                              }}
+                              onBlur={handleNomineeMembershipBlur}
+                              onKeyDown={(e) => e.key === "Enter" && handleNomineeMembershipBlur()}
+                              autoComplete="off"
+                              busy={draftMemberLoading}
+                              onLensClick={() => {
                                 setSearchTarget("nominee")
                                 setSearchDialogOpen(true)
                               }}
-                            >
-                              Find Member
-                            </Button>
+                              lensLabel="Search member nominee"
+                            />
                           </div>
+                          {(nomineeErrorFor("membershipId")) && <p className="text-xs text-red-600">{nomineeErrorFor("membershipId")}</p>}
                         </div>
 
                         <div className="grid grid-cols-2 gap-3">
                           <div className="space-y-1.5">
-                            <Label htmlFor="draft-nominee-name" className="text-xs">Nominee Name</Label>
+                            <Label htmlFor="draft-nominee-name" className="text-xs">Nominee Name{!draftAsMember && <span className="text-red-600" aria-hidden="true"> *</span>}</Label>
                             <Input
                               id="draft-nominee-name"
                               placeholder={detailsLocked ? "Filled from member record" : "Enter nominee name"}
@@ -1034,10 +1025,12 @@ const getLogindate = async () => {
                               disabled={detailsLocked}
                               onChange={(e) => setDraftNomineeName(e.target.value)}
                               onKeyDown={(e) => e.key === "Enter" && handleAddNominee()}
+                              aria-invalid={!!nomineeErrorFor("name")}
                             />
+                            {(nomineeErrorFor("name")) && <p className="text-xs text-red-600">{nomineeErrorFor("name")}</p>}
                           </div>
                           <div className="space-y-1.5">
-                            <Label htmlFor="draft-nominee-relation" className="text-xs">Relationship</Label>
+                            <Label htmlFor="draft-nominee-relation" className="text-xs">Relationship<span className="text-red-600" aria-hidden="true"> *</span></Label>
                             <Select value={draftNomineeRelation} onValueChange={setDraftNomineeRelation}>
                               <SelectTrigger id="draft-nominee-relation">
                                 <SelectValue placeholder="Select relationship" />
@@ -1053,6 +1046,7 @@ const getLogindate = async () => {
                                 <SelectItem value="Other">Other</SelectItem>
                               </SelectContent>
                             </Select>
+                            {(nomineeErrorFor("relation")) && <p className="text-xs text-red-600">{nomineeErrorFor("relation")}</p>}
                           </div>
                           <div className="space-y-1.5">
                             <Label htmlFor="draft-nominee-dob" className="text-xs">Date of Birth</Label>
@@ -1098,7 +1092,7 @@ const getLogindate = async () => {
                             </div>
                           </div>
                           <div className="space-y-1.5">
-                            <Label htmlFor="draft-nominee-percentage" className="text-xs">Nominee Percentage (%) *</Label>
+                            <Label htmlFor="draft-nominee-percentage" className="text-xs">Nominee Percentage (%)<span className="text-red-600" aria-hidden="true"> *</span></Label>
                             <Input
                               id="draft-nominee-percentage"
                               type="number"
@@ -1109,7 +1103,9 @@ const getLogindate = async () => {
                               value={draftPercentage}
                               onChange={(e) => setDraftPercentage(e.target.value)}
                             />
-                            {draftPctError && <p className="text-xs text-red-600">{draftPctError}</p>}
+                            {(nomineeErrorFor("percentage") || draftPctError) && (
+                              <p className="text-xs text-red-600">{nomineeErrorFor("percentage") || draftPctError}</p>
+                            )}
                           </div>
                           <div className="space-y-1.5">
                             <Label htmlFor="draft-nominee-phone" className="text-xs">Phone Number</Label>
@@ -1143,16 +1139,22 @@ const getLogindate = async () => {
                             Enter the nominee&apos;s details manually — they will be saved as a non-member nominee.
                           </p>
                         )}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={handleAddNominee}
-                          disabled={!draftReady}
-                          className="gap-1.5 bg-white border-teal-300 text-teal-700 hover:bg-teal-50 hover:text-teal-800"
-                        >
-                          <UserPlus className="h-3.5 w-3.5" />
-                          Add Nominee
-                        </Button>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={handleAddNominee}
+                            className="gap-1.5 bg-white border-teal-300 text-teal-700 hover:bg-teal-50 hover:text-teal-800"
+                          >
+                            {isEditingNominee ? <Pencil className="h-3.5 w-3.5" /> : <UserPlus className="h-3.5 w-3.5" />}
+                            {isEditingNominee ? "Update Nominee" : "Add Nominee"}
+                          </Button>
+                          {isEditingNominee && (
+                            <Button size="sm" variant="ghost" onClick={resetDraftNominee}>
+                              Cancel
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     )}
 
@@ -1190,7 +1192,7 @@ const getLogindate = async () => {
               {/* Right Column - Summary Sidebar */}
               <div className="space-y-6">
                 {/* Member Summary — shared card and View Member Details popup (bank's perspective) */}
-                <MemberSummaryCard memberInfo={memberInfo} />
+                <MemberSummaryCard memberInfo={memberInfo} variant="compact" />
 
                 {/* Scheme Summary */}
                 <Card>
@@ -1291,221 +1293,16 @@ const getLogindate = async () => {
             </div>
 
 
-            {/* Member Search Dialog */}
-            <Dialog
+            {/* Member Search Dialog (account holder, secondary holder or member nominee) */}
+            <MemberLookupDialog
               open={searchDialogOpen}
               onOpenChange={(open) => {
                 setSearchDialogOpen(open)
                 if (!open) setSearchTarget("holder")
               }}
-            >
-              <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
-                <DialogHeader>
-                  <DialogTitle className="flex items-center gap-2">
-                    <Users className="h-5 w-5 text-teal-600" />
-                    Search Member
-                  </DialogTitle>
-                  <DialogDescription>
-                    Search for a member using one or more criteria below
-                  </DialogDescription>
-                </DialogHeader>
-
-                {/* Search Criteria */}
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 py-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="search-member-no" className="text-xs font-medium text-muted-foreground">Membership No.</Label>
-                    <Input
-                      id="search-member-no"
-                      placeholder="Enter membership no."
-                      value={searchMemberNo}
-                      onChange={(e) => setSearchMemberNo(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="search-member-name" className="text-xs font-medium text-muted-foreground">Member Name</Label>
-                    <Input
-                      id="search-member-name"
-                      placeholder="Enter name"
-                      value={searchMemberName}
-                      onChange={(e) => setSearchMemberName(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="search-father-name" className="text-xs font-medium text-muted-foreground">Father Name</Label>
-                    <Input
-                      id="search-father-name"
-                      placeholder="Enter father name"
-                      value={searchFatherName}
-                      onChange={(e) => setSearchFatherName(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="search-phone" className="text-xs font-medium text-muted-foreground">Phone Number</Label>
-                    <Input
-                      id="search-phone"
-                      placeholder="Enter phone"
-                      value={searchPhone}
-                      onChange={(e) => setSearchPhone(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="search-aadhaar" className="text-xs font-medium text-muted-foreground">Aadhaar Number</Label>
-                    <Input
-                      id="search-aadhaar"
-                      placeholder="Enter Aadhaar"
-                      value={searchAadhaar}
-                      onChange={(e) => setSearchAadhaar(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="search-ledger" className="text-xs font-medium text-muted-foreground">Ledger No.</Label>
-                    <Input
-                      id="search-ledger"
-                      placeholder="Enter ledger no."
-                      value={searchLedgerFolio}
-                      onChange={(e) => setSearchLedgerFolio(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={resetPopupSearch}
-                    className="gap-1.5 bg-transparent text-xs"
-                  >
-                    <X className="h-3 w-3" />
-                    Clear
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={handlePopupSearch}
-                    disabled={isPopupSearching || (!searchMemberNo.trim() && !searchMemberName.trim() && !searchFatherName.trim() && !searchPhone.trim() && !searchAadhaar.trim() && !searchLedgerFolio.trim())}
-                    className="gap-2 bg-teal-600 hover:bg-teal-700 text-white"
-                  >
-                    {isPopupSearching ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Search className="h-3.5 w-3.5" />
-                    )}
-                    Search
-                  </Button>
-                </div>
-
-                {/* Results */}
-                <div className="flex-1 overflow-auto border rounded-lg min-h-0">
-                  {isPopupSearching ? (
-                    <div className="flex items-center justify-center py-12">
-                      <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-                      <span className="ml-2 text-sm text-muted-foreground">Searching members...</span>
-                    </div>
-                  ) : hasPopupSearched && searchResults.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-12 text-center">
-                      <Users className="h-8 w-8 text-muted-foreground/30" />
-                      <p className="mt-2 text-sm font-medium text-muted-foreground">No members found</p>
-                      <p className="mt-1 text-xs text-muted-foreground/70">Try adjusting your search criteria</p>
-                    </div>
-                  ) : searchResults.length > 0 ? (
-                    <Table>
-                      <TableHeader>
-                        <TableRow className="bg-muted/50">
-                          <TableHead className="text-xs">Member No</TableHead>
-                          <TableHead className="text-xs">Full Name</TableHead>
-                          <TableHead className="text-xs">Father Name</TableHead>
-                          <TableHead className="text-xs">Aadhaar</TableHead>
-                          <TableHead className="text-xs">Mobile</TableHead>
-                          {/* <TableHead className="text-xs w-20">Action</TableHead> */}
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {paginatedSearchResults.map((member) => (
-                          <TableRow
-                            key={member.membership_no}
-                            className="cursor-pointer hover:bg-teal-50/50 dark:hover:bg-teal-950/20"
-                            onClick={() => handleSelectMember(member)}
-                          >
-                            <TableCell className="font-mono text-xs font-medium">{member.membership_no}</TableCell>
-                            <TableCell className="text-xs font-medium">{member.full_name}</TableCell>
-                            <TableCell className="text-xs text-muted-foreground">{member.father_name || "---"}</TableCell>
-                            <TableCell className="font-mono text-xs text-muted-foreground">{member.aadhaar_no || "---"}</TableCell>
-                            <TableCell className="text-xs text-muted-foreground">{member.mobile_no || "---"}</TableCell>
-                            {/* <TableCell>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 text-xs text-teal-600 hover:text-teal-700 hover:bg-teal-50"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  handleSelectMember(member)
-                                }}
-                              >
-                                Select
-                              </Button>
-                            </TableCell> */}
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  ) : (
-                    <div className="flex flex-col items-center justify-center py-12 text-center">
-                      <Users className="h-8 w-8 text-muted-foreground/30" />
-                      <p className="mt-2 text-sm text-muted-foreground">
-                        Search by member number, name, father name, phone, Aadhaar, or ledger number
-                      </p>
-                    </div>
-                  )}
-                </div>
-
-                {searchResults.length > 0 && (
-                  <div className="flex items-center justify-between pt-1">
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <span>Rows per page:</span>
-                      <Select
-                        value={String(popupPageSize)}
-                        onValueChange={(v) => {
-                          setPopupPageSize(Number(v))
-                          setPopupPage(1)
-                        }}
-                      >
-                        <SelectTrigger className="h-7 w-16 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="10">10</SelectItem>
-                          <SelectItem value="20">20</SelectItem>
-                          <SelectItem value="50">50</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <span className="ml-2">
-                        {(popupPage - 1) * popupPageSize + 1}–{Math.min(popupPage * popupPageSize, searchResults.length)} of {searchResults.length}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Button variant="outline" size="icon" className="h-7 w-7" onClick={() => setPopupPage(1)} disabled={popupPage === 1}>
-                        <ChevronsLeft className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button variant="outline" size="icon" className="h-7 w-7" onClick={() => setPopupPage((p) => p - 1)} disabled={popupPage === 1}>
-                        <ChevronLeft className="h-3.5 w-3.5" />
-                      </Button>
-                      <span className="px-2 text-xs">Page {popupPage} of {popupTotalPages}</span>
-                      <Button variant="outline" size="icon" className="h-7 w-7" onClick={() => setPopupPage((p) => p + 1)} disabled={popupPage >= popupTotalPages}>
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button variant="outline" size="icon" className="h-7 w-7" onClick={() => setPopupPage(popupTotalPages)} disabled={popupPage >= popupTotalPages}>
-                        <ChevronsRight className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </DialogContent>
-            </Dialog>
+              typedMembershipNo={lookupTypedNo}
+              onSelect={handleSelectMember}
+            />
 
             {/* Success Dialog */}
             <AlertDialog open={successOpen} onOpenChange={setSuccessOpen}>

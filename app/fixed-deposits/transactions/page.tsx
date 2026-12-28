@@ -25,12 +25,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   ArrowLeft, Loader2, CheckCircle2, Banknote, History, IndianRupee, Calendar,
-  CreditCard, Landmark, PiggyBank, AlertCircle, Search, RefreshCw,
-  Users,
+  CreditCard, Landmark, PiggyBank, AlertCircle, RefreshCw,
 } from "lucide-react"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
-import { DepositAccountSearchDialog } from "../_components/deposit-account-search-dialog"
+import { LensInput } from "@/components/lens-input"
+import { DepositAccountLookupDialog } from "@/components/lookups/deposit-account-lookup"
 import { formatAmount, formatCurrency as formatINR, type Numeric } from "@/lib/number-format"
 
 type SavingsAccount = {
@@ -1376,7 +1376,7 @@ function MembershipAccountFlow({
             <div className="space-y-2 col-gap-2">
               <Label htmlFor={`membership-no-${recurringOnly ? "rd" : "dep"}`}>Membership No. *</Label>
               <div className="flex gap-2">
-                <Input
+                <LensInput
                   id={`membership-no-${recurringOnly ? "rd" : "dep"}`}
                   placeholder="Enter membership number"
                   value={membershipNo}
@@ -1385,15 +1385,13 @@ function MembershipAccountFlow({
                     setError("")
                   }}
                   onKeyDown={(e) => e.key === "Enter" && handleLookup()}
-                  className="flex-1"
+                  autoComplete="off"
+                  busy={isSearching}
+                  onLensClick={() => setSearchDialogOpen(true)}
+                  lensLabel={recurringOnly ? "Search recurring deposit account" : "Search deposit account"}
                 />
-                <Button onClick={() => handleLookup()} disabled={isSearching || !membershipNo.trim()} className="gap-2">
-                  {isSearching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                <Button type="button" onClick={() => handleLookup()} disabled={isSearching || !membershipNo.trim()} className="shrink-0">
                   Lookup
-                </Button>
-                <Button variant="outline" onClick={() => setSearchDialogOpen(true)} className="gap-2 bg-transparent">
-                  <Users className="h-4 w-4" />
-                  Search
                 </Button>
               </div>
               {error && <p className="text-sm text-red-500">{error}</p>}
@@ -1434,10 +1432,10 @@ function MembershipAccountFlow({
 
       <DepositAccountPanel accountNumber={selectedAccount || null} />
 
-      <DepositAccountSearchDialog
+      <DepositAccountLookupDialog
         open={searchDialogOpen}
         onOpenChange={setSearchDialogOpen}
-        idPrefix={`tx-search-${recurringOnly ? "rd" : "dep"}`}
+        typedMembershipNo={membershipNo}
         title={recurringOnly ? "Search Recurring Deposit Account" : "Search Deposit Account"}
         filterResult={(r) => (recurringOnly ? isRecurringType(r.deposit_type) : !isRecurringType(r.deposit_type))}
         zeroBalanceOnly

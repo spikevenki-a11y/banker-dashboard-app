@@ -2,7 +2,14 @@
 // and the server's (saveSavingsNominees with enrollRules), against a fake database client.
 import { describe, expect, it } from "vitest"
 import type { PoolClient } from "pg"
-import { enrollNomineeBlocker, nomineeDraftErrors, draftNeedsGuardian, type NomineeDraft } from "./member-nominee-rules"
+import {
+  basicNomineeDraftErrors,
+  enrollNomineeBlocker,
+  nomineeDraftErrors,
+  draftNeedsGuardian,
+  type BasicNomineeDraft,
+  type NomineeDraft,
+} from "./member-nominee-rules"
 import { cleanNominees, saveSavingsNominees, type SavingsNomineeInput } from "./savings-nominees"
 
 const AS_OF = "2026-12-18"
@@ -219,5 +226,53 @@ describe("server: enrollment rules", () => {
 
   it("cleanNominees keeps the guardian name", () => {
     expect(cleanNominees([{ name: "A", relation: "Son", guardian_name: " Ravi " }])[0].guardian_name).toBe("Ravi")
+  })
+})
+
+describe("nominee form outside Enroll Member (basic rules)", () => {
+  const basic = (o: Partial<BasicNomineeDraft> = {}): BasicNomineeDraft => ({
+    isMember: false,
+    membershipId: "",
+    memberLoaded: false,
+    memberNotFound: false,
+    name: "Lakshmi",
+    relation: "Spouse",
+    phone: "",
+    percentage: "100",
+    ...o,
+  })
+
+  it("accepts a complete non-member nominee; phone is optional", () => {
+    expect(basicNomineeDraftErrors(basic())).toEqual({})
+  })
+
+  it("needs a name, relationship and percentage", () => {
+    expect(Object.keys(basicNomineeDraftErrors(basic({ name: " ", relation: "", percentage: "" }))).sort()).toEqual([
+      "name",
+      "percentage",
+      "relation",
+    ])
+  })
+
+  it("a loaded member needs no typed name", () => {
+    expect(basicNomineeDraftErrors(basic({ isMember: true, membershipId: "1001", memberLoaded: true, name: "" }))).toEqual({})
+  })
+
+  it("a typed Membership ID must be loaded, unless no member was found", () => {
+    expect(basicNomineeDraftErrors(basic({ isMember: true, membershipId: "1001" })).membershipId).toBeTruthy()
+    expect(basicNomineeDraftErrors(basic({ isMember: true, membershipId: "1001", memberNotFound: true }))).toEqual({})
+    expect(basicNomineeDraftErrors(basic({ isMember: true, membershipId: "1001", memberNotFound: true, name: "" })).name).toBeTruthy()
+  })
+
+  it("checks the phone only when given", () => {
+    expect(basicNomineeDraftErrors(basic({ phone: "98765" })).phone).toBe("Phone number must be 10 digits.")
+    expect(basicNomineeDraftErrors(basic({ phone: "9876543210" })).phone).toBeUndefined()
+  })
+
+  it("percentage: > 0, at most 100, and within what is left", () => {
+    expect(basicNomineeDraftErrors(basic({ percentage: "0" })).percentage).toMatch(/greater than 0/)
+    expect(basicNomineeDraftErrors(basic({ percentage: "100.01" })).percentage).toMatch(/more than 100/)
+    expect(basicNomineeDraftErrors(basic({ percentage: "40.01" }), { existingTotal: 60 }).percentage).toBe("Only 40% is left to allocate.")
+    expect(basicNomineeDraftErrors(basic({ percentage: "40" }), { existingTotal: 60 })).toEqual({})
   })
 })

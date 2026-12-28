@@ -2,7 +2,7 @@
 
 import { popup } from "@/lib/popup"
 import { formatDate as formatDisplayDate } from "@/lib/date-format"
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Checkbox } from "@/components/ui/checkbox"
+import { Switch } from "@/components/ui/switch"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,10 +23,24 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Textarea } from "@/components/ui/textarea"
-import { ArrowLeft, Search, Loader2, CreditCard, Banknote, Calendar, ArrowDownRight, ArrowUpRight, Edit3, Save, X, CheckCircle2, History, Plus, Minus, UserPlus, Trash2, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react"
+import { ArrowLeft, Search, Loader2, CreditCard, Banknote, Calendar, ArrowDownRight, ArrowUpRight, Edit3, Save, X, CheckCircle2, History, Plus, Minus, UserPlus, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
-import { isValidNomineePhone, normaliseNomineePhone } from "@/lib/savings-nominees"
+import { AccountSummaryCard } from "@/components/account-summary-card"
+import { SavingsTransactionsTable, type SavingsTxnRow } from "@/components/savings-transactions-table"
+import { NomineeEditor, nomineeTotals, MAX_NOMINEES, type NomineeEntry } from "@/components/nominee-editor"
+import { duplicateNomineeError, type NomineeRecord } from "@/lib/member-nominee-history"
+import { useCustomerAgeRules } from "@/hooks/useCustomerAgeRules"
+import { MemberLookupDialog, type MemberLookupResult } from "@/components/lookups/member-lookup"
+import {
+  SAVINGS_OPERATION_TYPES,
+  SECONDARY_HOLDER_SAME_AS_HOLDER_MESSAGE,
+  needsSecondaryHolder,
+  resolveSecondaryHolder,
+  savingsOperationTypeLabel,
+} from "@/lib/savings-operation-types"
+import { codeLabel, hasSavingsBalance, isClosedSavingsStatus, savingsCloseError } from "@/lib/savings-account-view"
+import { NOMINEE_SAME_PHONE_WARNING, nomineeSharesMemberPhone } from "@/lib/savings-nominees"
 import { formatCurrency as formatINR, type Numeric } from "@/lib/number-format"
 
 type AccountDetails = {
@@ -75,25 +89,14 @@ type AccountDetails = {
   join_date: string
 }
 
-const OPERATION_TYPES = [
-  { value: "SINGLE", label: "Single" },
-  { value: "EITHER_SURVIVOR", label: "Either or Survivor" },
-  { value: "JOINT_HOLDER", label: "Joint holder" },
-  { value: "FORMER_SURVIVOR", label: "Former or Survivor" },
-  { value: "LATTER_SURVIVOR", label: "Latter or Survivor" },
-]
-
-type Transaction = {
-  id: string
-  account_number: string
-  transaction_type: string
-  amount: number
-  balance_after: number
-  description: string
-  reference_number: string | null
-  performed_by: string
-  transaction_date: string
-  created_at: string
+// Secondary holder shown / chosen in Modify (from the member lookup, or the account's saved one)
+type SecondaryHolder = {
+  membership_no: string
+  full_name: string
+  father_name?: string | null
+  date_of_birth?: string | null
+  mobile_no?: string | null
+  status?: string | null
 }
 
 type Nominee = {
@@ -110,8 +113,22 @@ type Nominee = {
   percentage?: number | null
 }
 
-const NOMINEE_RELATIONS = ["Father", "Mother", "Spouse", "Son", "Daughter", "Brother", "Sister", "Other"]
-const MAX_NOMINEES = 4
+// Saved nominee (GET ?for_edit=1) → entry of the shared nominee editor
+const toNomineeEntries = (rows: NomineeRecord[]): NomineeEntry[] =>
+  rows.map((n) => ({
+    id: n.id,
+    name: n.name,
+    relation: n.relation,
+    is_member: n.is_member,
+    membership_id: n.member_id,
+    dob: n.dob,
+    gender: n.gender,
+    age: n.age,
+    address: n.address,
+    phone: n.phone,
+    percentage: n.percentage,
+    guardian_name: n.guardian_name,
+  }))
 
 export default function ViewModifyAccountPage() {
   const router = useRouter()
@@ -132,17 +149,27 @@ export default function ViewModifyAccountPage() {
     member_type: account.member_type || "---",
   } : undefined)
   const [searchError, setSearchError] = useState("")
+  // The search box folds away while an account is open; this opens it again
+  const [searchExpanded, setSearchExpanded] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [editStatus, setEditStatus] = useState("")
   const [editRefNo, setEditRefNo] = useState("")
   const [editChequeRequired, setEditChequeRequired] = useState(false)
   const [editOperationType, setEditOperationType] = useState("SINGLE")
+  // Secondary holder (every operation type except Single)
+  const [editSecondaryNo, setEditSecondaryNo] = useState("")
+  const [editSecondary, setEditSecondary] = useState<SecondaryHolder | null>(null)
+  const [secondaryError, setSecondaryError] = useState("")
+  const [isSecondarySearching, setIsSecondarySearching] = useState(false)
+  const [secondarySearchOpen, setSecondarySearchOpen] = useState(false)
+  // Bumped on every lookup / typed change, so a slower earlier lookup can't fill in the wrong member
+  const secondaryLookupSeq = useRef(0)
   const [isSaving, setIsSaving] = useState(false)
   const [successOpen, setSuccessOpen] = useState(false)
   const [successMessage, setSuccessMessage] = useState("")
 
   // Transaction state
-  const [transactions, setTransactions] = useState<Transaction[]>([])
+  const [transactions, setTransactions] = useState<SavingsTxnRow[]>([])
   const [isLoadingTxns, setIsLoadingTxns] = useState(false)
   const [txnType, setTxnType] = useState<"deposit" | "withdrawal">((txnTypeFromParams as "deposit" | "withdrawal") || "deposit")
   const [txnAmount, setTxnAmount] = useState("")
@@ -155,12 +182,15 @@ export default function ViewModifyAccountPage() {
   const [nominees, setNominees] = useState<Nominee[]>([])
   const [isLoadingNominees, setIsLoadingNominees] = useState(false)
   const [isEditingNominees, setIsEditingNominees] = useState(false)
-  const [editNomineeList, setEditNomineeList] = useState<Nominee[]>([])
-  const [draftNomineeName, setDraftNomineeName] = useState("")
-  const [draftNomineePhone, setDraftNomineePhone] = useState("")
-  const [draftNomineeRelation, setDraftNomineeRelation] = useState("")
+  // Modify Nominees: the shared nominee editor (same form and rules as Edit Member → Nominees)
+  const [editNominees, setEditNominees] = useState<NomineeEntry[]>([])
+  const [editNomineesBaseline, setEditNomineesBaseline] = useState("[]")
+  const [isLoadingEditNominees, setIsLoadingEditNominees] = useState(false)
+  const [nomineeDraftOpen, setNomineeDraftOpen] = useState(false)
   const [isSavingNominees, setIsSavingNominees] = useState(false)
   const [nomineeError, setNomineeError] = useState("")
+  // Business date, for nominee ages
+  const { businessDate } = useCustomerAgeRules()
 
   // Search Savings Account state
   type SearchFields = {
@@ -213,16 +243,18 @@ export default function ViewModifyAccountPage() {
     setSearchError("")
     setAccount(null)
     setIsEditing(false)
+    setIsEditingNominees(false)
+    setNomineeError("")
 
     try {
       const res = await fetch(`/api/savings/account-details?account_number=${encodeURIComponent(accNo)}`, {
         credentials: "include",
       })
       const data = await res.json()
-      console.log("account details ",data)
 
       if (res.ok && data.account) {
         setAccount(data.account)
+        setSearchExpanded(false)
         setEditStatus(data.account.account_status)
         setEditRefNo(data.account.ref_no || "")
         setEditChequeRequired(!!data.account.is_cheque_required)
@@ -239,8 +271,130 @@ export default function ViewModifyAccountPage() {
     }
   }
 
-  const handleSave = async () => {
+  // The account's saved secondary holder, as the starting point of Modify
+  const savedSecondaryOf = (a: AccountDetails): SecondaryHolder | null =>
+    needsSecondaryHolder(a.operation_type) && a.secondary_membership_no
+      ? {
+          membership_no: String(a.secondary_membership_no),
+          full_name: a.secondary_holder_name || "",
+          mobile_no: a.secondary_holder_mobile ?? null,
+        }
+      : null
+
+  const resetSecondaryEdit = (a: AccountDetails | null) => {
+    const saved = a ? savedSecondaryOf(a) : null
+    setEditSecondary(saved)
+    setEditSecondaryNo(saved?.membership_no ?? "")
+    setSecondaryError("")
+  }
+
+  const handleStartEdit = () => {
     if (!account) return
+    setEditStatus(account.account_status)
+    setEditRefNo(account.ref_no || "")
+    setEditChequeRequired(!!account.is_cheque_required)
+    setEditOperationType(account.operation_type || "SINGLE")
+    resetSecondaryEdit(account)
+    setIsEditing(true)
+    const saved = savedSecondaryOf(account)
+    if (saved) loadSecondaryHolder(saved.membership_no, true)
+  }
+
+  const handleCancelEdit = () => {
+    if (!account) return
+    setIsEditing(false)
+    setEditStatus(account.account_status)
+    setEditRefNo(account.ref_no || "")
+    setEditChequeRequired(!!account.is_cheque_required)
+    setEditOperationType(account.operation_type || "SINGLE")
+    resetSecondaryEdit(account)
+  }
+
+  // Single → no secondary holder (hidden and cleared). Single → joint type: a new secondary
+  // holder must be chosen. Between joint types the chosen holder is kept.
+  const handleOperationTypeChange = (value: string) => {
+    setEditOperationType(value)
+    setSecondaryError("")
+    if (!needsSecondaryHolder(value)) {
+      secondaryLookupSeq.current++
+      setIsSecondarySearching(false)
+      setEditSecondary(null)
+      setEditSecondaryNo("")
+    }
+  }
+
+  // Look up the secondary holder by membership number (active member of this branch)
+  // quiet: filling in the saved holder's details — keep what is shown if the lookup finds nothing
+  const loadSecondaryHolder = async (memberNo: string, quiet = false) => {
+    const no = memberNo.trim()
+    if (!no || !account) return
+    const seq = ++secondaryLookupSeq.current
+    setEditSecondaryNo(no)
+    if (!quiet) setEditSecondary(null)
+    setSecondaryError("")
+    if (String(account.membership_no) === no) {
+      setSecondaryError(SECONDARY_HOLDER_SAME_AS_HOLDER_MESSAGE)
+      return
+    }
+    setIsSecondarySearching(true)
+    try {
+      const res = await fetch("/api/savings/member-lookup", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ membership_no: no }),
+      })
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      if (seq !== secondaryLookupSeq.current) return
+      if (res.ok && data.found && data.member) {
+        setEditSecondary({
+          membership_no: String(data.member.membership_no),
+          full_name: data.member.full_name || "",
+          father_name: data.member.father_name ?? null,
+          date_of_birth: data.member.date_of_birth ?? null,
+          mobile_no: data.member.mobile_no ?? null,
+          status: data.member.status ?? null,
+        })
+      } else if (!quiet) {
+        setSecondaryError("No active member found with this membership number.")
+      }
+    } catch {
+      if (!quiet && seq === secondaryLookupSeq.current) setSecondaryError("Failed to search member. Please try again.")
+    } finally {
+      if (seq === secondaryLookupSeq.current) setIsSecondarySearching(false)
+    }
+  }
+
+  // Select in the common Search Member popup = same lookup as typing the number
+  const handleSelectSecondary = (member: MemberLookupResult) => {
+    setSecondarySearchOpen(false)
+    loadSecondaryHolder(String(member.membership_no))
+  }
+
+  const handleSave = async () => {
+    if (!account || isSaving) return
+
+    // The server checks this again against the balance at that moment
+    const closeError = savingsCloseError(account.account_status, editStatus, account)
+    if (closeError) {
+      popup.error(closeError)
+      return
+    }
+
+    // Secondary holder: required for every operation type except Single
+    const secondaryCheck = resolveSecondaryHolder({
+      operationType: editOperationType,
+      holderMembershipNo: account.membership_no,
+      secondaryMembershipNo: editSecondary?.membership_no ?? null,
+    })
+    if (!secondaryCheck.ok) {
+      setSecondaryError(secondaryCheck.error)
+      return
+    }
 
     setIsSaving(true)
     try {
@@ -254,11 +408,22 @@ export default function ViewModifyAccountPage() {
           ref_no: editRefNo,
           is_cheque_required: editChequeRequired,
           operation_type: editOperationType,
+          secondary_membership_no: secondaryCheck.secondaryNo,
         }),
       })
 
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error)
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        if (data.code === "SECONDARY_HOLDER_INVALID") {
+          setSecondaryError(data.error || "Please select a Secondary Holder.")
+          return
+        }
+        throw new Error(data.error || "Failed to update account")
+      }
 
       setAccount({
         ...account,
@@ -266,10 +431,10 @@ export default function ViewModifyAccountPage() {
         ref_no: editRefNo,
         is_cheque_required: editChequeRequired,
         operation_type: editOperationType,
-        // a Single account has no secondary holder (cleared by the API too)
-        ...(editOperationType === "SINGLE"
-          ? { secondary_membership_no: null, secondary_holder_name: null, secondary_holder_mobile: null }
-          : {}),
+        // Secondary holder as saved (none for Single)
+        secondary_membership_no: data.account?.secondary_membership_no ?? secondaryCheck.secondaryNo,
+        secondary_holder_name: data.account?.secondary_holder_name ?? editSecondary?.full_name ?? null,
+        secondary_holder_mobile: data.account?.secondary_holder_mobile ?? editSecondary?.mobile_no ?? null,
       })
       setIsEditing(false)
       setSuccessMessage(`The account ${account.account_number} has been updated successfully.`)
@@ -288,7 +453,6 @@ export default function ViewModifyAccountPage() {
         credentials: "include",
       })
       const data = await res.json()
-      console.log("account transaction data",data)
       if (res.ok) {
         setTransactions(data.transactions || [])
       }
@@ -330,84 +494,107 @@ export default function ViewModifyAccountPage() {
     }
   }
 
-  const handleEditNomineesStart = () => {
-    setEditNomineeList(nominees.map((n) => ({ ...n })))
-    setDraftNomineeName("")
-    setDraftNomineePhone("")
-    setDraftNomineeRelation("")
+  // Modify: load the account's nominees with their ids (so edits are recorded in the history)
+  const handleEditNomineesStart = async () => {
+    if (!account) return
     setNomineeError("")
-    setIsEditingNominees(true)
+    setIsLoadingEditNominees(true)
+    try {
+      const qs = new URLSearchParams({ account_number: account.account_number, for_edit: "1" })
+      const res = await fetch(`/api/savings/nominees?${qs}`, { credentials: "include" })
+      if (res.status === 401) {
+        router.push("/login")
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) throw new Error(data.error || "Failed to load nominees.")
+      const entries = toNomineeEntries(data.nominees || [])
+      setEditNominees(entries)
+      setEditNomineesBaseline(JSON.stringify(entries))
+      setNomineeDraftOpen(false)
+      setIsEditingNominees(true)
+    } catch (e: unknown) {
+      popup.error(e instanceof Error ? e.message : "Failed to load nominees.")
+    } finally {
+      setIsLoadingEditNominees(false)
+    }
   }
 
-  const handleCancelNomineesEdit = () => {
+  const nomineesDirty = isEditingNominees && JSON.stringify(editNominees) !== editNomineesBaseline
+  const editNomineeTotals = nomineeTotals(editNominees)
+  const nomineeSaveBlocker = nomineeDraftOpen
+    ? "Click Add Nominee / Update Nominee to add what you entered, or clear the form."
+    : !editNomineeTotals.ok
+      ? `Nominee shares total ${editNomineeTotals.total}%. They must add up to exactly 100%.`
+      : duplicateNomineeError(editNominees) || ""
+
+  const handleCancelNomineesEdit = async () => {
+    if (nomineesDirty || nomineeDraftOpen) {
+      const discard = await popup.confirm({
+        title: "Discard Nominee Changes",
+        message: "Discard the nominee changes you have not saved?",
+        confirmText: "Discard",
+        cancelText: "Keep Editing",
+        destructive: true,
+      })
+      if (!discard) return
+    }
     setIsEditingNominees(false)
+    setEditNominees([])
+    setEditNomineesBaseline("[]")
+    setNomineeDraftOpen(false)
     setNomineeError("")
-    setDraftNomineeName("")
-    setDraftNomineePhone("")
-    setDraftNomineeRelation("")
-  }
-
-  // New nominee's phone (optional): 10 digits when given
-  const draftNomineePhoneValue = normaliseNomineePhone(draftNomineePhone)
-  const draftNomineePhoneError =
-    draftNomineePhoneValue && !isValidNomineePhone(draftNomineePhoneValue) ? "Phone number must be 10 digits." : ""
-
-  const handleAddDraftNominee = () => {
-    if (!draftNomineeName.trim() || !draftNomineeRelation || draftNomineePhoneError) return
-    if (editNomineeList.length >= MAX_NOMINEES) return
-    setEditNomineeList((prev) => [
-      ...prev,
-      { name: draftNomineeName.trim(), relation: draftNomineeRelation, phone: normaliseNomineePhone(draftNomineePhone) || null },
-    ])
-    setDraftNomineeName("")
-    setDraftNomineePhone("")
-    setDraftNomineeRelation("")
-  }
-
-  // Phone of a nominee already in the edit list (editable for every nominee)
-  const handleEditNomineePhone = (idx: number, value: string) => {
-    setEditNomineeList((prev) => prev.map((n, i) => (i === idx ? { ...n, phone: value } : n)))
-  }
-
-  const handleRemoveDraftNominee = (idx: number) => {
-    setEditNomineeList((prev) => prev.filter((_, i) => i !== idx))
   }
 
   const handleSaveNominees = async () => {
-    if (!account) return
-
-    const listToSave = editNomineeList.map((n) => ({ ...n, phone: normaliseNomineePhone(n.phone) || null }))
-    const badPhone = listToSave.findIndex((n) => n.phone && !isValidNomineePhone(n.phone))
-    if (badPhone >= 0) {
-      setNomineeError(`Nominee ${badPhone + 1}: phone number must be 10 digits.`)
+    if (!account || !nomineesDirty || isSavingNominees) return
+    if (nomineeSaveBlocker) {
+      setNomineeError(nomineeSaveBlocker)
       return
     }
-
-    setIsSavingNominees(true)
     setNomineeError("")
-    try {
-      const res = await fetch("/api/savings/nominees", {
-        method: "PUT",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          account_number: account.account_number,
-          nominees: listToSave,
-        }),
-      })
-
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error)
-
-      setNominees(listToSave)
-      setIsEditingNominees(false)
-      setSuccessMessage(`Nominee details for account ${account.account_number} have been updated successfully.`)
-      setSuccessOpen(true)
-    } catch (e: any) {
-      setNomineeError(e.message || "Failed to update nominee details. Please try again.")
-    } finally {
-      setIsSavingNominees(false)
-    }
+    const accNo = account.account_number
+    await popup.confirm({
+      title: "Save Nominees",
+      message:
+        editNominees.length === 0
+          ? `Remove all nominees of account ${accNo}?`
+          : `Save ${editNominees.length} nominee${editNominees.length !== 1 ? "s" : ""} (total ${editNomineeTotals.total}%) for account ${accNo}?`,
+      confirmText: "Save",
+      destructive: editNominees.length === 0,
+      onConfirm: async () => {
+        setIsSavingNominees(true)
+        try {
+          const res = await fetch("/api/savings/nominees", {
+            method: "PUT",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ account_number: accNo, nominees: editNominees }),
+          })
+          if (res.status === 401) {
+            router.push("/login")
+            return
+          }
+          const data = await res.json().catch(() => ({}))
+          if (!res.ok || !data.success) {
+            setNomineeError(data.error || "Failed to update nominee details.")
+            return
+          }
+          setIsEditingNominees(false)
+          setEditNominees([])
+          setEditNomineesBaseline("[]")
+          fetchNominees(accNo)
+          setSuccessMessage(data.changed > 0
+            ? `Nominee details for account ${accNo} have been updated successfully.`
+            : `No changes to the nominee details of account ${accNo} were made.`)
+          setSuccessOpen(true)
+        } catch {
+          setNomineeError("Failed to update nominee details. Please try again.")
+        } finally {
+          setIsSavingNominees(false)
+        }
+      },
+    })
   }
 
   const handleSubmitTransaction = async () => {
@@ -503,6 +690,10 @@ export default function ViewModifyAccountPage() {
     }
   }
 
+  // Closed can't be chosen while the account has a balance
+  const closeBlocked = !!account && !isClosedSavingsStatus(account.account_status) && hasSavingsBalance(account)
+  const showSearch = !account || searchExpanded
+
   const totalPages = Math.max(1, Math.ceil(searchResults.length / pageSize))
   const paginatedResults = searchResults.slice((page - 1) * pageSize, page * pageSize)
 
@@ -561,13 +752,27 @@ export default function ViewModifyAccountPage() {
 
             {/* Search Card */}
             <Card className="mb-6">
-              <CardHeader className="">
+              <CardHeader className="flex flex-row items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2 text-base">
                   <Search className="h-4 w-4" />
                   Search Savings Account
                 </CardTitle>
+                {account && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSearchExpanded((open) => !open)}
+                    aria-expanded={showSearch}
+                    aria-controls="savings-account-search"
+                    className="hover:bg-muted hover:text-foreground"
+                  >
+                    {showSearch ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                    {showSearch ? "Hide Search" : "Search Another Account"}
+                  </Button>
+                )}
               </CardHeader>
-              <CardContent>
+              <CardContent id="savings-account-search" hidden={!showSearch}>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-4 lg:grid-cols-8">
                   <div className="space-y-1.5">
                     <Label className="text-xs font-medium text-muted-foreground">Account Number</Label>
@@ -652,7 +857,7 @@ export default function ViewModifyAccountPage() {
             {/* Account Details */}
             {account && (
               <div className="space-y-4">
-                <Button variant="outline" size="sm" onClick={handleBackToResults} className="gap-2 bg-transparent">
+                <Button variant="outline" size="sm" onClick={handleBackToResults} className="gap-2 bg-transparent hover:bg-muted hover:text-foreground">
                   <ArrowLeft className="h-3.5 w-3.5" />
                   Back to results
                 </Button>
@@ -674,10 +879,10 @@ export default function ViewModifyAccountPage() {
                         <CardHeader className="flex flex-row items-center justify-between">
                           <div>
                             <CardTitle className="text-lg">Account Information</CardTitle>
-                            <CardDescription>Core account details and balances</CardDescription>
+                            <CardDescription>Core account details</CardDescription>
                           </div>
                           {!isEditing ? (
-                            <Button variant="outline" size="sm" onClick={() => setIsEditing(true)} className="bg-transparent">
+                            <Button variant="outline" size="sm" onClick={handleStartEdit} className="bg-transparent">
                               <Edit3 className="mr-2 h-4 w-4" />
                               Modify
                             </Button>
@@ -686,13 +891,8 @@ export default function ViewModifyAccountPage() {
                               <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => {
-                                  setIsEditing(false)
-                                  setEditStatus(account.account_status)
-                                  setEditRefNo(account.ref_no || "")
-                                  setEditChequeRequired(!!account.is_cheque_required)
-                                  setEditOperationType(account.operation_type || "SINGLE")
-                                }}
+                                onClick={handleCancelEdit}
+                                disabled={isSaving}
                                 className="bg-transparent"
                               >
                                 <X className="mr-2 h-4 w-4" />
@@ -707,44 +907,36 @@ export default function ViewModifyAccountPage() {
                         </CardHeader>
                         <CardContent>
                           <div className="grid gap-6">
-                            <div className="grid grid-cols-2 gap-x-8 gap-y-5">
-                              <div>
-                                <Label className="text-xs text-muted-foreground">Account Number</Label>
-                                <p className="mt-1 font-mono text-sm font-semibold">{account.account_number}</p>
-                              </div>
-                              <div>
-                                <Label className="text-xs text-muted-foreground">Membership Number</Label>
-                                <p className="mt-1 font-mono text-sm font-semibold">{account.membership_no}</p>
-                              </div>
+                            <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2 xl:grid-cols-3">
                               <div>
                                 <Label className="text-xs text-muted-foreground">Opening Date</Label>
                                 <p className="mt-1 text-sm font-medium">{formatDate(account.opening_date)}</p>
                               </div>
-                              <div>
-                                <Label className="text-xs text-muted-foreground">Account Status</Label>
-                                {isEditing ? (
+                              {/* The current status is shown in the Account Summary card */}
+                              {isEditing && (
+                                <div>
+                                  <Label htmlFor="edit-account-status" className="text-xs text-muted-foreground">Account Status</Label>
                                   <Select value={editStatus} onValueChange={setEditStatus}>
-                                    <SelectTrigger className="mt-1 h-8 w-50">
+                                    <SelectTrigger id="edit-account-status" className="mt-1 h-8 w-full">
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
                                       <SelectItem value="Active">Active</SelectItem>
-                                      <SelectItem value="Active">Inactive</SelectItem>
+                                      <SelectItem value="Inactive">Inactive</SelectItem>
                                       <SelectItem value="Dormant">Dormant</SelectItem>
-                                      <SelectItem value="Frozen">Suspended</SelectItem>
+                                      <SelectItem value="Suspended">Suspended</SelectItem>
                                       <SelectItem value="Frozen">Frozen</SelectItem>
-                                      <SelectItem value="Closed">Closed</SelectItem>
-                                      <SelectItem value="Closed">Deceased</SelectItem>
+                                      <SelectItem value="Closed" disabled={closeBlocked}>Closed</SelectItem>
+                                      <SelectItem value="Deceased" disabled={closeBlocked}>Deceased</SelectItem>
                                     </SelectContent>
                                   </Select>
-                                ) : (
-                                  <div className="mt-1">
-                                    <Badge className={getStatusColor(account.account_status)}>
-                                      {account.account_status}
-                                    </Badge>
-                                  </div>
-                                )}
-                              </div>
+                                  {closeBlocked && (
+                                    <p className="mt-1 text-xs text-muted-foreground">
+                                      Closed is not available while the account has a balance.
+                                    </p>
+                                  )}
+                                </div>
+                              )}
                               <div>
                                 <Label className="text-xs text-muted-foreground">Interest Rate</Label>
                                 <p className="mt-1 text-sm font-semibold text-teal-600">{account.interest_rate}% p.a.</p>
@@ -756,12 +948,12 @@ export default function ViewModifyAccountPage() {
                               <div>
                                 <Label className="text-xs text-muted-foreground">Operation Type</Label>
                                 {isEditing ? (
-                                  <Select value={editOperationType} onValueChange={setEditOperationType}>
-                                    <SelectTrigger className="mt-1 h-8 w-50">
+                                  <Select value={editOperationType} onValueChange={handleOperationTypeChange}>
+                                    <SelectTrigger id="edit-operation-type" aria-label="Operation Type" className="mt-1 h-8 w-full">
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
-                                      {OPERATION_TYPES.map((op) => (
+                                      {SAVINGS_OPERATION_TYPES.map((op) => (
                                         <SelectItem key={op.value} value={op.value}>
                                           {op.label}
                                         </SelectItem>
@@ -770,11 +962,101 @@ export default function ViewModifyAccountPage() {
                                   </Select>
                                 ) : (
                                   <p className="mt-1 text-sm font-medium">
-                                    {OPERATION_TYPES.find((op) => op.value === account.operation_type)?.label || account.operation_type || "---"}
+                                    {savingsOperationTypeLabel(account.operation_type)}
                                   </p>
                                 )}
                               </div>
-                              {account.operation_type !== "SINGLE" && account.secondary_membership_no && (
+                              {isEditing && needsSecondaryHolder(editOperationType) && (
+                                <div className="col-span-full space-y-3 rounded-lg border-2 border-dashed border-teal-500/60 p-4">
+                                  <Label htmlFor="edit-secondary-holder" className="text-sm font-semibold text-foreground">
+                                    Secondary Holder <span className="text-red-600" aria-hidden="true">*</span>
+                                  </Label>
+                                  <div className="flex gap-2">
+                                    <div className="relative min-w-0 flex-1">
+                                      <Input
+                                        id="edit-secondary-holder"
+                                        placeholder="Enter secondary holder's membership number"
+                                        value={editSecondaryNo}
+                                        onChange={(e) => {
+                                          secondaryLookupSeq.current++
+                                          setEditSecondaryNo(e.target.value)
+                                          setEditSecondary(null)
+                                          setSecondaryError("")
+                                          setIsSecondarySearching(false)
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter") {
+                                            e.preventDefault()
+                                            loadSecondaryHolder(editSecondaryNo)
+                                          }
+                                        }}
+                                        onBlur={() => {
+                                          // Typed a number and left the field: look it up (once)
+                                          if (editSecondaryNo.trim() && !editSecondary && !isSecondarySearching && !secondaryError) {
+                                            loadSecondaryHolder(editSecondaryNo)
+                                          }
+                                        }}
+                                        autoComplete="off"
+                                        inputMode="numeric"
+                                        disabled={isSaving}
+                                        className="pr-9"
+                                        aria-required="true"
+                                        aria-invalid={!!secondaryError}
+                                        aria-describedby="edit-secondary-holder-error"
+                                      />
+                                      {isSecondarySearching && (
+                                        <Loader2
+                                          className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground"
+                                          aria-label="Looking up member"
+                                        />
+                                      )}
+                                    </div>
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      className="shrink-0"
+                                      disabled={isSaving}
+                                      onMouseDown={(e) => e.preventDefault()}
+                                      onClick={() => setSecondarySearchOpen(true)}
+                                    >
+                                      Find Member
+                                    </Button>
+                                  </div>
+                                  {secondaryError && (
+                                    <p id="edit-secondary-holder-error" className="text-sm text-red-600" role="alert">
+                                      {secondaryError}
+                                    </p>
+                                  )}
+                                  {editSecondary && (
+                                    <div className="flex items-start gap-4 rounded-lg border border-teal-200 bg-teal-50/40 p-3 text-sm dark:border-teal-800 dark:bg-teal-950/20">
+                                      <dl className="grid flex-1 grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2">
+                                        <div>
+                                          <dt className="inline text-muted-foreground">Name: </dt>
+                                          <dd className="inline font-medium">{editSecondary.full_name || "---"}</dd>
+                                        </div>
+                                        <div>
+                                          <dt className="inline text-muted-foreground">Father&apos;s Name: </dt>
+                                          <dd className="inline font-medium">{editSecondary.father_name || "---"}</dd>
+                                        </div>
+                                        <div>
+                                          <dt className="inline text-muted-foreground">Membership No: </dt>
+                                          <dd className="inline font-mono font-medium">{editSecondary.membership_no}</dd>
+                                        </div>
+                                        <div>
+                                          <dt className="inline text-muted-foreground">Date of Birth: </dt>
+                                          <dd className="inline font-medium">{editSecondary.date_of_birth ? formatDate(editSecondary.date_of_birth) : "---"}</dd>
+                                        </div>
+                                      </dl>
+                                      {editSecondary.status && (
+                                        <Badge variant="outline" className="shrink-0 border-teal-300 text-xs uppercase text-teal-700">
+                                          {editSecondary.status}
+                                        </Badge>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              {!isEditing && account.operation_type !== "SINGLE" && account.secondary_membership_no && (
                                 <div>
                                   <Label className="text-xs text-muted-foreground">Secondary Holder</Label>
                                   <p className="mt-1 text-sm font-medium">
@@ -793,7 +1075,7 @@ export default function ViewModifyAccountPage() {
                                     value={editRefNo}
                                     onChange={(e) => setEditRefNo(e.target.value)}
                                     placeholder="Enter ledger folio no."
-                                    className="mt-1 h-8 w-50"
+                                    className="mt-1 h-8 w-full"
                                   />
                                 ) : (
                                   <p className="mt-1 font-mono text-sm font-medium">{account.ref_no || "---"}</p>
@@ -803,10 +1085,12 @@ export default function ViewModifyAccountPage() {
                                 <Label className="text-xs text-muted-foreground">Cheque Required</Label>
                                 {isEditing ? (
                                   <div className="mt-1 flex h-8 items-center gap-2">
-                                    <Checkbox
+                                    <Switch
                                       id="edit-cheque-required"
+                                      aria-label="Cheque Required"
                                       checked={editChequeRequired}
-                                      onCheckedChange={(checked) => setEditChequeRequired(checked === true)}
+                                      onCheckedChange={setEditChequeRequired}
+                                      disabled={isSaving}
                                     />
                                     <Label htmlFor="edit-cheque-required" className="text-sm font-normal cursor-pointer">
                                       {editChequeRequired ? "Yes" : "No"}
@@ -819,25 +1103,6 @@ export default function ViewModifyAccountPage() {
                                     </Badge>
                                   </div>
                                 )}
-                              </div>
-                            </div>
-
-                            {/* Balances */}
-                            <div className="rounded-lg border bg-muted/30 p-4">
-                              <h4 className="mb-3 text-sm font-semibold text-foreground">Balance Summary</h4>
-                              <div className="grid grid-cols-3 gap-4">
-                                <div className="rounded-md border bg-background p-3 text-center">
-                                  <p className="text-xs text-muted-foreground">Available Balance</p>
-                                  <p className="mt-1 text-lg font-bold text-foreground">{formatCurrency(account.available_balance)}</p>
-                                </div>
-                                <div className="rounded-md border bg-background p-3 text-center">
-                                  <p className="text-xs text-muted-foreground">Clear Balance</p>
-                                  <p className="mt-1 text-lg font-bold text-foreground">{formatCurrency(account.clear_balance)}</p>
-                                </div>
-                                <div className="rounded-md border bg-background p-3 text-center">
-                                  <p className="text-xs text-muted-foreground">Unclear Balance</p>
-                                  <p className="mt-1 text-lg font-bold text-foreground">{formatCurrency(account.unclear_balance)}</p>
-                                </div>
                               </div>
                             </div>
 
@@ -975,60 +1240,7 @@ export default function ViewModifyAccountPage() {
                               <p className="mt-3 text-sm text-muted-foreground">No transactions found for this account.</p>
                             </div>
                           ) : (
-                            <div className="overflow-x-auto">
-                              <Table>
-                                <TableHeader>
-                                  <TableRow>
-                                    <TableHead>Date</TableHead>
-                                    <TableHead>Type</TableHead>
-                                    <TableHead>Description</TableHead>
-                                    <TableHead className="text-right">Amount</TableHead>
-                                    <TableHead className="text-right">Balance</TableHead>
-                                    <TableHead>By</TableHead>
-                                  </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                  {transactions.map((txn) => (
-                                    <TableRow key={txn.id}>
-                                      <TableCell className="whitespace-nowrap text-sm">
-                                        {formatDate(txn.transaction_date)}
-                                      </TableCell>
-                                      <TableCell>
-                                        <Badge
-                                          className={
-                                            txn.transaction_type === "DEPOSIT"
-                                              ? "bg-teal-100 text-teal-700"
-                                              : txn.transaction_type === "withdrawal"
-                                                ? "bg-orange-100 text-orange-700"
-                                                : "bg-blue-100 text-blue-700"
-                                          }
-                                        >
-                                          {txn.transaction_type === "DEPOSIT" ? (
-                                            <ArrowDownRight className="mr-1 h-3 w-3" />
-                                          ) : (
-                                            <ArrowUpRight className="mr-1 h-3 w-3" />
-                                          )}
-                                          {txn.transaction_type}
-                                        </Badge>
-                                      </TableCell>
-                                      <TableCell className="max-w-[200px] truncate text-sm">
-                                        {txn.description || "---"}
-                                      </TableCell>
-                                      <TableCell className="text-right font-semibold">
-                                        <span className={txn.transaction_type === "DEPOSIT" ? "text-teal-600" : "text-orange-600"}>
-                                          {txn.transaction_type === "DEPOSIT" ? "+" : "-"}
-                                          {formatCurrency(txn.credit_amount || txn.debit_amount)}
-                                        </span>
-                                      </TableCell>
-                                      <TableCell className="text-right font-mono text-sm">
-                                        {formatCurrency(txn.running_balance)}
-                                      </TableCell>
-                                      <TableCell className="text-sm text-muted-foreground">{txn.performed_by}</TableCell>
-                                    </TableRow>
-                                  ))}
-                                </TableBody>
-                              </Table>
-                            </div>
+                            <SavingsTransactionsTable transactions={transactions} showBy />
                           )}
                         </CardContent>
                       </Card>
@@ -1115,17 +1327,33 @@ export default function ViewModifyAccountPage() {
                             <CardDescription>Nominees registered against this account (up to {MAX_NOMINEES})</CardDescription>
                           </div>
                           {!isEditingNominees ? (
-                            <Button variant="outline" size="sm" onClick={handleEditNomineesStart} className="bg-transparent">
-                              <Edit3 className="mr-2 h-4 w-4" />
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={handleEditNomineesStart}
+                              disabled={isLoadingEditNominees || isLoadingNominees}
+                              className="bg-transparent"
+                            >
+                              {isLoadingEditNominees ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Edit3 className="mr-2 h-4 w-4" />}
                               Modify
                             </Button>
                           ) : (
-                            <div className="flex gap-2">
-                              <Button variant="outline" size="sm" onClick={handleCancelNomineesEdit} className="bg-transparent">
+                            <div className="flex items-center gap-2">
+                              {nomineesDirty && (
+                                <Badge variant="outline" className="border-amber-300 bg-amber-50 text-[10px] text-amber-700">
+                                  Unsaved nominee changes
+                                </Badge>
+                              )}
+                              <Button variant="outline" size="sm" onClick={handleCancelNomineesEdit} disabled={isSavingNominees} className="bg-transparent">
                                 <X className="mr-2 h-4 w-4" />
                                 Cancel
                               </Button>
-                              <Button size="sm" onClick={handleSaveNominees} disabled={isSavingNominees} className="bg-teal-600 hover:bg-teal-700 text-white">
+                              <Button
+                                size="sm"
+                                onClick={handleSaveNominees}
+                                disabled={!nomineesDirty || isSavingNominees || !!nomineeSaveBlocker}
+                                className="bg-teal-600 hover:bg-teal-700 text-white"
+                              >
                                 {isSavingNominees ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                                 Save
                               </Button>
@@ -1150,6 +1378,9 @@ export default function ViewModifyAccountPage() {
                                       <p className="text-xs text-muted-foreground">
                                         {n.relation}{n.phone ? ` · Ph ${n.phone}` : ""}{n.percentage ? ` · ${n.percentage}%` : ""}
                                       </p>
+                                      {nomineeSharesMemberPhone(n.phone, account.mobile_no) && (
+                                        <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{NOMINEE_SAME_PHONE_WARNING}</p>
+                                      )}
                                     </div>
                                   </div>
                                 ))}
@@ -1162,105 +1393,27 @@ export default function ViewModifyAccountPage() {
                             )
                           ) : (
                             <>
-                              {editNomineeList.length > 0 && (
-                                <div className="rounded-lg border divide-y">
-                                  {editNomineeList.map((n, idx) => (
-                                    <div key={idx} className="flex items-center justify-between px-3 py-2">
-                                      <div className="flex items-center gap-3">
-                                        <div className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-100 text-xs font-bold text-teal-700">
-                                          {idx + 1}
-                                        </div>
-                                        <div>
-                                          <p className="text-sm font-medium">{n.name}</p>
-                                          <p className="text-xs text-muted-foreground">{n.relation}{n.percentage ? ` · ${n.percentage}%` : ""}</p>
-                                          <Input
-                                            type="tel"
-                                            inputMode="numeric"
-                                            maxLength={15}
-                                            value={n.phone ?? ""}
-                                            onChange={(e) => handleEditNomineePhone(idx, e.target.value)}
-                                            placeholder="Phone number"
-                                            aria-label={`Nominee ${idx + 1} phone number`}
-                                            className="mt-1 h-7 w-44 text-xs"
-                                          />
-                                        </div>
-                                      </div>
-                                      <Button
-                                        variant="ghost"
-                                        size="icon"
-                                        className="h-7 w-7 text-muted-foreground hover:text-red-500 hover:bg-red-50"
-                                        onClick={() => handleRemoveDraftNominee(idx)}
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </Button>
-                                    </div>
-                                  ))}
-                                </div>
+                              <p className="text-xs text-muted-foreground">
+                                Add, edit or remove nominees, then click Save. Up to {MAX_NOMINEES} nominees; shares must total exactly 100%.
+                              </p>
+                              <NomineeEditor
+                                nominees={editNominees}
+                                onChange={setEditNominees}
+                                asOfDate={businessDate || undefined}
+                                excludeMembershipNo={String(account.membership_no)}
+                                excludeMessage="The account holder cannot be their own nominee."
+                                disabled={isSavingNominees}
+                                showMemberSearch
+                                enrollRules
+                                allowEdit
+                                confirmRemove
+                                memberPhone={account.mobile_no}
+                                onDraftStartedChange={setNomineeDraftOpen}
+                              />
+                              {nomineesDirty && nomineeSaveBlocker && !nomineeError && (
+                                <p className="text-sm text-red-600" role="alert">{nomineeSaveBlocker}</p>
                               )}
-
-                              {editNomineeList.length === 0 && (
-                                <p className="text-sm text-muted-foreground">No nominees added yet.</p>
-                              )}
-
-                              {editNomineeList.length < MAX_NOMINEES && (
-                                <div className="rounded-lg border border-dashed border-teal-200 bg-teal-50/30 p-4 space-y-3">
-                                  <p className="text-xs font-medium text-teal-700 flex items-center gap-1.5">
-                                    <UserPlus className="h-3.5 w-3.5" />
-                                    Add Nominee
-                                  </p>
-                                  <div className="grid grid-cols-2 gap-3">
-                                    <div className="space-y-1.5">
-                                      <Label className="text-xs">Nominee Name</Label>
-                                      <Input
-                                        value={draftNomineeName}
-                                        onChange={(e) => setDraftNomineeName(e.target.value)}
-                                        placeholder="Enter nominee name"
-                                        onKeyDown={(e) => e.key === "Enter" && handleAddDraftNominee()}
-                                      />
-                                    </div>
-                                    <div className="space-y-1.5">
-                                      <Label className="text-xs">Relationship</Label>
-                                      <Select value={draftNomineeRelation} onValueChange={setDraftNomineeRelation}>
-                                        <SelectTrigger>
-                                          <SelectValue placeholder="Select relationship" />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                          {NOMINEE_RELATIONS.map((r) => (
-                                            <SelectItem key={r} value={r}>
-                                              {r}
-                                            </SelectItem>
-                                          ))}
-                                        </SelectContent>
-                                      </Select>
-                                    </div>
-                                    <div className="space-y-1.5">
-                                      <Label className="text-xs">Phone Number</Label>
-                                      <Input
-                                        type="tel"
-                                        inputMode="numeric"
-                                        maxLength={15}
-                                        value={draftNomineePhone}
-                                        onChange={(e) => setDraftNomineePhone(e.target.value)}
-                                        placeholder="Enter 10-digit phone number"
-                                        onKeyDown={(e) => e.key === "Enter" && handleAddDraftNominee()}
-                                      />
-                                      {draftNomineePhoneError && <p className="text-xs text-red-600">{draftNomineePhoneError}</p>}
-                                    </div>
-                                  </div>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={handleAddDraftNominee}
-                                    disabled={!draftNomineeName.trim() || !draftNomineeRelation || !!draftNomineePhoneError}
-                                    className="gap-1.5 bg-white border-teal-300 text-teal-700 hover:bg-teal-50 hover:text-teal-800"
-                                  >
-                                    <UserPlus className="h-3.5 w-3.5" />
-                                    Add Nominee
-                                  </Button>
-                                </div>
-                              )}
-
-                              {nomineeError && <p className="text-sm text-red-500">{nomineeError}</p>}
+                              {nomineeError && <p className="text-sm text-red-500" role="alert">{nomineeError}</p>}
                             </>
                           )}
                         </CardContent>
@@ -1294,7 +1447,7 @@ export default function ViewModifyAccountPage() {
                             </div>
                             <div>
                               <Label className="text-xs text-muted-foreground">Interest Calculation Method</Label>
-                              <p className="mt-1 text-sm font-medium">{account.interest_calculation_method || "---"}</p>
+                              <p className="mt-1 text-sm font-medium">{codeLabel(account.interest_calculation_method) || "---"}</p>
                             </div>
                             <div>
                               <Label className="text-xs text-muted-foreground">Minimum Balance</Label>
@@ -1353,7 +1506,22 @@ export default function ViewModifyAccountPage() {
                   </Card> */}
 
                   {/* Member Summary — shared card and View Member Details popup */}
-                  <MemberSummaryCard memberInfo={summaryMember} />
+                  <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
+
+                  {/* Account number, status and balances: outside the tabs, so shown on every tab */}
+                  <AccountSummaryCard
+                    rows={[
+                      { label: "Account Number", value: account.account_number, valueClassName: "font-mono font-semibold" },
+                      {
+                        label: "Status",
+                        value: <Badge className={getStatusColor(account.account_status)}>{account.account_status}</Badge>,
+                      },
+                      "divider",
+                      { label: "Available Balance", value: formatCurrency(account.available_balance), valueClassName: "tabular-nums", total: true },
+                      { label: "Clear Balance", value: formatCurrency(account.clear_balance), valueClassName: "font-medium tabular-nums" },
+                      { label: "Unclear Balance", value: formatCurrency(account.unclear_balance), valueClassName: "font-medium tabular-nums" },
+                    ]}
+                  />
 
                   {/* Scheme Quick Info */}
                   {/* <Card>
@@ -1527,6 +1695,14 @@ export default function ViewModifyAccountPage() {
           </main>
         </div>
       </div>
+      {/* Find Member — common Search Member popup, for the secondary holder */}
+      <MemberLookupDialog
+        open={secondarySearchOpen}
+        onOpenChange={setSecondarySearchOpen}
+        onSelect={handleSelectSecondary}
+        typedMembershipNo={editSecondaryNo}
+        excludeMembershipNo={account ? String(account.membership_no) : undefined}
+      />
     </DashboardWrapper>
   )
 }

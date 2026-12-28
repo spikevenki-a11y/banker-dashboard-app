@@ -23,10 +23,13 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
-  ArrowLeft, Search, Loader2, CheckCircle2, User, Banknote,
-  Lock, LockOpen, KeyRound, Users, X, Info,
+  ArrowLeft, Loader2, CheckCircle2, Banknote,
+  Lock, LockOpen, KeyRound, X, Info,
 } from "lucide-react"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
+import { MemberSummaryCard } from "@/components/member-summary-card"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog, type MemberLookupResult } from "@/components/lookups/member-lookup"
 import { formatCurrency as fmt } from "@/lib/number-format"
 
 type MemberInfo = {
@@ -70,14 +73,8 @@ export default function CreateLockerDepositPage() {
   const [memberInfo, setMemberInfo] = useState<MemberInfo | null>(null)
   const [memberError, setMemberError] = useState("")
 
-  // Member search popup
+  // Member search popup (shared Search Member lookup)
   const [searchDialogOpen, setSearchDialogOpen] = useState(false)
-  const [searchMemberNo, setSearchMemberNo] = useState("")
-  const [searchMemberName, setSearchMemberName] = useState("")
-  const [searchFatherName, setSearchFatherName] = useState("")
-  const [searchAadhaar, setSearchAadhaar] = useState("")
-  const [popupResults, setPopupResults] = useState<MemberInfo[]>([])
-  const [isPopupSearching, setIsPopupSearching] = useState(false)
 
   // Deposit details
   const [depositAmount, setDepositAmount] = useState("")
@@ -145,8 +142,9 @@ export default function CreateLockerDepositPage() {
     } catch {}
   }
 
-  const searchMember = async () => {
-    if (!memberSearch.trim()) return
+  const searchMember = async (memberNo: string = memberSearch) => {
+    const no = memberNo.trim()
+    if (!no) return
     setIsSearching(true)
     setMemberError("")
     setMemberInfo(null)
@@ -155,7 +153,7 @@ export default function CreateLockerDepositPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ membership_no: memberSearch.trim() }),
+        body: JSON.stringify({ membership_no: no }),
       })
       const data = await res.json()
       if (res.ok && data.member) {
@@ -174,38 +172,13 @@ export default function CreateLockerDepositPage() {
     if (memberSearch.trim() && !memberInfo && !isSearching) searchMember()
   }
 
-  const handlePopupSearch = async () => {
-    if (!searchMemberNo.trim() && !searchMemberName.trim() && !searchFatherName.trim() && !searchAadhaar.trim()) return
-    setIsPopupSearching(true)
-    setPopupResults([])
-    try {
-      const res = await fetch("/api/savings/member-search", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          memberNumber: searchMemberNo.trim(),
-          memberName: searchMemberName.trim(),
-          fatherName: searchFatherName.trim(),
-          aadhaarNumber: searchAadhaar.trim(),
-        }),
-      })
-      const data = await res.json()
-      if (data.success) setPopupResults(data.results || [])
-    } catch {}
-    setIsPopupSearching(false)
-  }
-
-  const handleSelectMember = (member: MemberInfo) => {
-    setMemberInfo(member)
-    setMemberSearch(member.membership_no)
+  // Select in the Search Member popup = same lookup as typing the number
+  const handleSelectMember = (member: MemberLookupResult) => {
+    const no = String(member.membership_no)
+    setMemberSearch(no)
+    setMemberInfo(null)
     setMemberError("")
-    setSearchDialogOpen(false)
-    setSearchMemberNo("")
-    setSearchMemberName("")
-    setSearchFatherName("")
-    setSearchAadhaar("")
-    setPopupResults([])
+    searchMember(no)
   }
 
   const filteredLockers =
@@ -315,25 +288,22 @@ export default function CreateLockerDepositPage() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                    <Input
-                      placeholder="Enter membership number…"
-                      className="pl-10"
-                      value={memberSearch}
-                      onChange={(e) => {
-                        setMemberSearch(e.target.value)
-                        if (memberInfo) { setMemberInfo(null); setMemberError("") }
-                      }}
-                      onBlur={handleMemberBlur}
-                      onKeyDown={(e) => e.key === "Enter" && searchMember()}
-                    />
-                  </div>
-                  <Button variant="outline" onClick={() => setSearchDialogOpen(true)} className="gap-2 bg-transparent">
-                    <Search className="h-4 w-4" />Search
-                  </Button>
-                </div>
+                <LensInput
+                  id="locker-membership-no"
+                  aria-label="Membership number"
+                  placeholder="Enter membership number…"
+                  value={memberSearch}
+                  onChange={(e) => {
+                    setMemberSearch(e.target.value)
+                    if (memberInfo) { setMemberInfo(null); setMemberError("") }
+                  }}
+                  onBlur={handleMemberBlur}
+                  onKeyDown={(e) => e.key === "Enter" && searchMember()}
+                  autoComplete="off"
+                  busy={isSearching}
+                  onLensClick={() => setSearchDialogOpen(true)}
+                  lensLabel="Search member"
+                />
 
                 {isSearching && (
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -659,26 +629,8 @@ export default function CreateLockerDepositPage() {
 
           {/* ── Right column: summary sidebar ────────────────────── */}
           <div className="space-y-5">
-            {/* Member summary */}
-            <Card>
-              <CardHeader className="pb-3">
-                <div className="flex items-center gap-2">
-                  <User className="h-4 w-4 text-muted-foreground" />
-                  <CardTitle className="text-sm font-medium">Member</CardTitle>
-                </div>
-              </CardHeader>
-              <CardContent>
-                {memberInfo ? (
-                  <div className="space-y-2">
-                    <p className="font-semibold text-sm">{memberInfo.full_name}</p>
-                    <p className="text-xs font-mono text-muted-foreground">{memberInfo.membership_no}</p>
-                    <Badge variant="outline">{memberInfo.member_type}</Badge>
-                  </div>
-                ) : (
-                  <p className="text-sm text-muted-foreground">Search a member to begin</p>
-                )}
-              </CardContent>
-            </Card>
+            {/* Member Summary — shared card and View Member Details popup */}
+            <MemberSummaryCard memberInfo={memberInfo} variant="compact" />
 
             {/* Deposit summary */}
             <Card>
@@ -752,118 +704,12 @@ export default function CreateLockerDepositPage() {
         </div>
 
         {/* Member Search Dialog */}
-        <Dialog open={searchDialogOpen} onOpenChange={setSearchDialogOpen}>
-          <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <Users className="h-5 w-5 text-amber-600" />
-                Search Member
-              </DialogTitle>
-              <DialogDescription>Search using one or more criteria</DialogDescription>
-            </DialogHeader>
-
-            <div className="grid grid-cols-2 gap-4 py-2">
-              {[
-                { id: "lc-search-no", label: "Member Number", value: searchMemberNo, set: setSearchMemberNo },
-                { id: "lc-search-name", label: "Member Name", value: searchMemberName, set: setSearchMemberName },
-                { id: "lc-search-father", label: "Father's Name", value: searchFatherName, set: setSearchFatherName },
-                { id: "lc-search-aadhaar", label: "Aadhaar Number", value: searchAadhaar, set: setSearchAadhaar },
-              ].map(({ id, label, value, set }) => (
-                <div key={id} className="space-y-1.5">
-                  <Label htmlFor={id} className="text-xs">{label}</Label>
-                  <Input
-                    id={id}
-                    placeholder={`Enter ${label.toLowerCase()}`}
-                    value={value}
-                    onChange={(e) => set(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && handlePopupSearch()}
-                  />
-                </div>
-              ))}
-            </div>
-
-            <div className="flex items-center justify-between">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => { setSearchMemberNo(""); setSearchMemberName(""); setSearchFatherName(""); setSearchAadhaar(""); setPopupResults([]) }}
-                className="gap-1.5 bg-transparent text-xs"
-              >
-                <X className="h-3 w-3" />Clear
-              </Button>
-              <Button
-                size="sm"
-                onClick={handlePopupSearch}
-                disabled={isPopupSearching || (!searchMemberNo.trim() && !searchMemberName.trim() && !searchFatherName.trim() && !searchAadhaar.trim())}
-                className="gap-2 bg-amber-600 hover:bg-amber-700 text-white"
-              >
-                {isPopupSearching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-                Search
-              </Button>
-            </div>
-
-            <div className="flex-1 overflow-auto border rounded-lg min-h-0">
-              {isPopupSearching ? (
-                <div className="flex items-center justify-center py-12">
-                  <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-                  <span className="ml-2 text-sm text-muted-foreground">Searching…</span>
-                </div>
-              ) : popupResults.length > 0 ? (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="text-xs">Member No</TableHead>
-                      <TableHead className="text-xs">Full Name</TableHead>
-                      <TableHead className="text-xs">Father Name</TableHead>
-                      <TableHead className="text-xs">Aadhaar</TableHead>
-                      <TableHead className="text-xs">Mobile</TableHead>
-                      <TableHead className="text-xs w-20">Action</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {popupResults.map((member) => (
-                      <TableRow
-                        key={member.membership_no}
-                        className="cursor-pointer hover:bg-amber-50/50"
-                        onClick={() => handleSelectMember(member)}
-                      >
-                        <TableCell className="font-mono text-xs font-medium">{member.membership_no}</TableCell>
-                        <TableCell className="text-xs font-medium">{member.full_name}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{member.father_name || "—"}</TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">{member.aadhaar_no || "—"}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{member.mobile_no || "—"}</TableCell>
-                        <TableCell>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 text-xs text-amber-600 hover:text-amber-700 hover:bg-amber-50"
-                            onClick={(e) => { e.stopPropagation(); handleSelectMember(member) }}
-                          >
-                            Select
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              ) : (
-                <div className="flex flex-col items-center justify-center py-12 text-center">
-                  <Users className="h-8 w-8 text-muted-foreground/30" />
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    {searchMemberNo || searchMemberName || searchFatherName || searchAadhaar
-                      ? "No members found."
-                      : "Enter search criteria and click Search."}
-                  </p>
-                </div>
-              )}
-            </div>
-            {popupResults.length > 0 && (
-              <p className="text-xs text-muted-foreground text-right">
-                {popupResults.length} result{popupResults.length !== 1 ? "s" : ""} found
-              </p>
-            )}
-          </DialogContent>
-        </Dialog>
+        <MemberLookupDialog
+          open={searchDialogOpen}
+          onOpenChange={setSearchDialogOpen}
+          typedMembershipNo={memberSearch}
+          onSelect={handleSelectMember}
+        />
 
         {/* GL Batch Selection Dialog */}
         <Dialog open={isBatchPopupOpen} onOpenChange={setIsBatchPopupOpen}>

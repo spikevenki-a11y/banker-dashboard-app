@@ -7,6 +7,7 @@ import { getSession } from "@/lib/auth/session"
 import { applyApprovedShareTransactions } from "@/lib/share-balance"
 import { closeSavingsAccountsForApprovedBatch } from "@/lib/savings-closure"
 import { postLoanCollectionsForBatch, rejectLoanCollectionsForBatch } from "@/lib/loan-collection-posting"
+import { isDatabaseError, verifyFailureReason } from "@/lib/voucher-verify-errors"
 
 // ── Core logic extracted so it can run per-batch ─────────────────────────
 async function processBatch(
@@ -29,9 +30,9 @@ async function processBatch(
   )
   const batch = rows[0]
 
-  if (!batch) throw new Error(`Batch #${batchId} not found`)
-  if (batch.status !== "PENDING") throw new Error(`Batch #${batchId} is not PENDING (current: ${batch.status})`)
-  if (String(batch.maker_id) === String(userId)) throw new Error(`Batch #${batchId}: checker cannot be the same as maker`)
+  if (!batch) throw new Error("Voucher not found in this branch.")
+  if (batch.status !== "PENDING") throw new Error(`Voucher is no longer pending (current status: ${batch.status}).`)
+  if (String(batch.maker_id) === String(userId)) throw new Error("You cannot verify your own voucher. A different user must verify.")
 
   const newStatus = action === "APPROVE" ? "COMPLETED" : "REJECTED"
 
@@ -321,6 +322,19 @@ async function processBatch(
   return { batchId, voucherId: Number(batch.voucher_id), success: true, newStatus }
 }
 
+// Voucher number of a batch, for the failure list (undefined when it can't be read)
+async function voucherIdOf(batchId: number, branchId: number): Promise<number | undefined> {
+  try {
+    const { rows } = await pool.query(
+      `SELECT voucher_id FROM gl_batches WHERE batch_id = $1 AND branch_id = $2`,
+      [batchId, branchId]
+    )
+    return rows[0] ? Number(rows[0].voucher_id) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // ── Route handler ─────────────────────────────────────────────────────────
 
 export async function POST(req: Request) {
@@ -350,7 +364,7 @@ export async function POST(req: Request) {
 
   const results: Array<
     | { batchId: number; voucherId: number; success: true; newStatus: string }
-    | { batchId: number; success: false; error: string }
+    | { batchId: number; voucherId?: number; success: false; error: string }
   > = []
 
   // Process each batch individually — one failure does NOT block the others
@@ -359,9 +373,16 @@ export async function POST(req: Request) {
     try {
       const result = await processBatch(client, batchId, action, branchId, userId)
       results.push(result)
-    } catch (e: any) {
+    } catch (e: unknown) {
       try { await client.query("ROLLBACK") } catch { /* ignore */ }
-      results.push({ batchId, success: false, error: e?.message || "Unknown error" })
+      // Unexpected database errors are logged for support (no row values: `detail` can hold
+      // amounts and account numbers); staff see a plain reason instead
+      if (isDatabaseError(e)) {
+        console.error(`Bulk verify: batch ${batchId} failed`, { code: e.code, constraint: e.constraint, table: e.table })
+      } else if (!(e instanceof Error)) {
+        console.error(`Bulk verify: batch ${batchId} failed with a non-Error value`)
+      }
+      results.push({ batchId, voucherId: await voucherIdOf(batchId, branchId), success: false, error: verifyFailureReason(e) })
     } finally {
       client.release()
     }

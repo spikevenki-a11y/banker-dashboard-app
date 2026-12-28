@@ -41,6 +41,7 @@ WITH needed(tbl, col) AS (VALUES
   ('savings_accounts','available_balance'),('savings_accounts','accrued_interest_balance'),('savings_accounts','account_status'),
   ('savings_accounts','operation_type'),('savings_accounts','opening_date'),('savings_accounts','account_closed_date'),
   ('savings_schemes','scheme_id'),('savings_schemes','branch_id'),('savings_schemes','scheme_name'),
+  ('savings_schemes','max_cash_deposit_per_txn'),
   ('savings_transactions','account_number'),('savings_transactions','branch_id'),('savings_transactions','transaction_date'),
   ('savings_transactions','transaction_type'),('savings_transactions','voucher_type'),('savings_transactions','status'),
   ('savings_transactions','credit_amount'),('savings_transactions','debit_amount'),

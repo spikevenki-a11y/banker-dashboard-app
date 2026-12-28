@@ -1,11 +1,44 @@
 import { getSession } from "@/lib/auth/session"
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
+import type { PoolClient } from "pg"
 import { parseSelectedBatch, validateSelectedBatch, BatchValidationError } from "@/lib/validate-batch"
 import { checkDayEndRestriction } from "@/lib/dayend-check"
 import { formatCurrency } from "@/lib/number-format"
 import { hasPendingSavingsClosure, PENDING_CLOSURE_MESSAGE } from "@/lib/savings-closure"
 import { PASSED_STATUSES } from "@/lib/porting/ledger-balances"
+import { z } from "zod"
+import { toSql } from "@/lib/money"
+import {
+  DUPLICATE_DEPOSIT_WINDOW_SECONDS,
+  checkDepositAmount,
+  depositLimitsOf,
+  depositPanError,
+  isPanRequiredForDeposit,
+  normalizePan,
+} from "@/lib/savings-deposit-rules"
+import { memberCashDepositsOn, memberPanOnFile } from "@/lib/savings-deposit-server"
+import { readSectionSnapshot, recordSectionChanges } from "@/lib/member-edit-history"
+
+// Request body. Extra keys are ignored; type and value rules for amount and
+// voucherType are checked below with their existing messages.
+const TransactionBody = z.object({
+  accountNumber: z.union([z.string(), z.number()]).nullish(),
+  transactionType: z.string().nullish(),
+  amount: z.union([z.string(), z.number()]).nullish(),
+  narration: z.string().nullish(),
+  voucherType: z.string().nullish(),
+  selectedBatch: z.unknown().optional(),
+  /** Savings Deposit: the member's PAN, when the day's cash deposits need one and none is on file */
+  pan: z.string().max(20).nullish(),
+})
+
+/** A refusal raised inside the transaction: rolled back and answered with this status. */
+class DepositCheckError extends Error {
+  constructor(message: string, public status: number, public code: string) {
+    super(message)
+  }
+}
 
 export async function GET(request: NextRequest) {
   const session = await getSession()
@@ -45,11 +78,16 @@ export async function GET(request: NextRequest) {
        LEFT JOIN gl_batches gb ON gb.branch_id = st.branch_id AND gb.batch_id = st.gl_batch_id
        WHERE st.account_number = $1 AND st.branch_id = $2${postedFilter}`
 
+    // created_by is users.id (current login) or staff_users.id (older rows)
     const { rows: transactions } = await pool.query(
       `SELECT
          st.*,
          gb.status as batch_status,
-         gb.voucher_type as batch_voucher_type
+         gb.voucher_type as batch_voucher_type,
+         COALESCE(
+           (SELECT u.full_name FROM users u WHERE u.id::text = st.created_by::text LIMIT 1),
+           (SELECT s.full_name FROM staff_users s WHERE s.id::text = st.created_by::text LIMIT 1)
+         ) AS created_by_name
        ${fromWhere}
        ORDER BY st.transaction_date DESC, st.created_at DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -73,8 +111,13 @@ export async function POST(request: NextRequest) {
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const body = await request.json()
+    const body = await request.json().catch(() => null)
+    const parsed = TransactionBody.safeParse(body)
+    if (!parsed.success) {
+      return NextResponse.json({ error: "Invalid request body", code: "INVALID_BODY" }, { status: 400 })
+    }
     const { accountNumber, transactionType, amount, narration, voucherType, selectedBatch } = body
+    const panInput = normalizePan(parsed.data.pan)
 
     const businessDate = session.businessDate
 
@@ -105,8 +148,8 @@ export async function POST(request: NextRequest) {
         `SELECT sa.*, ss.savings_gl_account
          FROM savings_accounts sa
          JOIN savings_schemes ss ON ss.scheme_id = sa.scheme_id
-         WHERE sa.account_number = $1 FOR UPDATE`,
-        [accountNumber]
+         WHERE sa.account_number = $1 AND sa.branch_id = $2 FOR UPDATE`,
+        [accountNumber, session.branch]
       )
 
       if (accounts.length === 0) {
@@ -124,6 +167,22 @@ export async function POST(request: NextRequest) {
       if (await hasPendingSavingsClosure(client, accountNumber, account.branch_id)) {
         await client.query("ROLLBACK")
         return NextResponse.json({ error: PENDING_CLOSURE_MESSAGE(accountNumber) }, { status: 400 })
+      }
+
+      /* ---------------- DEPOSIT CHECKS (Savings Deposit, KAN-260) ---------------- */
+      // Amount limits, duplicate guard and the PAN rule. They only refuse a deposit
+      // (or save the member's PAN); the posting below is unchanged.
+      if (transactionType === "DEPOSIT") {
+        await checkDeposit(client, {
+          account,
+          amount,
+          voucherType,
+          panInput,
+          branchId: String(session.branch),
+          businessDate,
+          userId: session.userId,
+          userName: session.fullName || null,
+        })
       }
 
       let newBalance: number
@@ -320,7 +379,133 @@ export async function POST(request: NextRequest) {
     }
   } catch (error: any) {
     if (error instanceof BatchValidationError) return NextResponse.json({ error: error.message }, { status: error.status })
+    if (error instanceof DepositCheckError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status })
+    }
+    // Unique KYC number (PAN): not logged, as the database message names the value
+    if (error?.code === "23505") {
+      return NextResponse.json(
+        { error: "This PAN is already registered to another customer.", code: "PAN_IN_USE" },
+        { status: 409 }
+      )
+    }
+    if (error?.code === "42703" && /max_cash_deposit_per_txn/.test(String(error?.message))) {
+      console.error("savings_schemes.max_cash_deposit_per_txn missing — run scripts/114_savings_cash_deposit_limit.sql")
+      return NextResponse.json(
+        { error: "The cash deposit limit is not set up in the database yet, so the deposit was not saved. Please contact the administrator.", code: "SCHEMA_MISSING" },
+        { status: 503 }
+      )
+    }
     console.error("Failed to process transaction:", error)
     return NextResponse.json({ error: error.message || "Failed to process transaction" }, { status: 500 })
   }
+}
+
+/**
+ * Savings Deposit checks, inside the posting transaction after the account row is locked
+ * (so two requests for one account run one after the other). Throws DepositCheckError to
+ * refuse the deposit. When a CASH deposit needs PAN and none is on file, the PAN sent is
+ * checked and saved to the member's KYC, with an Edit Member history row (same transaction).
+ */
+async function checkDeposit(
+  client: PoolClient,
+  opts: {
+    account: { scheme_id: unknown; membership_no: unknown; account_number: unknown }
+    amount: unknown
+    voucherType: "CASH" | "TRANSFER"
+    panInput: string
+    branchId: string
+    businessDate: string
+    userId: string | number
+    userName: string | null
+  }
+) {
+  const { account, voucherType, branchId, businessDate } = opts
+  const membershipNo = String(account.membership_no ?? "").trim()
+
+  // 1. Amount: blank / zero / negative, scheme minimum & maximum, cash limit per transaction
+  const { rows: [scheme] } = await client.query(
+    `SELECT minimum_deposit, maximum_deposit, max_cash_deposit_per_txn
+       FROM savings_schemes WHERE scheme_id = $1 AND branch_id = $2`,
+    [account.scheme_id, branchId]
+  )
+  const check = checkDepositAmount(opts.amount, voucherType, depositLimitsOf(scheme ?? {}))
+  if (!check.ok) throw new DepositCheckError(check.error, 400, "AMOUNT_INVALID")
+
+  // 2. Duplicate: the same deposit by the same user moments ago (double click / resent request)
+  const { rows: dup } = await client.query(
+    `SELECT voucher_no FROM savings_transactions
+      WHERE branch_id = $1 AND account_number::text = $2 AND transaction_date = $3::date
+        AND transaction_type = 'DEPOSIT' AND voucher_type = $4
+        AND credit_amount = $5::numeric AND created_by::text = $6
+        AND UPPER(TRIM(COALESCE(status, ''))) <> 'REJECTED'
+        AND created_at > NOW() - make_interval(secs => $7)
+      LIMIT 1`,
+    [branchId, String(account.account_number), businessDate, voucherType, toSql(check.amount),
+      String(opts.userId), DUPLICATE_DEPOSIT_WINDOW_SECONDS]
+  )
+  if (dup.length > 0) {
+    throw new DepositCheckError(
+      `This deposit was already saved a moment ago (Voucher ${dup[0].voucher_no}). Check Recent Transactions before depositing again.`,
+      409,
+      "DUPLICATE_DEPOSIT"
+    )
+  }
+
+  // 3. PAN: cash deposits on the business date (savings + FD/RD, this branch) above ₹10 lakh
+  if (voucherType !== "CASH") return
+  // One member at a time, so two cash deposits into different accounts can't both slip under the limit
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`savings-deposit-pan:${branchId}:${membershipNo}`])
+  const cashToday = await memberCashDepositsOn(client, { branchId, membershipNo, businessDate })
+  if (!isPanRequiredForDeposit(voucherType, cashToday, check.amount)) return
+
+  const { rows: [member] } = await client.query(
+    `SELECT m.customer_code, c.full_name
+       FROM memberships m JOIN customers c ON c.customer_code = m.customer_code
+      WHERE m.membership_no::text = $1 AND m.branch_id = $2
+      LIMIT 1`,
+    [membershipNo, branchId]
+  )
+  if (!member) throw new DepositCheckError("Member details not found for this account.", 404, "MEMBER_NOT_FOUND")
+  const customerCode = String(member.customer_code).trim()
+
+  if (await memberPanOnFile(client, customerCode)) return // PAN already on file: go ahead
+
+  const panError = depositPanError(opts.panInput, member.full_name)
+  if (panError) {
+    throw new DepositCheckError(panError, 400, opts.panInput ? "PAN_INVALID" : "PAN_REQUIRED")
+  }
+  const { rows: taken } = await client.query(
+    `SELECT 1 FROM customer_kycdetails
+      WHERE UPPER(TRIM(pan_no)) = $1 AND customer_code <> $2 LIMIT 1`,
+    [opts.panInput, customerCode]
+  )
+  if (taken.length > 0) {
+    throw new DepositCheckError("This PAN is already registered to another customer.", 409, "PAN_IN_USE")
+  }
+
+  // Save to the member's KYC (as Edit Member → KYC does) and record it in the edit history
+  const historyIds = { customerCode, membershipNo, branchId }
+  const before = await readSectionSnapshot(client, "kyc", historyIds)
+  const { rowCount } = await client.query(
+    // One row only (active first): pan_no is unique, so a second KYC row can't hold it too
+    `UPDATE customer_kycdetails SET pan_no = $2, updated_at = NOW()
+      WHERE id = (SELECT id FROM customer_kycdetails WHERE customer_code = $1
+                   ORDER BY is_active DESC NULLS LAST, updated_at DESC NULLS LAST LIMIT 1)`,
+    [customerCode, opts.panInput]
+  )
+  if (!rowCount) {
+    await client.query(`INSERT INTO customer_kycdetails (customer_code, pan_no) VALUES ($1, $2)`, [customerCode, opts.panInput])
+  }
+  const after = await readSectionSnapshot(client, "kyc", historyIds)
+  await recordSectionChanges(client, {
+    section: "kyc",
+    before,
+    after,
+    branchId,
+    membershipNo,
+    customerCode,
+    userId: opts.userId != null ? String(opts.userId) : null,
+    userName: opts.userName,
+  })
 }

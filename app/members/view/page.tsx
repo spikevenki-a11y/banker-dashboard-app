@@ -4,6 +4,8 @@ import { formatDate, formatDateTime } from "@/lib/date-format"
 import { useState, useEffect, useMemo } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -232,6 +234,7 @@ export default function ViewMemberPage() {
     ledger_folio_number: "",
   })
   const [members, setMembers] = useState<MemberData[]>([])
+  const [memberLookupOpen, setMemberLookupOpen] = useState(false)
   const [selectedMember, setSelectedMember] = useState<MemberData | null>(null)
   const [isSearching, setIsSearching] = useState(false)
   const [hasSearched, setHasSearched] = useState(false)
@@ -755,7 +758,8 @@ export default function ViewMemberPage() {
     setEditMsg(null)
   }, [selectedMember?.membership_no])
 
-  const handleSearch = async () => {
+  // Runs the search with the fields on screen (or, after a lens Select, the updated fields)
+  const handleSearch = async (fields: SearchFields = searchFields) => {
     setIsSearching(true)
     setHasSearched(true)
     setSelectedMember(null)
@@ -765,7 +769,7 @@ export default function ViewMemberPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(searchFields),
+        body: JSON.stringify(fields),
       })
       const data = await res.json()
       if (res.ok && data.found && data.memberData) {
@@ -935,11 +939,14 @@ export default function ViewMemberPage() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-7">
               <div className="space-y-1.5">
                 <Label className="text-xs font-medium text-muted-foreground">Membership No.</Label>
-                <Input
+                <LensInput
                   placeholder="Enter membership no."
                   value={searchFields.membership_no}
+                  autoComplete="off"
                   onChange={(e) => setSearchFields({ ...searchFields, membership_no: e.target.value })}
                   onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+                  onLensClick={() => setMemberLookupOpen(true)}
+                  lensLabel="Search member"
                 />
               </div>
               <div className="space-y-1.5">
@@ -988,12 +995,23 @@ export default function ViewMemberPage() {
                 />
               </div>
               <div className="flex items-end sm:col-span-3 lg:col-span-1">
-                <Button onClick={handleSearch} disabled={isSearching} className="w-full gap-2">
+                <Button onClick={() => handleSearch()} disabled={isSearching} className="w-full gap-2">
                   <Search className="h-4 w-4" />
                   {isSearching ? "Searching..." : "Search"}
                 </Button>
               </div>
             </div>
+            {/* Lens popup: Select fills Membership No. and searches, as if typed and Enter pressed */}
+            <MemberLookupDialog
+              open={memberLookupOpen}
+              onOpenChange={setMemberLookupOpen}
+              typedMembershipNo={searchFields.membership_no}
+              onSelect={(m) => {
+                const fields = { ...searchFields, membership_no: String(m.membership_no) }
+                setSearchFields(fields)
+                handleSearch(fields)
+              }}
+            />
           </CardContent>
         </Card>
 

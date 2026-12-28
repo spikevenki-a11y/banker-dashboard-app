@@ -31,6 +31,8 @@ export const PROFORMA2_TITLE = "Membership Register (Proforma 2)"
 export type Proforma2Data = P2Report & {
   from: string // YYYY-MM-DD
   to: string
+  /** Set when the register is for this one member (its history up to the To date) */
+  membershipNo?: string | null
   /** Society (branch master: branchparameters.branch_name) */
   societyName?: string
   generatedBy?: string
@@ -180,6 +182,13 @@ export function printBlocks(d: P2Report): PrintBlock[] {
 
 // ── Page parts ───────────────────────────────────────────────────────────────
 
+/** The header lines under the title: the period, or the member and the as-on date. */
+export function proforma2PeriodLines(d: Pick<Proforma2Data, "from" | "to" | "membershipNo">): string[] {
+  return d.membershipNo
+    ? [`Membership No : ${d.membershipNo}`, `As on : ${dmy(d.to)}`]
+    : [`From Date : ${dmy(d.from)}`, `To : ${dmy(d.to)}`]
+}
+
 function headerHtml(d: Proforma2Data): string {
   return `<header class="pg-head">
   <div class="band">
@@ -187,7 +196,7 @@ function headerHtml(d: Proforma2Data): string {
     <div class="titles">${d.societyName ? `<div class="society">${esc(d.societyName)}</div>` : ""}<div class="rep">${esc(PROFORMA2_TITLE)}</div></div>
     <div></div>
   </div>
-  <div class="meta"><div class="dates"><div>From Date : ${esc(dmy(d.from))}</div><div>To : ${esc(dmy(d.to))}</div></div></div>
+  <div class="meta"><div class="dates">${proforma2PeriodLines(d).map((l) => `<div>${esc(l)}</div>`).join("")}</div></div>
 </header>`
 }
 
@@ -381,7 +390,8 @@ function pageBodyHtml(d: P2Report, blocks: PrintBlock[], page: P2Page): string {
 
 // ── Documents ────────────────────────────────────────────────────────────────
 
-export function proforma2FileTitle(d: Pick<Proforma2Data, "from" | "to">): string {
+export function proforma2FileTitle(d: Pick<Proforma2Data, "from" | "to" | "membershipNo">): string {
+  if (d.membershipNo) return `Proforma-2-Membership-Register-${d.membershipNo.replace(/[^A-Za-z0-9-]/g, "-")}-as-on-${dmy(d.to)}`
   return `Proforma-2-Membership-Register-${dmy(d.from)}-to-${dmy(d.to)}`
 }
 

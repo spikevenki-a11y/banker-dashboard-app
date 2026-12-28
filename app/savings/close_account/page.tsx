@@ -12,7 +12,8 @@ import { formatCurrency } from "@/lib/number-format"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
 import { GlBatchPickerDialog } from "@/components/gl-batch-picker-dialog"
-import { SavingsAccountSearchDialog } from "@/components/savings-account-search-dialog"
+import { LensInput } from "@/components/lens-input"
+import { SavingsAccountLookupDialog } from "@/components/lookups/savings-account-lookup"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -32,7 +33,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { AlertTriangle, ArrowLeft, Banknote, CheckCircle2, History, Loader2, Lock, Search, XCircle } from "lucide-react"
+import { AlertTriangle, ArrowLeft, Banknote, CheckCircle2, History, Loader2, Lock, XCircle } from "lucide-react"
 
 type AccountInfo = {
   account_number: string
@@ -116,7 +117,8 @@ export default function CloseSavingsAccountPage() {
   const [memberAccounts, setMemberAccounts] = useState<MemberAccount[]>([])
   const [lookupError, setLookupError] = useState("")
   const [isLooking, setIsLooking] = useState(false)
-  const [searchOpen, setSearchOpen] = useState(false)
+  // Which field's lens opened the Search Savings Account popup (null = closed)
+  const [searchFrom, setSearchFrom] = useState<"member" | "account" | null>(null)
 
   const [account, setAccount] = useState<AccountInfo | null>(null)
   const [preview, setPreview] = useState<Preview | null>(null)
@@ -312,31 +314,33 @@ export default function CloseSavingsAccountPage() {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <Label htmlFor="ca-membership-no">Membership Number</Label>
-                    <Input
+                    <LensInput
                       id="ca-membership-no"
                       placeholder="Enter membership number"
                       value={membershipNo}
                       onChange={(e) => { setMembershipNo(e.target.value); setMemberAccounts([]); setLookupError("") }}
                       onBlur={lookupMember}
                       onKeyDown={(e) => e.key === "Enter" && lookupMember()}
+                      autoComplete="off"
+                      busy={isLooking}
+                      onLensClick={() => setSearchFrom("member")}
+                      lensLabel="Search savings account by member"
                     />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="ca-account-no">Account Number</Label>
-                    <div className="flex gap-2">
-                      <Input
-                        id="ca-account-no"
-                        placeholder="Enter savings account number"
-                        value={accountNumber}
-                        onChange={(e) => { setAccountNumber(e.target.value); setLookupError("") }}
-                        onBlur={() => { if (accountNumber.trim() && accountNumber.trim() !== account?.account_number) loadAccount(accountNumber) }}
-                        onKeyDown={(e) => e.key === "Enter" && loadAccount(accountNumber)}
-                      />
-                      <Button variant="outline" onClick={() => setSearchOpen(true)} className="gap-2 bg-transparent">
-                        <Search className="h-4 w-4" />
-                        Search
-                      </Button>
-                    </div>
+                    <LensInput
+                      id="ca-account-no"
+                      placeholder="Enter savings account number"
+                      value={accountNumber}
+                      onChange={(e) => { setAccountNumber(e.target.value); setLookupError("") }}
+                      onBlur={() => { if (accountNumber.trim() && accountNumber.trim() !== account?.account_number) loadAccount(accountNumber) }}
+                      onKeyDown={(e) => e.key === "Enter" && loadAccount(accountNumber)}
+                      autoComplete="off"
+                      busy={isLooking}
+                      onLensClick={() => setSearchFrom("account")}
+                      lensLabel="Search savings account"
+                    />
                   </div>
                 </div>
 
@@ -564,7 +568,7 @@ export default function CloseSavingsAccountPage() {
 
           {/* Sidebar */}
           <div className="space-y-6">
-            <MemberSummaryCard memberInfo={summaryMember} />
+            <MemberSummaryCard memberInfo={summaryMember} variant="compact" />
             <Card>
               <CardHeader className="pb-3">
                 <div className="flex items-center gap-2">
@@ -592,10 +596,17 @@ export default function CloseSavingsAccountPage() {
           </div>
         </div>
 
-        <SavingsAccountSearchDialog
-          open={searchOpen}
-          onOpenChange={setSearchOpen}
-          onSelect={(r) => { setMemberAccounts([]); loadAccount(r.account_number) }}
+        <SavingsAccountLookupDialog
+          open={searchFrom !== null}
+          onOpenChange={(o) => { if (!o) setSearchFrom(null) }}
+          typedMembershipNo={searchFrom === "member" ? membershipNo : undefined}
+          typedAccountNo={searchFrom === "account" ? accountNumber : undefined}
+          onSelect={(r) => {
+            const no = String(r.account_number)
+            setMemberAccounts([])
+            setAccountNumber(no)
+            loadAccount(no)
+          }}
         />
         <GlBatchPickerDialog open={batchPickerOpen} onOpenChange={setBatchPickerOpen} onChoose={setSelectedBatch} />
 
