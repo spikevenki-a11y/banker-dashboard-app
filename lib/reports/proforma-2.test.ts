@@ -4,6 +4,7 @@ import {
   ageOn,
   buildHistory,
   genderText,
+  membershipNoFilter,
   nomineeItems,
   sortRegister,
   type P2Entry,
@@ -17,6 +18,8 @@ import {
   estimateProforma2Layout,
   paginateProforma2,
   printBlocks,
+  proforma2FileTitle,
+  proforma2PeriodLines,
   type Proforma2Data,
 } from "../print/proforma-2"
 
@@ -255,5 +258,38 @@ describe("Membership Register — Excel", () => {
     expect(x).toContain('<Data ss:Type="String">000812</Data>')
     expect(x).toContain("##\\,##\\,##0.00")
     expect(x).not.toMatch(/<Data ss:Type="String">[\d,]+\.\d\d<\/Data>/)
+  })
+})
+
+describe("Membership Register — single member", () => {
+  it("reads the Membership No filter: blank = all members, bad input rejected", () => {
+    expect(membershipNoFilter(null)).toBeNull()
+    expect(membershipNoFilter("   ")).toBeNull()
+    expect(membershipNoFilter(" 1001 ")).toBe("1001")
+    expect(membershipNoFilter("A-12/3")).toBe("A-12/3")
+    expect(membershipNoFilter("1001' OR 1=1")).toBeUndefined()
+    expect(membershipNoFilter("1".repeat(31))).toBeUndefined()
+  })
+
+  it("header shows the period, or the member and the as-on date", () => {
+    expect(proforma2PeriodLines({ from: FROM, to: TO })).toEqual(["From Date : 01-11-2026", "To : 30-11-2026"])
+    expect(proforma2PeriodLines({ from: FROM, to: TO, membershipNo: "1001" })).toEqual(["Membership No : 1001", "As on : 30-11-2026"])
+  })
+
+  it("file name names the member", () => {
+    expect(proforma2FileTitle({ from: FROM, to: TO })).toBe("Proforma-2-Membership-Register-01-11-2026-to-30-11-2026")
+    expect(proforma2FileTitle({ from: FROM, to: TO, membershipNo: "A/12" })).toBe("Proforma-2-Membership-Register-A-12-as-on-30-11-2026")
+  })
+
+  it("print and Excel carry the single-member header", () => {
+    const d: Proforma2Data = {
+      members: [REFERENCE], registeredCount: 1, from: TO, to: TO, membershipNo: "1001",
+      societyName: "Society", generatedBy: "clerk", generatedOn: new Date(2026, 11, 10, 9, 0, 0),
+    }
+    for (const out of [buildProforma2Html(d), buildProforma2Workbook(d)]) {
+      expect(out).toContain("Membership No : 1001")
+      expect(out).toContain("As on : 30-11-2026")
+      expect(out).not.toContain("From Date :")
+    }
   })
 })

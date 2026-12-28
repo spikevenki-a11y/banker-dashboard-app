@@ -44,6 +44,7 @@ import { LensInput } from "@/components/lens-input"
 import { MemberLookupDialog, type MemberLookupResult } from "@/components/lookups/member-lookup"
 import { DashboardWrapper } from "@/app/_components/dashboard-wrapper"
 import { MemberSummaryCard, useMemberSummary } from "@/components/member-summary-card"
+import { ShareTransactionsTable } from "@/components/share-transactions-table"
 import { formatCurrency } from "@/lib/number-format"
 
 type MemberInfo = {
@@ -125,7 +126,7 @@ function ShareDepositContent() {
     setIsLoadingTxns(true)
     try {
       const res = await fetch(
-        `/api/share/transactions?membership_no=${encodeURIComponent(no)}&type=DEPOSIT&limit=10`,
+        `/api/share/transactions?membership_no=${encodeURIComponent(no)}&limit=10`,
         { credentials: "include" }
       )
       const data = await res.json()
@@ -432,7 +433,7 @@ function ShareDepositContent() {
 
                 {/* Step 3: Recent Transactions */}
                 {memberInfo && (
-                  <Card>
+                  <Card className="shadow-none">
                     <CardHeader>
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-3">
@@ -441,17 +442,16 @@ function ShareDepositContent() {
                           </div>
                           <div>
                             <CardTitle className="text-lg">Recent Transactions</CardTitle>
-                            <CardDescription>Last 10 share deposit transactions for this member</CardDescription>
+                            <CardDescription>Last 10 share transactions for this member</CardDescription>
                           </div>
                         </div>
                         <Button
                           variant="outline"
-                          size="sm"
                           onClick={() => fetchTransactions(memberInfo.membership_no)}
                           disabled={isLoadingTxns}
-                          className="bg-transparent"
+                          className="h-11 border-slate-300 bg-card px-4 text-base font-semibold dark:border-input"
                         >
-                          {isLoadingTxns ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <History className="mr-2 h-4 w-4" />}
+                          {isLoadingTxns && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
                           Refresh
                         </Button>
                       </div>
@@ -464,48 +464,10 @@ function ShareDepositContent() {
                       ) : transactions.length === 0 ? (
                         <div className="flex flex-col items-center justify-center py-8 text-center">
                           <History className="h-8 w-8 text-muted-foreground" />
-                          <p className="mt-2 text-sm text-muted-foreground">No share deposit transactions found.</p>
+                          <p className="mt-2 text-sm text-muted-foreground">No share transactions found.</p>
                         </div>
                       ) : (
-                        <div className="overflow-x-auto">
-                          <Table>
-                            <TableHeader>
-                              <TableRow>
-                                <TableHead>Date</TableHead>
-                                <TableHead>Voucher</TableHead>
-                                <TableHead>Batch</TableHead>
-                                <TableHead>Narration</TableHead>
-                                <TableHead className="text-right">Amount</TableHead>
-                                <TableHead>Status</TableHead>
-                              </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                              {transactions.map((txn) => (
-                                <TableRow key={txn.id}>
-                                  <TableCell className="whitespace-nowrap text-sm">{formatDate(txn.business_date)}</TableCell>
-                                  <TableCell className="text-sm">
-                                    <Badge variant="outline">{txn.voucher_type || "---"}</Badge>
-                                    {txn.voucher_no ? <span className="ml-1 text-xs text-muted-foreground">#{txn.voucher_no}</span> : null}
-                                  </TableCell>
-                                  <TableCell className="font-mono text-sm">{txn.gl_batch_id || "---"}</TableCell>
-                                  <TableCell className="max-w-[150px] truncate text-sm">{txn.narration || "---"}</TableCell>
-                                  <TableCell className="text-right font-semibold text-teal-600">
-                                    {formatCurrency(txn.credit_amount)}
-                                  </TableCell>
-                                  <TableCell>
-                                    <Badge variant="outline" className={
-                                      txn.status === "COMPLETED" ? "border-teal-300 text-teal-700" :
-                                      txn.status === "REJECTED" ? "border-red-300 text-red-700" :
-                                      "border-amber-300 text-amber-700"
-                                    }>
-                                      {txn.status || "---"}
-                                    </Badge>
-                                  </TableCell>
-                                </TableRow>
-                              ))}
-                            </TableBody>
-                          </Table>
-                        </div>
+                        <ShareTransactionsTable transactions={transactions} />
                       )}
                     </CardContent>
                   </Card>

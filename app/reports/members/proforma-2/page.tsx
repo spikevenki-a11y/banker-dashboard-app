@@ -10,9 +10,11 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { reportBackHref } from "../../_components/report-origin"
 import { useBranchInfo } from "../../_components/use-branch-info"
-import { HISTORY_HEADINGS, MACHINERY_ITEMS, PROFORMA2_TITLE, amt, cardRows, dmy, proforma2FileTitle, type Proforma2Data } from "@/lib/print/proforma-2"
+import { HISTORY_HEADINGS, MACHINERY_ITEMS, PROFORMA2_TITLE, amt, cardRows, dmy, proforma2FileTitle, proforma2PeriodLines, type Proforma2Data } from "@/lib/print/proforma-2"
 import { outputProforma2 } from "@/lib/print/print-proforma-2"
 import { buildProforma2Workbook } from "@/lib/reports/proforma-2-excel"
 import type { P2Member } from "@/lib/reports/proforma-2"
@@ -120,6 +122,10 @@ function Proforma2Content() {
   const now = new Date()
   const [fromDate, setFromDate] = useState(isoDate(new Date(now.getFullYear(), now.getMonth(), 1)))
   const [toDate, setToDate] = useState(isoDate(now))
+  // Optional: the register for this one member (blank = every member registered in the period)
+  const [membershipNo, setMembershipNo] = useState("")
+  const [memberSearchOpen, setMemberSearchOpen] = useState(false)
+  const singleMemberNo = membershipNo.trim()
   const [data, setData] = useState<Proforma2Data | null>(null)
   const [page, setPage] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -127,6 +133,10 @@ function Proforma2Content() {
   const [error, setError] = useState("")
 
   function validate(): string {
+    if (singleMemberNo) {
+      if (!/^[A-Za-z0-9/-]{1,30}$/.test(singleMemberNo)) return "Please enter a valid Membership No"
+      return toDate ? "" : "Please select the To Date"
+    }
     if (!fromDate || !toDate) return "Please select the From Date and To Date"
     if (toDate < fromDate) return "To Date must be on or after From Date"
     return ""
@@ -138,7 +148,7 @@ function Proforma2Content() {
     setLoading(true)
     setError("")
     try {
-      const qs = new URLSearchParams({ from: fromDate, to: toDate })
+      const qs = new URLSearchParams(singleMemberNo ? { membership_no: singleMemberNo, to: toDate } : { from: fromDate, to: toDate })
       const res = await fetch(`/api/reports/members/proforma-2?${qs}`, { credentials: "include", cache: "no-store" })
       const json = await res.json()
       if (!res.ok) throw new Error(json.error || "Failed to load report")
@@ -155,7 +165,9 @@ function Proforma2Content() {
   }
 
   // Exports always use the records for the filters on screen (reloaded if the filters changed)
-  const current = () => (data && data.from === fromDate && data.to === toDate ? Promise.resolve(data) : load())
+  const sameFilters = (d: Proforma2Data) =>
+    (d.membershipNo || "") === singleMemberNo && d.to === toDate && (!!singleMemberNo || d.from === fromDate)
+  const current = () => (data && sameFilters(data) ? Promise.resolve(data) : load())
 
   async function output(mode: "print" | "preview" | "pdf") {
     // Open the preview tab inside the click so popup blockers allow it
@@ -196,7 +208,7 @@ function Proforma2Content() {
           </Button>
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-foreground">Membership Register</h1>
-            <p className="text-sm text-muted-foreground">Proforma 2 · particulars of every member registered in the period</p>
+            <p className="text-sm text-muted-foreground">Proforma 2 · particulars of every member registered in the period, or of one member</p>
           </div>
         </div>
 
@@ -205,10 +217,11 @@ function Proforma2Content() {
             <CardTitle className="text-base">Report filters</CardTitle>
             <CardDescription>
               Memberships registered (joined) between the From and To dates, whatever their status now; share capital, borrowings and deposits up to the To Date.
+              Enter a Membership No to get the register for that member only (any join date).
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid gap-4 md:grid-cols-3">
+            <div className="grid gap-4 md:grid-cols-4">
               <div className="space-y-1.5">
                 <Label>Branch</Label>
                 {/* Reports are limited to the signed-in branch, as everywhere in the app */}
@@ -220,12 +233,34 @@ function Proforma2Content() {
                 </Select>
               </div>
               <div className="space-y-1.5">
+                <Label htmlFor="p2-member">Membership No</Label>
+                <LensInput
+                  id="p2-member"
+                  placeholder="All members (optional)"
+                  value={membershipNo}
+                  onChange={(e) => setMembershipNo(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") load() }}
+                  autoComplete="off"
+                  onLensClick={() => setMemberSearchOpen(true)}
+                  lensLabel="Search member"
+                />
+              </div>
+              <div className="space-y-1.5">
                 <Label htmlFor="p2-from">From Date</Label>
-                <Input id="p2-from" type="date" value={fromDate} max={toDate || undefined} onChange={(e) => setFromDate(e.target.value)} />
+                <Input
+                  id="p2-from"
+                  type="date"
+                  value={fromDate}
+                  max={toDate || undefined}
+                  disabled={!!singleMemberNo}
+                  title={singleMemberNo ? "Not used for a single member" : undefined}
+                  onChange={(e) => setFromDate(e.target.value)}
+                />
+                {singleMemberNo && <p className="text-xs text-muted-foreground">Not used for a single member.</p>}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="p2-to">To Date</Label>
-                <Input id="p2-to" type="date" value={toDate} min={fromDate || undefined} onChange={(e) => setToDate(e.target.value)} />
+                <Input id="p2-to" type="date" value={toDate} min={singleMemberNo ? undefined : fromDate || undefined} onChange={(e) => setToDate(e.target.value)} />
               </div>
             </div>
 
@@ -266,14 +301,15 @@ function Proforma2Content() {
               <div className="text-base font-bold">{data.societyName}</div>
               <div className="text-sm font-semibold">{PROFORMA2_TITLE}</div>
               <div className="pt-2 text-right text-xs">
-                <div>From Date : {dmy(data.from)}</div>
-                <div>To : {dmy(data.to)}</div>
+                {proforma2PeriodLines(data).map((l) => <div key={l}>{l}</div>)}
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
-              <p className={`text-sm ${data.members.length === data.registeredCount ? "text-muted-foreground" : "text-destructive"}`}>
-                {data.members.length} {data.members.length === 1 ? "member" : "members"} in the register · {data.registeredCount} memberships registered in the period
-              </p>
+              {!data.membershipNo && (
+                <p className={`text-sm ${data.members.length === data.registeredCount ? "text-muted-foreground" : "text-destructive"}`}>
+                  {data.members.length} {data.members.length === 1 ? "member" : "members"} in the register · {data.registeredCount} memberships registered in the period
+                </p>
+              )}
               {data.members.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No memberships were registered in this period.</p>
               ) : (
@@ -296,6 +332,15 @@ function Proforma2Content() {
           </Card>
         )}
       </main>
+      <MemberLookupDialog
+        open={memberSearchOpen}
+        onOpenChange={setMemberSearchOpen}
+        typedMembershipNo={membershipNo}
+        onSelect={(m) => {
+          setMembershipNo(String(m.membership_no))
+          setMemberSearchOpen(false)
+        }}
+      />
     </DashboardWrapper>
   )
 }

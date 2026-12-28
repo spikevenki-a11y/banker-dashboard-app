@@ -6,6 +6,7 @@ import {
   addressText,
   buildHistory,
   genderText,
+  membershipNoFilter,
   nomineeItems,
   sortRegister,
   type P2Entry,
@@ -14,7 +15,10 @@ import {
 } from "@/lib/reports/proforma-2"
 
 /**
- * GET /api/reports/members/proforma-2?from=YYYY-MM-DD&to=YYYY-MM-DD
+ * GET /api/reports/members/proforma-2?from=YYYY-MM-DD&to=YYYY-MM-DD[&membership_no=…]
+ *
+ * With membership_no the register is for that one member of the branch, whatever its join
+ * date (From is then not needed); its history is still up to the To date.
  *
  * Membership Register (Proforma 2) for the signed-in user's branch (the same branch rule as
  * every other report): every membership registered (join_date) in the period, whatever its
@@ -26,8 +30,11 @@ const ISO = /^\d{4}-\d{2}-\d{2}$/
 const validDate = (s: string) =>
   ISO.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().startsWith(s)
 
-// The memberships in the register ($1 branch, $2 from, $3 to)
-const IN_PERIOD = `SELECT membership_no FROM memberships WHERE branch_id = $1::bigint AND join_date BETWEEN $2::date AND $3::date`
+// Which memberships are in the register ($1 branch, $2 from, $3 to, $4 membership no or null):
+// one member when $4 is given, else every membership registered in the period
+const SELECTED = (m: string) =>
+  `(CASE WHEN $4::text IS NULL THEN ${m}join_date BETWEEN $2::date AND $3::date ELSE ${m}membership_no::text = $4::text END)`
+const IN_PERIOD = `SELECT membership_no FROM memberships WHERE branch_id = $1::bigint AND ${SELECTED("")}`
 
 // The officer who approved a voucher (gl_batches.checker_id), for the Initial column
 const APPROVER = `LEFT JOIN users u ON u.id::text = gb.checker_id::text`
@@ -38,13 +45,21 @@ export async function GET(req: NextRequest) {
   const branchId = session.branch
 
   const sp = req.nextUrl.searchParams
-  const from = sp.get("from") || ""
+  const membershipNo = membershipNoFilter(sp.get("membership_no"))
+  if (membershipNo === undefined) {
+    return NextResponse.json({ error: "Please enter a valid Membership No" }, { status: 400 })
+  }
   const to = sp.get("to") || ""
+  // A single member's register has no period: From is not used (reported as the To date)
+  const from = membershipNo ? to : sp.get("from") || ""
   if (!validDate(from) || !validDate(to)) {
-    return NextResponse.json({ error: "Please select a valid From Date and To Date" }, { status: 400 })
+    return NextResponse.json(
+      { error: membershipNo ? "Please select a valid To Date" : "Please select a valid From Date and To Date" },
+      { status: 400 }
+    )
   }
   if (to < from) return NextResponse.json({ error: "To Date must be on or after From Date" }, { status: 400 })
-  const p = [branchId, from, to]
+  const p = [branchId, from, to, membershipNo]
 
   try {
     const [members, nominees, shares, loans, deposits, count, branch, user] = await Promise.all([
@@ -82,7 +97,7 @@ export async function GET(req: NextRequest) {
               WHERE d.customer_code = m.customer_code AND d.document_type = 'PHOTO' AND d.is_active
               ORDER BY d.created_at DESC LIMIT 1
            ) ph ON true
-          WHERE m.branch_id = $1 AND m.join_date BETWEEN $2::date AND $3::date`,
+          WHERE m.branch_id = $1 AND ${SELECTED("m.")}`,
         p
       ),
       // Nominees of the membership itself (nominee_details keyed by membership no.)
@@ -137,10 +152,14 @@ export async function GET(req: NextRequest) {
             AND da.membership_no IN (${IN_PERIOD})`,
         p
       ),
-      pool.query(`SELECT COUNT(*)::int AS n FROM memberships WHERE branch_id = $1 AND join_date BETWEEN $2::date AND $3::date`, p),
+      pool.query(`SELECT COUNT(*)::int AS n FROM memberships WHERE branch_id = $1 AND ${SELECTED("")}`, p),
       pool.query(`SELECT bank_name, branch_name FROM branchparameters WHERE branch_id = $1`, [branchId]),
       pool.query(`SELECT username, full_name FROM users WHERE id = $1`, [session.userId]),
     ])
+
+    if (membershipNo && members.rows.length === 0) {
+      return NextResponse.json({ error: `Membership No ${membershipNo} was not found in this branch.` }, { status: 404 })
+    }
 
     const nomineesOf = new Map<string, P2Nominee[]>()
     for (const r of nominees.rows as any[]) {
@@ -205,6 +224,7 @@ export async function GET(req: NextRequest) {
       success: true,
       from,
       to,
+      membershipNo,
       // The society the register is for: the branch master's name (as on every printed register)
       societyName: str(branch.rows[0]?.branch_name || branch.rows[0]?.bank_name),
       generatedBy: str(user.rows[0]?.username || user.rows[0]?.full_name),

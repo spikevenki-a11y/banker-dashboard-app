@@ -11,7 +11,7 @@
  */
 import { INDIAN_AMOUNT_FORMAT } from "./proforma-10-excel"
 import type { P2Member } from "./proforma-2"
-import { HISTORY_HEADINGS, MACHINERY_ITEMS, PROFORMA2_TITLE, cardRows, dateTime, dmy, type Proforma2Data } from "@/lib/print/proforma-2"
+import { HISTORY_HEADINGS, MACHINERY_ITEMS, PROFORMA2_TITLE, cardRows, dateTime, proforma2PeriodLines, type Proforma2Data } from "@/lib/print/proforma-2"
 
 const xml = (s: unknown) =>
   String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
@@ -100,8 +100,7 @@ export function buildProforma2Workbook(d: Proforma2Data): string {
   const rows: string[] = [
     `<Row ss:Height="20">${str(d.societyName ?? "", "society", ` ss:MergeAcross="${LAST}"`)}</Row>`,
     `<Row ss:Height="18">${str(PROFORMA2_TITLE, "title", ` ss:MergeAcross="${LAST}"`)}</Row>`,
-    `<Row>${str(`From Date : ${dmy(d.from)}`, "right", ` ss:Index="${LAST - 1}" ss:MergeAcross="1"`)}</Row>`,
-    `<Row>${str(`To : ${dmy(d.to)}`, "right", ` ss:Index="${LAST - 1}" ss:MergeAcross="1"`)}</Row>`,
+    ...proforma2PeriodLines(d).map((l) => `<Row>${str(l, "right", ` ss:Index="${LAST - 1}" ss:MergeAcross="1"`)}</Row>`),
     `<Row/>`,
   ]
   const breaks: number[] = []
