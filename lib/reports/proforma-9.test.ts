@@ -292,6 +292,9 @@ describe("print and Excel", () => {
     expect(html.match(/Generated On/g)).toHaveLength(1)
     expect(proforma9FileTitle(d)).toBe("Proforma-9-MT-LT-Loan-Ledger-01-06-2025-to-14-12-2025")
     expect(proforma9FileTitle(data)).toBe("Proforma-9-MT-LT-Loan-Ledger-Loan-002113-01-06-2025-to-14-12-2025")
+    // one member's loans: named by the membership number; a single loan keeps the loan number
+    expect(proforma9FileTitle({ ...d, membershipNo: "1203/A" })).toBe("Proforma-9-MT-LT-Loan-Ledger-Member-1203-A-01-06-2025-to-14-12-2025")
+    expect(proforma9FileTitle({ ...data, membershipNo: "1203" })).toBe("Proforma-9-MT-LT-Loan-Ledger-Loan-002113-01-06-2025-to-14-12-2025")
   })
 
   it("exports numbers and dates as cell types in the reference layout", () => {

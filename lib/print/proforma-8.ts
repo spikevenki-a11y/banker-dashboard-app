@@ -44,6 +44,8 @@ export type Proforma8Data = {
   to: string
   /** Scheme of the run ("Short Term Loan / Jewel Loan", or a scheme) */
   schemeName: string
+  /** The member whose loans were asked for (blank/null = every member) */
+  membershipNo?: string | null
   societyName?: string
   generatedBy?: string
   generatedOn?: Date
@@ -472,8 +474,9 @@ function segmentHtml(s: P8Section, seg: P8Segment): string {
 
 // ── Documents ────────────────────────────────────────────────────────────────
 
-export function proforma8FileTitle(dd: Pick<Proforma8Data, "from" | "to" | "loans">): string {
-  const loan = dd.loans.length === 1 ? `-Loan-${dd.loans[0].loanNo}` : ""
+export function proforma8FileTitle(dd: Pick<Proforma8Data, "from" | "to" | "loans" | "membershipNo">): string {
+  const member = dd.membershipNo ? `-Member-${String(dd.membershipNo).replace(/[^A-Za-z0-9-]/g, "-")}` : ""
+  const loan = dd.loans.length === 1 ? `-Loan-${dd.loans[0].loanNo}` : member
   return `Proforma-8-Short-Term-Loan-Ledger${loan}-${dmy(dd.from)}-to-${dmy(dd.to)}`
 }
 

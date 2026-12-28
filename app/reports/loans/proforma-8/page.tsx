@@ -10,6 +10,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { reportBackHref } from "../../_components/report-origin"
 import { useBranchInfo } from "../../_components/use-branch-info"
 import { P8_LABELS, P8_LEDGER_NUMBERS, P8_NIL, P8_NONE, P8_TITLE, amt, dmy, gsrEntryText, proforma8FileTitle, rate, wt, type Proforma8Data } from "@/lib/print/proforma-8"
@@ -174,6 +176,11 @@ function LedgerContent() {
   const [toDate, setToDate] = useState(m1)
   const [scheme, setScheme] = useState(ALL)
   const [loan, setLoan] = useState(ALL)
+  // Optional: one member's loans (blank = every member). The loan list follows it after a short pause in typing.
+  const [membershipNo, setMembershipNo] = useState("")
+  const [memberKey, setMemberKey] = useState("")
+  const [memberSearchOpen, setMemberSearchOpen] = useState(false)
+  const [loansLoading, setLoansLoading] = useState(false)
   const [schemes, setSchemes] = useState<Scheme[]>([])
   const [loans, setLoans] = useState<Loan[]>([])
   const [data, setData] = useState<ReportData | null>(null)
@@ -190,21 +197,44 @@ function LedgerContent() {
   }, [])
 
   useEffect(() => {
+    const v = membershipNo.trim()
+    if (v === memberKey) return
+    const t = setTimeout(() => setMemberKey(v), 400)
+    return () => clearTimeout(t)
+  }, [membershipNo, memberKey])
+
+  useEffect(() => {
+    let stale = false
     setLoan(ALL)
-    fetch(`/api/reports/loans/proforma-8?list=loans&scheme=${encodeURIComponent(scheme)}`, { credentials: "include", cache: "no-store" })
+    setLoansLoading(true)
+    const qs = new URLSearchParams({ list: "loans", scheme })
+    if (memberKey) qs.set("member", memberKey)
+    fetch(`/api/reports/loans/proforma-8?${qs}`, { credentials: "include", cache: "no-store" })
       .then((r) => r.json())
-      .then((j) => setLoans(Array.isArray(j.loans) ? j.loans : []))
-      .catch(() => setLoans([]))
-  }, [scheme])
+      .then((j) => {
+        if (stale) return
+        const list: Loan[] = Array.isArray(j.loans) ? j.loans : []
+        setLoans(list)
+        // A member with a single loan: select it
+        if (memberKey && list.length === 1) setLoan(list[0].loanNo)
+      })
+      .catch(() => { if (!stale) setLoans([]) })
+      .finally(() => { if (!stale) setLoansLoading(false) })
+    return () => { stale = true }
+  }, [scheme, memberKey])
+
+  const memberName = memberKey ? loans.find((l) => l.name)?.name ?? "" : ""
 
   function validate(): string {
     if (!fromDate || !toDate) return "Please select the From Date and To Date"
     if (toDate < fromDate) return "To Date must be on or after From Date"
+    if (membershipNo.trim() !== memberKey) return "Please wait – the member's loans are being loaded"
     return ""
   }
 
   const query = () => {
     const qs = new URLSearchParams({ from: fromDate, to: toDate, scheme })
+    if (memberKey) qs.set("member", memberKey)
     if (loan !== ALL) qs.set("loan", loan)
     return qs.toString()
   }
@@ -284,7 +314,7 @@ function LedgerContent() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <form className="grid gap-4 md:grid-cols-5" onSubmit={(e) => { e.preventDefault(); load() }}>
+            <form className="grid gap-4 md:grid-cols-3 xl:grid-cols-4" onSubmit={(e) => { e.preventDefault(); load() }}>
               <div className="space-y-1.5">
                 <Label>Branch</Label>
                 <Select value="session" disabled>
@@ -305,12 +335,35 @@ function LedgerContent() {
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label>Loan</Label>
-                <Select value={loan} onValueChange={setLoan}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                <Label htmlFor="p8-member">Membership No</Label>
+                <LensInput
+                  id="p8-member"
+                  placeholder="All members (optional)"
+                  value={membershipNo}
+                  onChange={(e) => setMembershipNo(e.target.value)}
+                  autoComplete="off"
+                  onLensClick={() => setMemberSearchOpen(true)}
+                  lensLabel="Search member"
+                />
+                {memberKey && !loansLoading && (
+                  <p className={`text-xs ${loans.length ? "text-muted-foreground" : "text-destructive"}`}>
+                    {loans.length
+                      ? `${memberName ? `${memberName} · ` : ""}${loans.length} loan${loans.length === 1 ? "" : "s"}`
+                      : "No Short Term or Jewel loan for this member in the selected scheme(s)"}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="p8-loan">Loan</Label>
+                <Select value={loan} onValueChange={setLoan} disabled={loansLoading}>
+                  <SelectTrigger id="p8-loan"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={ALL}>All loans of the scheme(s)</SelectItem>
-                    {loans.map((l) => <SelectItem key={l.loanNo} value={l.loanNo}>{l.loanNo} – {l.name || l.membershipNo}</SelectItem>)}
+                    <SelectItem value={ALL}>{memberKey ? "All loans of the member" : "All loans of the scheme(s)"}</SelectItem>
+                    {loans.map((l) => (
+                      <SelectItem key={l.loanNo} value={l.loanNo}>
+                        {l.loanNo} – {memberKey ? l.schemeName : l.name || l.membershipNo}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -388,6 +441,17 @@ function LedgerContent() {
           </Card>
         )}
       </main>
+      <MemberLookupDialog
+        open={memberSearchOpen}
+        onOpenChange={setMemberSearchOpen}
+        typedMembershipNo={membershipNo}
+        onSelect={(m) => {
+          const no = String(m.membership_no).trim()
+          setMembershipNo(no)
+          setMemberKey(no)
+          setMemberSearchOpen(false)
+        }}
+      />
     </DashboardWrapper>
   )
 }

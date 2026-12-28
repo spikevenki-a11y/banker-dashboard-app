@@ -16,6 +16,7 @@ import {
   buildProforma8Html,
   estimateProforma8Layout,
   paginateProforma8,
+  proforma8FileTitle,
   proforma8Sections,
   type Proforma8Data,
   type Proforma8Layout,
@@ -355,5 +356,21 @@ describe("Proforma 8 — Excel", () => {
     const close = (xml.match(/<\/Row>|<Row\/>|<Row [^>]*\/>/g) ?? []).length
     expect(open).toBe(close)
     expect((xml.match(/<Cell/g) ?? []).length).toBe((xml.match(/<\/Cell>|<Cell [^>]*\/>/g) ?? []).length)
+  })
+})
+
+describe("Proforma 8 — file name", () => {
+  const one = buildLoan(loan({ txns: [tx("2026-11-02", "DISBURSEMENT", 1000)] }), ...NOV)
+  const two = [one, { ...one, loanNo: "991" }]
+  const base = { from: "2026-11-01", to: "2026-11-30" }
+
+  it("names a whole run by its period", () => {
+    expect(proforma8FileTitle({ ...base, loans: two })).toBe("Proforma-8-Short-Term-Loan-Ledger-01-11-2026-to-30-11-2026")
+    expect(proforma8FileTitle({ ...base, loans: two, membershipNo: null })).toBe("Proforma-8-Short-Term-Loan-Ledger-01-11-2026-to-30-11-2026")
+  })
+
+  it("names one member's loans by the membership number, and one loan by the loan number", () => {
+    expect(proforma8FileTitle({ ...base, loans: two, membershipNo: "1203/A" })).toBe("Proforma-8-Short-Term-Loan-Ledger-Member-1203-A-01-11-2026-to-30-11-2026")
+    expect(proforma8FileTitle({ ...base, loans: [one], membershipNo: "1203" })).toBe(`Proforma-8-Short-Term-Loan-Ledger-Loan-${one.loanNo}-01-11-2026-to-30-11-2026`)
   })
 })
