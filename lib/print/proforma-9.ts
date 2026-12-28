@@ -58,6 +58,8 @@ export type Proforma9Data = {
   to: string
   /** Scheme of the run ("Medium Term / Long Term Loan", "Long Term Loan", or a scheme) */
   schemeName: string
+  /** The member whose loans were asked for (blank/null = every member) */
+  membershipNo?: string | null
   societyName?: string
   generatedBy?: string
   generatedOn?: Date
@@ -314,8 +316,9 @@ export function paginateProforma9(d: Proforma9Data, layout: Proforma9Layout): P9
 
 // ── Documents ────────────────────────────────────────────────────────────────
 
-export function proforma9FileTitle(d: Pick<Proforma9Data, "from" | "to" | "ledgers">): string {
-  const loan = d.ledgers.length === 1 ? `-Loan-${d.ledgers[0].loanNo}` : ""
+export function proforma9FileTitle(d: Pick<Proforma9Data, "from" | "to" | "ledgers" | "membershipNo">): string {
+  const member = d.membershipNo ? `-Member-${String(d.membershipNo).replace(/[^A-Za-z0-9-]/g, "-")}` : ""
+  const loan = d.ledgers.length === 1 ? `-Loan-${d.ledgers[0].loanNo}` : member
   return `Proforma-9-MT-LT-Loan-Ledger${loan}-${dmy(d.from)}-to-${dmy(d.to)}`
 }
 

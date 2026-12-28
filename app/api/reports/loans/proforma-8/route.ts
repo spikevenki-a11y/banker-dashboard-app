@@ -3,6 +3,7 @@ import pool from "@/lib/connection/db"
 import { getSession } from "@/lib/auth/session"
 import { duesFor, loadLoanContext } from "@/lib/loan-dues-context"
 import { initialsOf } from "@/lib/reports/proforma-1"
+import { membershipNoFilter } from "@/lib/reports/proforma-2"
 import { interestDuesInPeriod, type P9InterestDue, type P9Txn } from "@/lib/reports/proforma-9"
 import type { P24Event } from "@/lib/reports/proforma-24"
 import {
@@ -19,9 +20,9 @@ import {
 } from "@/lib/reports/proforma-8"
 
 /**
- * GET /api/reports/loans/proforma-8?from=YYYY-MM-DD&to=YYYY-MM-DD[&scheme=ALL|ST|GOLD|<scheme id>][&loan=<loan no>]
- * GET /api/reports/loans/proforma-8?list=schemes            — the branch's short term and jewel loan schemes
- * GET /api/reports/loans/proforma-8?list=loans[&scheme=…]    — their disbursed loans
+ * GET /api/reports/loans/proforma-8?from=YYYY-MM-DD&to=YYYY-MM-DD[&scheme=ALL|ST|GOLD|<scheme id>][&member=<membership no>][&loan=<loan no>]
+ * GET /api/reports/loans/proforma-8?list=schemes                       — the branch's short term and jewel loan schemes
+ * GET /api/reports/loans/proforma-8?list=loans[&scheme=…][&member=…]    — their disbursed loans (of one member)
  *
  * Short Term Loan Ledger (Proforma 8) of the signed-in user's branch (session.branch, as every
  * other report; role access to /api/reports/** is enforced by the proxy). Read-only. How each
@@ -55,8 +56,8 @@ async function stSchemes(branchId: unknown): Promise<Scheme[]> {
     .filter((s): s is Scheme => s.scope !== null)
 }
 
-/** Loans of the schemes with a disbursement (any status) on or before a date. */
-async function loansOf(branchId: unknown, schemeIds: number[], upTo: string | null) {
+/** Loans of the schemes (of one member, when given) with a disbursement (any status) on or before a date. */
+async function loansOf(branchId: unknown, schemeIds: number[], upTo: string | null, membershipNo: string | null = null) {
   if (!schemeIds.length) return []
   const { rows } = await pool.query(
     `SELECT la.loan_application_id::text AS loan_no, la.membership_no, la.scheme_id, c.full_name
@@ -70,11 +71,12 @@ async function loansOf(branchId: unknown, schemeIds: number[], upTo: string | nu
           ORDER BY (c.branch_id = la.branch_id) DESC NULLS LAST, c.updated_at DESC NULLS LAST LIMIT 1
        ) c ON true
       WHERE la.branch_id = $1::bigint AND la.scheme_id = ANY($2::int[])
+        AND ($4::text IS NULL OR TRIM(la.membership_no::text) = $4::text)
         AND EXISTS (SELECT 1 FROM loan_transaction_details t
                      WHERE t.branch_id = la.branch_id AND t.loan_account_no = la.loan_application_id::text
                        AND t.transaction_type = 'DISBURSEMENT' AND ($3::date IS NULL OR t.transaction_date <= $3::date))
       ORDER BY la.loan_application_id`,
-    [branchId, schemeIds, upTo]
+    [branchId, schemeIds, upTo, membershipNo]
   )
   return rows.map((r: any) => ({ loanNo: str(r.loan_no), membershipNo: str(r.membership_no), name: str(r.full_name), schemeId: Number(r.scheme_id) }))
 }
@@ -96,12 +98,16 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "The selected scheme is not a Short Term or Jewel loan scheme of this branch" }, { status: 400 })
     const scope = parsed.kind === "SCHEME" ? schemes.filter((s) => s.schemeId === parsed.schemeId) : parsed.kind === "SCOPE" ? schemes.filter((s) => s.scope === parsed.scope) : schemes
 
+    // Optional: only the loans of one member (blank = every member)
+    const member = membershipNoFilter(sp.get("member"))
+    if (member === undefined) return NextResponse.json({ error: "Invalid membership number" }, { status: 400 })
+
     const list = sp.get("list")
     if (list === "schemes") {
       return NextResponse.json({ success: true, schemes: schemes.map(({ schemeId, schemeName, loanType, scope }) => ({ schemeId, schemeName, loanType, scope })) })
     }
     if (list === "loans") {
-      const loans = await loansOf(branchId, scope.map((s) => s.schemeId), null)
+      const loans = await loansOf(branchId, scope.map((s) => s.schemeId), null, member)
       const name = new Map(schemes.map((s) => [s.schemeId, s.schemeName]))
       return NextResponse.json({ success: true, loans: loans.map((l) => ({ ...l, schemeName: name.get(l.schemeId) ?? "" })) })
     }
@@ -113,11 +119,20 @@ export async function GET(req: NextRequest) {
     const loanParam = str(sp.get("loan"))
     if (loanParam && !/^\d{1,18}$/.test(loanParam)) return NextResponse.json({ error: "Invalid loan number" }, { status: 400 })
 
-    let loans = await loansOf(branchId, scope.map((s) => s.schemeId), loanParam ? null : to)
+    let loans = await loansOf(branchId, scope.map((s) => s.schemeId), loanParam ? null : to, member)
+    const inScheme = parsed.kind !== "ALL" ? " in the selected scheme" : ""
     if (loanParam) {
       loans = loans.filter((l) => l.loanNo === loanParam)
       if (!loans.length)
-        return NextResponse.json({ error: `Loan ${loanParam} is not a disbursed Short Term or Jewel loan of this branch${parsed.kind !== "ALL" ? " in the selected scheme" : ""}` }, { status: 400 })
+        return NextResponse.json(
+          { error: `Loan ${loanParam} is not a disbursed Short Term or Jewel loan of ${member ? `Membership No ${member} in ` : ""}this branch${inScheme}` },
+          { status: 400 }
+        )
+    } else if (member && !loans.length) {
+      return NextResponse.json(
+        { error: `Membership No ${member} has no Short Term or Jewel loan of this branch${inScheme} disbursed on or before ${to.split("-").reverse().join("-")}` },
+        { status: 404 }
+      )
     }
     const loanNos = loans.map((l) => l.loanNo)
     const memberNos = [...new Set(loans.map((l) => l.membershipNo).filter(Boolean))]
@@ -400,7 +415,8 @@ export async function GET(req: NextRequest) {
       built.push(buildLoan(input, from, to))
     }
 
-    const shown = loanParam ? built : built.filter(hasActivity)
+    // One loan, or one member's loans: shown even without activity in the period
+    const shown = loanParam || member ? built : built.filter(hasActivity)
     const schemeName =
       parsed.kind === "SCHEME"
         ? scope[0]?.schemeName ?? ""
@@ -414,6 +430,7 @@ export async function GET(req: NextRequest) {
       to,
       scheme: parsed.kind === "SCHEME" ? String(parsed.schemeId) : parsed.kind === "SCOPE" ? parsed.scope : "ALL",
       schemeName,
+      membershipNo: member,
       societyName: str(branch.rows[0]?.branch_name || branch.rows[0]?.bank_name),
       generatedBy: str(user.rows[0]?.username || user.rows[0]?.full_name),
       loans: shown,
