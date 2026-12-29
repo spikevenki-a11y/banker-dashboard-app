@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { ArrowLeft, ArrowLeftRight, PenLine, RefreshCw } from "lucide-react"
+import { ArrowLeft, ArrowLeftRight, ListOrdered, PenLine, RefreshCw } from "lucide-react"
 import { DashboardWrapper } from "../../_components/dashboard-wrapper"
 
 const portingCards = [
@@ -24,6 +24,15 @@ const portingCards = [
     color: "text-emerald-600",
     bgColor: "bg-emerald-50",
     href: "/settings/porting-utilities/update-ledger-balances",
+  },
+  {
+    id: "update-running-balance",
+    title: "Update Running Balance",
+    description: "Recalculate transaction running balances, module by module",
+    icon: ListOrdered,
+    color: "text-violet-600",
+    bgColor: "bg-violet-50",
+    href: "/settings/porting-utilities/update-running-balance",
   },
 ]
 
