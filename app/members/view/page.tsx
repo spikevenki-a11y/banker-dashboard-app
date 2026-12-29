@@ -939,7 +939,13 @@ export default function ViewMemberPage() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-7">
               <div className="space-y-1.5">
                 <Label className="text-xs font-medium text-muted-foreground">Membership No.</Label>
-                <LensInput
+                <Input
+                  placeholder="Enter membership no."
+                  value={searchFields.membership_no}
+                  onChange={(e) => setSearchFields({ ...searchFields, membership_no: e.target.value })}
+                  onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+                />
+                {/* <LensInput
                   placeholder="Enter membership no."
                   value={searchFields.membership_no}
                   autoComplete="off"
@@ -947,7 +953,7 @@ export default function ViewMemberPage() {
                   onKeyDown={(e) => e.key === "Enter" && handleSearch()}
                   onLensClick={() => setMemberLookupOpen(true)}
                   lensLabel="Search member"
-                />
+                /> */}
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-medium text-muted-foreground">Member Name</Label>
@@ -1568,7 +1574,7 @@ export default function ViewMemberPage() {
                                   {n.is_member ? `Yes${n.member_id ? ` (${n.member_id})` : ""}` : "No"}
                                 </TableCell>
                                 <TableCell className="whitespace-nowrap font-mono text-xs">{n.nominee_phone || "---"}</TableCell>
-                                <TableCell className="max-w-[220px] text-xs">{n.nominee_address || "---"}</TableCell>
+                                <TableCell className="min-w-[180px] max-w-[260px] whitespace-normal break-words text-xs leading-snug">{n.nominee_address || "---"}</TableCell>
                                 <TableCell className="text-right text-xs">
                                   {n.nominee_percentage != null ? `${n.nominee_percentage}%` : "---"}
                                 </TableCell>

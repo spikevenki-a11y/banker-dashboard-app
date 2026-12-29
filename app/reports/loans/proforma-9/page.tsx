@@ -105,9 +105,9 @@ function LedgerView({ l }: { l: P9Ledger }) {
             <tr>{P9_NUMBERS.map((n, i) => <th key={i} className={th}>{n}</th>)}</tr>
           </thead>
           <tbody>
-            {l.rows.length === 0 && <tr><td className={td} /><td colSpan={10} className={`${td} italic text-muted-foreground`}>{P9_NIL}</td></tr>}
+            {l.rows.length === 0 && <tr><td className={td} /><td colSpan={10} className={`${td}  text-muted-foreground`}>{P9_NIL}</td></tr>}
             {l.rows.map((r, i) => (
-              <tr key={i} className={r.kind === "OPENING" ? "italic" : ""}>
+              <tr key={i} className={r.kind === "OPENING" ? "" : ""}>
                 <td className={td}>{dmy(r.date)}</td>
                 <td className={td}>{r.particulars}</td>
                 <td className={tdR}>{val(r.debit)}</td>

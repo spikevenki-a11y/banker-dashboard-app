@@ -10,6 +10,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { LensInput } from "@/components/lens-input"
+import { MemberLookupDialog } from "@/components/lookups/member-lookup"
 import { reportBackHref } from "../../_components/report-origin"
 import { useBranchInfo } from "../../_components/use-branch-info"
 import { PROFORMA1_TITLE, amt, cnt, dmy, proforma1FileTitle, type Proforma1Data } from "@/lib/print/proforma-1"
@@ -153,6 +155,9 @@ function Proforma1Content() {
   const now = new Date()
   const [fromDate, setFromDate] = useState(isoDate(new Date(now.getFullYear(), now.getMonth(), 1)))
   const [toDate, setToDate] = useState(isoDate(now))
+  // Optional: the ledger of this one member (blank = every member)
+  const [membershipNo, setMembershipNo] = useState("")
+  const [memberSearchOpen, setMemberSearchOpen] = useState(false)
   const [data, setData] = useState<Proforma1Data | null>(null)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState<"" | "print" | "preview" | "pdf" | "excel">("")
@@ -171,6 +176,7 @@ function Proforma1Content() {
     setError("")
     try {
       const qs = new URLSearchParams({ from: fromDate, to: toDate })
+      if (membershipNo.trim()) qs.set("member", membershipNo.trim())
       const res = await fetch(`/api/reports/shares/proforma-1?${qs}`, { credentials: "include", cache: "no-store" })
       const json = await res.json()
       if (!res.ok) throw new Error(json.error || "Failed to load report")
@@ -186,7 +192,8 @@ function Proforma1Content() {
   }
 
   // Exports always use the figures for the filters on screen (reloaded if the filters changed)
-  const current = () => (data && data.from === fromDate && data.to === toDate ? Promise.resolve(data) : load())
+  const current = () =>
+    data && data.from === fromDate && data.to === toDate && (data.membershipNo || "") === membershipNo.trim() ? Promise.resolve(data) : load()
 
   async function output(mode: "print" | "preview" | "pdf") {
     // Open the preview tab inside the click so popup blockers allow it
@@ -236,7 +243,7 @@ function Proforma1Content() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid gap-4 md:grid-cols-3">
+            <div className="grid gap-4 md:grid-cols-4">
               <div className="space-y-1.5">
                 <Label>Branch</Label>
                 {/* Reports are limited to the signed-in branch, as everywhere in the app */}
@@ -246,6 +253,19 @@ function Proforma1Content() {
                     <SelectItem value="session">{branchInfo?.branch_name || "Your branch"}</SelectItem>
                   </SelectContent>
                 </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="p1-member">Membership No</Label>
+                <LensInput
+                  id="p1-member"
+                  placeholder="All members (optional)"
+                  value={membershipNo}
+                  onChange={(e) => setMembershipNo(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") load() }}
+                  autoComplete="off"
+                  onLensClick={() => setMemberSearchOpen(true)}
+                  lensLabel="Search member"
+                />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="p1-from">From Date</Label>
@@ -307,7 +327,11 @@ function Proforma1Content() {
                 </Alert>
               )}
               {data.members.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No member held shares during this period.</p>
+                <p className="text-sm text-muted-foreground">
+                  {data.membershipNo
+                    ? `Membership No ${data.membershipNo} has no approved share transactions up to the To Date.`
+                    : "No member held shares during this period."}
+                </p>
               ) : (
                 <LedgerTable data={data} />
               )}
@@ -316,6 +340,15 @@ function Proforma1Content() {
           </Card>
         )}
       </main>
+      <MemberLookupDialog
+        open={memberSearchOpen}
+        onOpenChange={setMemberSearchOpen}
+        typedMembershipNo={membershipNo}
+        onSelect={(m) => {
+          setMembershipNo(String(m.membership_no).trim())
+          setMemberSearchOpen(false)
+        }}
+      />
     </DashboardWrapper>
   )
 }

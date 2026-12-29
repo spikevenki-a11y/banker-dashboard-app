@@ -101,7 +101,6 @@ export default function TransactionsList() {
   const [loadingTxns, setLoadingTxns] = useState(false)
 
   // Transaction form state
-  const [transactionDate, setTransactionDate] = useState(new Date().toISOString().split('T')[0])
   const [transactionType, setTransactionType] = useState<"DEBIT" | "CREDIT">("DEBIT")
   const [voucherType, setVoucherType] = useState<"CASH" | "TRANSFER" | "">("")
   const [selectedBatch, setSelectedBatch] = useState<number>(0)
@@ -228,7 +227,6 @@ export default function TransactionsList() {
             amount: parseFloat(e.amount),
             description: e.description || `Expense ${transactionType}`
           })),
-          transaction_date: transactionDate,
           transaction_type: transactionType,
           voucher_type: voucherType,
           selected_batch: selectedBatch,
@@ -250,7 +248,7 @@ export default function TransactionsList() {
         entries_count: entries.length,
         transaction_type: transactionType,
         voucher_type: voucherType,
-        transaction_date: transactionDate,
+        transaction_date: data.transaction_date,
       })
       setShowSuccessDialog(true)
 
@@ -368,13 +366,13 @@ export default function TransactionsList() {
               {/* Transaction Details Row */}
               <div className="grid md:grid-cols-4 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="transactionDate">Transaction Date</Label>
+                  <Label htmlFor="transactionDate">Transaction Date (Business Date)</Label>
                   <Input
                     id="transactionDate"
-                    type="date"
-                    value={transactionDate}
-                    onChange={(e) => setTransactionDate(e.target.value)}
-                    disabled={submitting}
+                    value={formatDisplayDate(user?.businessDate, "")}
+                    readOnly
+                    className="bg-muted"
+                    title="Entries are always posted on the business date"
                   />
                 </div>
 

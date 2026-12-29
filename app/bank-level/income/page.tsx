@@ -1,14 +1,14 @@
 "use client"
 
 import { useState } from "react"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DashboardWrapper } from "../../_components/dashboard-wrapper"
 import AccountOpeningForm from "./_components/account-opening-form"
 import AccountsList from "./_components/accounts-list"
 import ViewAccount from "./_components/view-account"
 import TransactionsList from "./_components/transactions-list"
-import { Plus, List, Eye, CreditCard, ArrowLeft } from "lucide-react"
+import { ArrowLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useRouter } from "next/navigation"
 
@@ -16,6 +16,8 @@ export default function IncomePage() {
   const router = useRouter()
   const [activeTab, setActiveTab] = useState("list")
   const [selectedAccount, setSelectedAccount] = useState<string | null>(null)
+  const [newAccountLedger, setNewAccountLedger] = useState("")
+  const [transactionAccount, setTransactionAccount] = useState<string | null>(null)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
 
   const handleAccountCreated = () => {
@@ -23,14 +25,26 @@ export default function IncomePage() {
     setActiveTab("list")
   }
 
+  // Opening a tab by hand starts New Account and Transactions with nothing preselected
+  const handleTabChange = (tab: string) => {
+    setNewAccountLedger("")
+    setTransactionAccount(null)
+    setActiveTab(tab)
+  }
+
+  const handleAddAccount = (ledgerCode: string) => {
+    setNewAccountLedger(ledgerCode)
+    setActiveTab("open")
+  }
+
   const handleViewAccount = (accountNumber: string) => {
     setSelectedAccount(accountNumber)
     setActiveTab("view")
   }
 
-  const handleBackToList = () => {
-    setSelectedAccount(null)
-    setActiveTab("list")
+  const handleAddTransaction = (accountNumber: string) => {
+    setTransactionAccount(accountNumber)
+    setActiveTab("transactions")
   }
 
   return (
@@ -44,66 +58,48 @@ export default function IncomePage() {
             className="mb-4"
           >
             <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to Bank Level
+            Back to FAS
           </Button>
           <h1 className="text-3xl font-bold text-foreground">Income Module</h1>
           <p className="text-muted-foreground">Manage income accounts and transactions</p>
         </div>
 
         <Card>
-          <CardHeader>
-            <CardTitle>Income Accounts Management</CardTitle>
-            <CardDescription>
-              Create and manage income accounts based on the Chart of Accounts
-            </CardDescription>
-          </CardHeader>
           <CardContent>
-            <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+            <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
               <TabsList className="grid w-full grid-cols-4">
-                <TabsTrigger value="list" className="flex items-center gap-2">
-                  <List className="h-4 w-4" />
-                  <span className="hidden sm:inline">List Accounts</span>
-                </TabsTrigger>
-                <TabsTrigger value="open" className="flex items-center gap-2">
-                  <Plus className="h-4 w-4" />
-                  <span className="hidden sm:inline">Open Account</span>
-                </TabsTrigger>
-                <TabsTrigger value="view" className="flex items-center gap-2">
-                  <Eye className="h-4 w-4" />
-                  <span className="hidden sm:inline">View Account</span>
-                </TabsTrigger>
-                <TabsTrigger value="transactions" className="flex items-center gap-2">
-                  <CreditCard className="h-4 w-4" />
-                  <span className="hidden sm:inline">Transactions</span>
-                </TabsTrigger>
+                <TabsTrigger value="transactions">Transactions</TabsTrigger>
+                <TabsTrigger value="view">View Account</TabsTrigger>
+                <TabsTrigger value="list">List Accounts</TabsTrigger>
+                <TabsTrigger value="open">New Account</TabsTrigger>
               </TabsList>
 
               <TabsContent value="list" className="mt-6">
                 <AccountsList
                   onViewAccount={handleViewAccount}
+                  onAddAccount={handleAddAccount}
                   refreshTrigger={refreshTrigger}
                 />
               </TabsContent>
 
               <TabsContent value="open" className="mt-6">
-                <AccountOpeningForm onAccountCreated={handleAccountCreated} />
+                <AccountOpeningForm
+                  onAccountCreated={handleAccountCreated}
+                  onCancel={() => handleTabChange("list")}
+                  initialLedgerCode={newAccountLedger}
+                />
               </TabsContent>
 
               <TabsContent value="view" className="mt-6">
-                {selectedAccount ? (
-                  <ViewAccount
-                    accountNumber={selectedAccount}
-                    onBack={handleBackToList}
-                  />
-                ) : (
-                  <div className="text-center py-8 text-muted-foreground">
-                    Please select an account from the list to view details
-                  </div>
-                )}
+                <ViewAccount
+                  accountNumber={selectedAccount}
+                  onSelectAccount={setSelectedAccount}
+                  onAddTransaction={handleAddTransaction}
+                />
               </TabsContent>
 
               <TabsContent value="transactions" className="mt-6">
-                <TransactionsList />
+                <TransactionsList initialAccountNumber={transactionAccount} />
               </TabsContent>
             </Tabs>
           </CardContent>

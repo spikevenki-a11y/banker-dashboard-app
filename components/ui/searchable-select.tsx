@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useRef, useEffect, useId } from "react"
+import { Fragment, useState, useRef, useEffect, useId } from "react"
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 import { ChevronDown, Check, Search } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -8,9 +8,13 @@ import { cn } from "@/lib/utils"
 export type SearchableSelectOption = {
   value: string
   label: string
+  /** Heading shown above the option; keep options of the same group next to each other */
+  group?: string
 }
 
 type SearchableSelectProps = {
+  /** Id of the trigger button, for <Label htmlFor> */
+  id?: string
   options: SearchableSelectOption[]
   value: string
   onValueChange: (value: string) => void
@@ -20,6 +24,10 @@ type SearchableSelectProps = {
   className?: string
   /** Extra classes for the floating menu, e.g. to make it wider than the trigger */
   contentClassName?: string
+  /** Note that stays visible below the option list */
+  footer?: string
+  "aria-invalid"?: boolean
+  "aria-describedby"?: string
 }
 
 /**
@@ -34,6 +42,7 @@ type SearchableSelectProps = {
  * Keyboard: Arrow Up/Down move, Enter selects, Esc closes, Home/End jump.
  */
 export function SearchableSelect({
+  id,
   options,
   value,
   onValueChange,
@@ -42,6 +51,9 @@ export function SearchableSelect({
   disabled = false,
   className,
   contentClassName,
+  footer,
+  "aria-invalid": ariaInvalid,
+  "aria-describedby": ariaDescribedby,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
@@ -104,14 +116,18 @@ export function SearchableSelect({
       <PopoverPrimitive.Root open={open} onOpenChange={setOpenState} modal>
         <PopoverPrimitive.Trigger asChild>
           <button
+            id={id}
             type="button"
             disabled={disabled}
             role="combobox"
             aria-expanded={open}
+            aria-invalid={ariaInvalid}
+            aria-describedby={ariaDescribedby}
             className={cn(
               "flex h-9 w-full items-center justify-between rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm ring-offset-background",
               "focus:outline-none focus:ring-1 focus:ring-ring",
               "disabled:cursor-not-allowed disabled:opacity-50",
+              "aria-invalid:border-destructive",
               open && "ring-1 ring-ring"
             )}
           >
@@ -170,8 +186,13 @@ export function SearchableSelect({
                 <p className="py-6 text-center text-sm text-muted-foreground">No results found.</p>
               ) : (
                 filtered.map((option, i) => (
+                  <Fragment key={option.value}>
+                  {option.group && option.group !== filtered[i - 1]?.group && (
+                    <div role="presentation" className="px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground">
+                      {option.group}
+                    </div>
+                  )}
                   <button
-                    key={option.value}
                     id={`${idPrefix}-opt-${i}`}
                     data-index={i}
                     type="button"
@@ -194,9 +215,13 @@ export function SearchableSelect({
                     />
                     <span className="truncate">{option.label}</span>
                   </button>
+                  </Fragment>
                 ))
               )}
             </div>
+            {footer && (
+              <p className="shrink-0 border-t border-border px-3 py-2 text-xs text-muted-foreground">{footer}</p>
+            )}
           </PopoverPrimitive.Content>
         </PopoverPrimitive.Portal>
       </PopoverPrimitive.Root>

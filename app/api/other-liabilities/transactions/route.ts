@@ -49,7 +49,6 @@ export async function POST(request: NextRequest) {
 
     const {
       entries,
-      transaction_date,
       transaction_type,
       voucher_type,
       selected_batch,
@@ -247,7 +246,7 @@ export async function POST(request: NextRequest) {
          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [
           session.branch, entry.account_number,
-          transaction_date || businessDate, voucherNo,
+          businessDate, voucherNo,
           voucher_type, entry.description, debitAmt, creditAmt,
           newBalance, String(batchId),
           session.userId,
@@ -269,6 +268,7 @@ export async function POST(request: NextRequest) {
       success: true,
       voucher_no: voucherNo,
       batch_id: batchId,
+      transaction_date: businessDate,
       entries_count: processedEntries.length,
       total_amount: totalAmount,
       message: `${processedEntries.length} other liability transaction(s) recorded. ${voucher_type === "CASH" ? "" : `Batch: ${batchId}, `}Voucher: ${voucherNo}. Total: ${formatCurrency(totalAmount)}`,

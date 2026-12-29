@@ -12,7 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { reportBackHref } from "../../_components/report-origin"
 import { useBranchInfo } from "../../_components/use-branch-info"
-import { A1_NA_NOTE, A1_SCHEME, a1Count, a1FileTitle, a1PeriodLines, type A1Data } from "@/lib/print/mis-annexure-1"
+import { A1_NOT_RECORDED_NOTE, A1_SCHEME, a1Count, a1FileTitle, a1PeriodLines, type A1Data } from "@/lib/print/mis-annexure-1"
 import { outputA1 } from "@/lib/print/print-mis-annexure-1"
 import { buildA1Workbook } from "@/lib/reports/mis-annexure-1-excel"
 import { A1_CELLS, annexure1Title } from "@/lib/reports/mis-annexure-1"
@@ -257,7 +257,7 @@ function AnnexureContent() {
                 </table>
               </div>
 
-              <p className="text-xs">{A1_NA_NOTE}</p>
+              <p className="text-xs">{A1_NOT_RECORDED_NOTE}</p>
 
               <details className="rounded border p-3 text-xs">
                 <summary className="cursor-pointer text-sm font-semibold">How the figures are worked out</summary>

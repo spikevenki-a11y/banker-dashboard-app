@@ -1,192 +1,246 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useEffect, useState } from "react"
+import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
+import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { SearchableSelect } from "@/components/ui/searchable-select"
 import { Textarea } from "@/components/ui/textarea"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react"
+import { Loader2 } from "lucide-react"
+import { useAuth } from "@/lib/auth-context"
+import { formatDate } from "@/lib/date-format"
+import { findAccountByName, type IncomeAccountRow, type IncomeLedger } from "@/lib/income-ledger-groups"
+import { popup } from "@/lib/popup"
 
-interface GLAccount {
-  accountcode: number
-  accountname: string
+interface AccountOpeningFormProps {
+  onAccountCreated: () => void
+  onCancel: () => void
+  initialLedgerCode?: string
 }
 
-export default function AccountOpeningForm({ onAccountCreated }: { onAccountCreated: () => void }) {
-  const [formData, setFormData] = useState({
-    accountName: "",
-    glAccountCode: "",
-    description: "",
-  })
+type FieldErrors = { ledger?: string; name?: string }
 
-  const [glAccounts, setGlAccounts] = useState<GLAccount[]>([])
-  const [loading, setLoading] = useState(false)
-  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null)
-  const [fetchingGL, setFetchingGL] = useState(true)
+const LEDGER_HELP = "Only income ledgers from the Chart of Accounts"
+
+export default function AccountOpeningForm({
+  onAccountCreated,
+  onCancel,
+  initialLedgerCode = "",
+}: AccountOpeningFormProps) {
+  const router = useRouter()
+  const { user } = useAuth()
+
+  const [ledgerCode, setLedgerCode] = useState(initialLedgerCode)
+  const [accountName, setAccountName] = useState("")
+  const [description, setDescription] = useState("")
+  const [errors, setErrors] = useState<FieldErrors>({})
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  const [ledgers, setLedgers] = useState<IncomeLedger[]>([])
+  const [loadingLedgers, setLoadingLedgers] = useState(true)
+  const [ledgersError, setLedgersError] = useState<string | null>(null)
+  const [accounts, setAccounts] = useState<IncomeAccountRow[]>([])
 
   useEffect(() => {
-    const fetchGLAccounts = async () => {
+    let cancelled = false
+
+    const fetchLedgers = async () => {
       try {
-        const response = await fetch(`/api/income/ledger-accounts`)
-        const accounts = await response.json()
-        if (!accounts.success) throw new Error("Failed to fetch GL accounts")
-        setGlAccounts(accounts.accounts)
-      } catch (error) {
-        console.error("Error fetching GL accounts:", error)
-        setMessage({
-          type: "error",
-          text: "Failed to load ledger accounts. Please try again.",
-        })
+        const response = await fetch("/api/income/ledger-accounts")
+        if (cancelled) return
+        if (response.status === 401) return router.push("/login")
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.error)
+        if (!cancelled) setLedgers((data.accounts as IncomeLedger[]).filter((l) => !l.is_heading))
+      } catch (err) {
+        console.error("Error fetching income ledgers:", err)
+        if (!cancelled) setLedgersError("Could not load the ledger accounts. Reopen this tab to try again.")
       } finally {
-        setFetchingGL(false)
+        if (!cancelled) setLoadingLedgers(false)
       }
     }
 
-    fetchGLAccounts()
-  }, [])
+    // Used only for the same-name warning, so a failure here does not block the form
+    const fetchAccounts = async () => {
+      try {
+        const response = await fetch("/api/income/accounts")
+        if (!response.ok) return
+        const data = await response.json()
+        if (!cancelled) setAccounts(data.data)
+      } catch (err) {
+        console.error("Error fetching income accounts:", err)
+      }
+    }
 
-  const handleInputChange = (
-    e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
-  ) => {
-    const { name, value } = e.target
-    setFormData(prev => ({ ...prev, [name]: value }))
+    fetchLedgers()
+    fetchAccounts()
+    return () => {
+      cancelled = true
+    }
+  }, [router])
+
+  const sameName = findAccountByName(accounts, accountName)
+  const ledgerError = errors.ledger ?? ledgersError
+
+  const handleReset = () => {
+    setLedgerCode(initialLedgerCode)
+    setAccountName("")
+    setDescription("")
+    setErrors({})
+    setSubmitError(null)
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setLoading(true)
-    setMessage(null)
+    if (saving) return
+    setSubmitError(null)
 
+    const name = accountName.trim()
+    const nextErrors: FieldErrors = {}
+    if (!ledgerCode) nextErrors.ledger = "Select a ledger account"
+    if (!name) nextErrors.name = "Enter the account name"
+    setErrors(nextErrors)
+    if (nextErrors.ledger || nextErrors.name) {
+      document.getElementById(nextErrors.ledger ? "income-ledger" : "income-account-name")?.focus()
+      return
+    }
+
+    setSaving(true)
     try {
-      if (!formData.accountName.trim()) {
-        throw new Error("Account name is required")
-      }
-      if (!formData.glAccountCode) {
-        throw new Error("Ledger account is required")
-      }
-
       const response = await fetch("/api/income/accounts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          account_name: formData.accountName,
-          gl_account_code: parseInt(formData.glAccountCode),
-          description: formData.description,
+          account_name: name,
+          gl_account_code: Number(ledgerCode),
+          description: description.trim(),
         }),
       })
-
+      if (response.status === 401) return router.push("/login")
       const data = await response.json()
+      if (!response.ok) throw new Error(data.error || "Failed to create account")
 
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to create account")
-      }
-
-      setMessage({
-        type: "success",
-        text: "Account created successfully!",
-      })
-
-      setFormData({ accountName: "", glAccountCode: "", description: "" })
-
-      setTimeout(onAccountCreated, 1500)
-    } catch (error) {
-      setMessage({
-        type: "error",
-        text: error instanceof Error ? error.message : "Failed to create account",
-      })
+      popup.success(`${data.data.account_name} created. Account number: ${data.data.account_number}`)
+      onAccountCreated()
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Failed to create account")
     } finally {
-      setLoading(false)
+      setSaving(false)
     }
   }
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Open New Income Account</CardTitle>
-        <CardDescription>
-          Create a new income account linked to a Chart of Accounts ledger
-        </CardDescription>
-      </CardHeader>
       <CardContent>
-        <form onSubmit={handleSubmit} className="space-y-6">
-          {message && (
-            <div className={`flex items-start gap-3 p-4 rounded-lg ${
-              message.type === "success"
-                ? "bg-green-50 border border-green-200"
-                : "bg-red-50 border border-red-200"
-            }`}>
-              {message.type === "success" ? (
-                <CheckCircle2 className="h-5 w-5 text-green-600 mt-0.5" />
-              ) : (
-                <AlertCircle className="h-5 w-5 text-red-600 mt-0.5" />
-              )}
-              <p className={message.type === "success" ? "text-green-800" : "text-red-800"}>
-                {message.text}
-              </p>
-            </div>
-          )}
-
-          <div className="grid md:grid-cols-2 gap-6">
-            <div className="space-y-2">
-              <Label htmlFor="accountName">Account Name *</Label>
-              <Input
-                id="accountName"
-                name="accountName"
-                placeholder="e.g., Interest Income"
-                value={formData.accountName}
-                onChange={handleInputChange}
-                disabled={loading}
+        <form onSubmit={handleSubmit} noValidate className="space-y-5">
+          <div className="grid items-start gap-4 md:grid-cols-[2fr_2.4fr_1fr]">
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor="income-ledger">
+                Ledger Account (Income Head) <span className="text-destructive">*</span>
+              </Label>
+              <SearchableSelect
+                id="income-ledger"
+                options={ledgers.map((ledger) => ({
+                  value: String(ledger.accountcode),
+                  label: `${ledger.accountcode} - ${ledger.accountname}`,
+                  group: ledger.groupname ?? undefined,
+                }))}
+                value={ledgerCode}
+                onValueChange={(value) => {
+                  setLedgerCode(value)
+                  setErrors((prev) => ({ ...prev, ledger: undefined }))
+                }}
+                placeholder={loadingLedgers ? "Loading ledgers..." : "Select a ledger account"}
+                searchPlaceholder="Search by code or name"
+                footer={LEDGER_HELP}
+                disabled={saving || loadingLedgers}
+                aria-invalid={!!ledgerError}
+                aria-describedby={ledgerError ? "income-ledger-error income-ledger-help" : "income-ledger-help"}
               />
+              {ledgerError && (
+                <p id="income-ledger-error" role="alert" className="text-xs text-destructive">
+                  {ledgerError}
+                </p>
+              )}
+              <p id="income-ledger-help" className="text-xs text-muted-foreground">
+                {LEDGER_HELP}
+              </p>
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="glAccountCode">Ledger Account (Income Head) *</Label>
-              <Select value={formData.glAccountCode} onValueChange={(value) => setFormData(prev => ({ ...prev, glAccountCode: value }))}>
-                <SelectTrigger disabled={loading || fetchingGL}>
-                  <SelectValue placeholder={fetchingGL ? "Loading accounts..." : "Select a ledger account"} />
-                </SelectTrigger>
-                <SelectContent>
-                  {glAccounts.map((account) => (
-                    <SelectItem
-                      key={account.accountcode}
-                      value={account.accountcode.toString()}
-                    >
-                      {account.accountcode} - {account.accountname}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                Maps to parent ledger account from Chart of Accounts
-              </p>
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor="income-account-name">
+                Account Name <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="income-account-name"
+                placeholder="Enter account name"
+                maxLength={255}
+                value={accountName}
+                onChange={(e) => {
+                  setAccountName(e.target.value)
+                  setErrors((prev) => ({ ...prev, name: undefined }))
+                }}
+                disabled={saving}
+                aria-required
+                aria-invalid={!!errors.name}
+                aria-describedby={errors.name || sameName ? "income-account-name-note" : undefined}
+              />
+              {errors.name ? (
+                <p id="income-account-name-note" role="alert" className="text-xs text-destructive">
+                  {errors.name}
+                </p>
+              ) : (
+                sameName && (
+                  <p id="income-account-name-note" role="status" className="text-xs font-medium text-destructive">
+                    Warning: an account named &quot;{sameName.account_name}&quot; already exists (
+                    {sameName.account_number}, ledger {sameName.gl_account_code}).
+                  </p>
+                )
+              )}
+            </div>
+
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor="income-opening-date">Opening Date</Label>
+              <Input
+                id="income-opening-date"
+                value={formatDate(user?.businessDate, "")}
+                readOnly
+                className="bg-muted text-muted-foreground"
+              />
             </div>
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="description">Description (Optional)</Label>
+            <Label htmlFor="income-description">Description (Optional)</Label>
             <Textarea
-              id="description"
-              name="description"
+              id="income-description"
               placeholder="Enter any additional details about this account..."
-              value={formData.description}
-              onChange={handleInputChange}
-              disabled={loading}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              disabled={saving}
               rows={3}
             />
           </div>
 
-          <div className="flex gap-3">
-            <Button type="submit" disabled={loading || fetchingGL}>
-              {loading ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Creating Account...
-                </>
-              ) : (
-                "Create Account"
-              )}
+          {submitError && (
+            <p role="alert" className="text-sm text-destructive">
+              {submitError}
+            </p>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={saving || loadingLedgers}>
+              {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+              {saving ? "Creating Account..." : "Create Account"}
+            </Button>
+            <Button type="button" variant="outline" onClick={handleReset} disabled={saving}>
+              Reset
+            </Button>
+            <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
+              Cancel
             </Button>
           </div>
         </form>

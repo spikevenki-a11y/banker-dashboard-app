@@ -8,7 +8,7 @@
  *   1 … 10) — rows 1–9 repeat on every printed page; the nine rows, row 5 in bold; the notes;
  *   Generated On / By (J).
  *
- * Counts are numbers with Indian grouping; categories that are not recorded are the text "N.A.".
+ * Counts are numbers with Indian grouping; categories that are not recorded are 0 (explained in a note).
  * A4 landscape, one page wide.
  */
 import { A1_NA, A1_SCHEME, a1Notes, a1PeriodLines, dateTime, type A1Data } from "@/lib/print/mis-annexure-1"

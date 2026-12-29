@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest"
 import { A1_ROWS, annexure1Title, buildAnnexure1, loanBalances, type A1LedgerRow, type A1Member, type A1RowKey } from "./mis-annexure-1"
 import { buildA1Workbook } from "./mis-annexure-1-excel"
-import { A1_NA_NOTE, a1Count, a1FileTitle, buildA1Html, type A1Data } from "../print/mis-annexure-1"
+import { A1_NOT_RECORDED_NOTE, a1Count, a1FileTitle, buildA1Html, type A1Data } from "../print/mis-annexure-1"
 import { REPORT_LOGO_PATH } from "../print/report-logo"
 
 const FROM = "2026-04-01"
@@ -65,19 +65,21 @@ describe("MIS Annexure I — members", () => {
       member({ casteCategory: "MBC", religion: "Christianity", gender: "female" }),
       member({ casteCategory: null, religion: null, gender: null }),
     ])
-    expect(row(r, "end")).toEqual({ sfmf: null, others: null, total: 4, scst: 2, minorities: 2, women: 2, sharecroppers: null, shg: null })
+    expect(row(r, "end")).toEqual({ sfmf: 0, others: 4, total: 4, scst: 2, minorities: 2, women: 2, sharecroppers: 0, shg: 0 })
     expect(r.gaps).toEqual({ caste: 1, gender: 1, religion: 1 })
   })
 
-  it("row 1 and the unrecorded columns are N.A.", () => {
-    const r = build([member()])
-    expect(Object.values(row(r, "families")).every((v) => v === null)).toBe(true)
+  it("row 1 and the unrecorded columns are 0, every member is under Others, and Col. 5 = Col. 3 + Col. 4", () => {
+    const r = build([member(), member({ joinDate: "2026-05-01" })])
+    expect(Object.values(row(r, "families")).every((v) => v === 0)).toBe(true)
     for (const l of r.lines) {
-      expect(l.cells.sfmf).toBeNull()
-      expect(l.cells.others).toBeNull()
-      expect(l.cells.sharecroppers).toBeNull()
-      expect(l.cells.shg).toBeNull()
+      expect(l.cells.sfmf).toBe(0)
+      expect(l.cells.sharecroppers).toBe(0)
+      expect(l.cells.shg).toBe(0)
+      expect(l.cells.others).toBe(l.cells.total)
+      expect((l.cells.sfmf ?? 0) + (l.cells.others ?? 0)).toBe(l.cells.total)
     }
+    expect(row(r, "end").others).toBe(2)
     expect(r.lines.map((l) => l.no)).toEqual(A1_ROWS.map((x) => x.no))
   })
 })
@@ -180,15 +182,17 @@ describe("MIS Annexure I — title, print and Excel", () => {
       "1 of 1",
       "size: A4 landscape",
     ]) expect(html).toContain(t)
-    expect(html).toContain(A1_NA_NOTE.replace(/'/g, "&#39;"))
+    expect(html).toContain(A1_NOT_RECORDED_NOTE.replace(/'/g, "&#39;"))
+    expect(html).not.toContain("N.A.")
     expect((html.match(/<tr class="(b)?"><td>/g) ?? []).length).toBe(9)
   })
 
-  it("Excel: headings numbered 1 … 10, counts as numbers, N.A. as text", () => {
+  it("Excel: headings numbered 1 … 10, counts (including the unrecorded zeros) as numbers", () => {
     const x = buildA1Workbook(data)
     expect(x).toContain("Coverage Of Membership For The Month Ended 30-11-2026 (MIS Annexure I)")
     expect(x).toContain("From Date : 01-04-2026")
-    expect(x).toContain('<Data ss:Type="String">N.A.</Data>')
+    expect(x).not.toContain('<Data ss:Type="String">N.A.</Data>')
+    expect(x).toContain('<Data ss:Type="Number">0</Data>')
     expect(x).toContain('<Data ss:Type="String">Total No. of members at the end of the month under report</Data>')
     expect(x).toContain('<Layout x:Orientation="Landscape"')
     for (let i = 1; i <= 10; i++) expect(x).toContain(`<Cell ss:StyleID="hnum"><Data ss:Type="Number">${i}</Data></Cell>`)

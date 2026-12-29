@@ -9,7 +9,8 @@ import { formatCurrency } from "@/lib/number-format"
 export async function GET(request: NextRequest) {
   try {
     const session = await getSession()
-    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+
     const branchId = session.branch
 
     const accountNumber = request.nextUrl.searchParams.get('account_number')
@@ -27,7 +28,7 @@ export async function GET(request: NextRequest) {
          gb.status as batch_status,
          gb.voucher_type as batch_voucher_type
        FROM income_transactions it
-       LEFT JOIN gl_batches gb ON gb.branch_id = it.branch_id AND gb.batch_id = it.gl_batch_id
+       LEFT JOIN gl_batches gb ON gb.branch_id = it.branch_id AND gb.business_date = transaction_date and gb.voucher_id = it.voucher_no
        WHERE it.account_number = $1 AND it.branch_id = $2
        ORDER BY it.transaction_date DESC, it.created_at DESC`,
       [accountNumber, branchId]
@@ -56,7 +57,6 @@ export async function POST(request: NextRequest) {
     // Support both old single account format and new multiple account format
     const {
       entries,
-      transaction_date,
       transaction_type,
       voucher_type,
       selected_batch,
@@ -96,7 +96,7 @@ export async function POST(request: NextRequest) {
       }))
     } else {
       // Old format - single account
-      if (!account_number || !transaction_date) {
+      if (!account_number) {
         await client.query("ROLLBACK")
         return NextResponse.json(
           { error: 'Missing required fields' },
@@ -314,7 +314,7 @@ export async function POST(request: NextRequest) {
         )
       `, [
         session.branch, entry.account_number,
-        transaction_date || businessDate, voucher_type,
+        businessDate, voucher_type,
         entry.description, debitAmt, creditAmt,
         newBalance, reference_no || null,
         voucherNo,
@@ -336,6 +336,7 @@ export async function POST(request: NextRequest) {
       success: true,
       voucher_no: voucherNo,
       batch_id: batchId,
+      transaction_date: businessDate,
       entries_count: processedEntries.length,
       total_amount: totalAmount,
       status: "PENDING_APPROVAL",
