@@ -18,8 +18,9 @@ export { dateTime, dmy }
 
 export const A1_SCHEME = "All Members"
 export const A1_NA = "N.A."
-export const A1_NA_NOTE =
-  "N.A. : not recorded in the society's records – agricultural families, and the SF/MF, share cropper / oral lessee / tenant farmer and SHG status of members."
+/** Why some cells are 0: not recorded (shown as 0, as in the MIS format) */
+export const A1_NOT_RECORDED_NOTE =
+  "0 in row 1 (agricultural families) and in the SF/MF, Share croppers / Oral Lessees / Tenant Farmers and SHGs columns: not recorded in the society's records. All members are counted under Others (Col. 4)."
 
 export type A1Data = {
   from: string
@@ -35,9 +36,9 @@ export const A1_PAGE = { widthMm: 297, heightMm: 210, marginTopMm: 12, marginBot
 /** Indian digit grouping for counts (4,179), or N.A. */
 export const a1Count = (v: number | null) => (v === null ? A1_NA : v.toLocaleString("en-IN"))
 
-/** Lines under the table: N.A. explained, then what the data left out. */
+/** Lines under the table: the unrecorded zeros explained, then what the data left out. */
 export function a1Notes(r: A1Report): string[] {
-  return [A1_NA_NOTE, ...r.notes]
+  return [A1_NOT_RECORDED_NOTE, ...r.notes]
 }
 
 export function a1PeriodLines(d: Pick<A1Data, "from" | "to">): string[] {

@@ -27,9 +27,10 @@
  *
  * Columns, from the member's own record (customers, through the membership), as MIS Annexure V:
  *   SC/ST caste category SC or ST · Minorities religion a notified minority · Women gender female.
- *   Not recorded anywhere in the application, so shown "N.A." and never inferred: SF/MF (and so
- *   Others = Total − SF/MF), Share croppers / Oral lessees / Tenant farmers, SHGs, and the whole
- *   of row 1 (No. of agricultural families).
+ *   Not recorded anywhere in the application, so shown as 0 (as in the MIS format) and explained in
+ *   a note under the table: SF/MF, Share croppers / Oral lessees / Tenant farmers, SHGs, and the
+ *   whole of row 1 (No. of agricultural families). As no member is recorded as SF/MF, every member
+ *   is counted under Others, so Total (Col. 5) = SF/MF (Col. 3) + Others (Col. 4) still holds.
  */
 import { isMinority, isScSt, isWoman } from "./mis-annexure-5"
 import { VERIFIED_VOUCHER_STATUSES } from "@/lib/voucher-verification"
@@ -89,7 +90,7 @@ export type A1LedgerRow = {
 
 // ── Output ───────────────────────────────────────────────────────────────────
 
-/** null = not recorded (N.A.) */
+/** null = no figure (kept for display; the builder now fills every cell) */
 export type A1Cells = Record<A1CellKey, number | null>
 export type A1Line = { key: A1RowKey; no: number; label: string; bold: boolean; cells: A1Cells }
 
@@ -197,19 +198,20 @@ export function buildAnnexure1(input: {
   const borrowersNotMembers = [...borrowEnd].filter((n) => !byNo.has(n)).length
 
   const cells = (list: (A1Member | null)[]): A1Cells => ({
-    sfmf: null,
-    others: null,
+    sfmf: 0,
+    others: list.length,
     total: list.length,
     scst: list.filter((m) => m && isScSt(m.casteCategory) === true).length,
     minorities: list.filter((m) => m && isMinority(m.religion) === true).length,
     women: list.filter((m) => m && isWoman(m.gender) === true).length,
-    sharecroppers: null,
-    shg: null,
+    sharecroppers: 0,
+    shg: 0,
   })
-  const NA: A1Cells = { sfmf: null, others: null, total: null, scst: null, minorities: null, women: null, sharecroppers: null, shg: null }
+  // Row 1: agricultural families are not recorded
+  const NOT_RECORDED: A1Cells = { sfmf: 0, others: 0, total: 0, scst: 0, minorities: 0, women: 0, sharecroppers: 0, shg: 0 }
 
   const byKey: Record<A1RowKey, A1Cells> = {
-    families: NA,
+    families: NOT_RECORDED,
     start: cells(start),
     admitted: cells(admitted),
     ceased: cells(ceased),
