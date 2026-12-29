@@ -5,6 +5,7 @@ import { getSession } from "@/lib/auth/session"
 import { applyApprovedShareTransactions } from "@/lib/share-balance"
 import { closeSavingsAccountsForApprovedBatch } from "@/lib/savings-closure"
 import { postLoanCollectionsForBatch, rejectLoanCollectionsForBatch } from "@/lib/loan-collection-posting"
+import { reverseLedgerBalancesOnReject } from "@/lib/voucher-reject-ledgers"
 import { releaseScheduleOnReject, settleScheduleOnApprove } from "@/lib/fd-interest-schedule-db"
 
 export async function POST(req: Request) {
@@ -286,36 +287,9 @@ export async function POST(req: Request) {
         )
       }
 
-      // ── 6. Reference_no modules ───────────────────────────────────
-      // These modules update master balances at transaction creation time.
-      // On reject, reverse the net balance change: credit_amount was added, debit_amount subtracted.
-      // Formula: master.balance -= (credit_amount - debit_amount)
-      //          i.e., balance = balance - credit_amount + debit_amount
-
-      const referenceNoModules = [
-        { txnTable: "other_liabilities_transactions",    masterTable: "other_liabilities_master",    balanceCol: "ledger_balance"  },
-        { txnTable: "other_assets_transactions",         masterTable: "other_assets_master",         balanceCol: "ledger_balance"  },
-        { txnTable: "grands_and_subsidies_transactions", masterTable: "grands_and_subsidies_master", balanceCol: "ledger_balance"  },
-        { txnTable: "reserve_and_fund_transactions",     masterTable: "reserve_and_fund_master",     balanceCol: "ledger_balance"  },
-        { txnTable: "provisions_transactions",           masterTable: "provisions_master",           balanceCol: "ledger_balance"  },
-        { txnTable: "sundry_creditors_transactions",     masterTable: "sundry_creditors",            balanceCol: "ledger_balance"  },
-        { txnTable: "sundry_debitors_transactions",      masterTable: "sundry_debitors",             balanceCol: "ledger_balance"  },
-        { txnTable: "income_transactions",               masterTable: "income_accounts",             balanceCol: "current_balance" },
-        { txnTable: "expense_transactions",              masterTable: "expense_accounts",            balanceCol: "current_balance" },
-      ]
-
-      for (const mod of referenceNoModules) {
-        await client.query(
-          `UPDATE ${mod.masterTable} m
-           SET ${mod.balanceCol} = m.${mod.balanceCol} - t.credit_amount + t.debit_amount
-           FROM ${mod.txnTable} t
-           WHERE t.reference_no = $1::text
-             AND t.branch_id    = $2
-             AND m.account_number = t.account_number
-             AND m.branch_id      = t.branch_id`,
-          [batchId, u.branch]
-        )
-      }
+      // ── 6. Bank-level ledgers (income, expenses, other assets, sundry …) ──
+      // Their account balances were updated when the entries were saved; take them back out.
+      await reverseLedgerBalancesOnReject(client, { branchId: u.branch, batchId: batch.batch_id })
 
       // ── 7. Deposit transactions: PENDING → REJECTED, reverse eager side-effects ──
       // deposit_account balance/status changes (DEPOSIT credit, CLOSURE) are deferred
