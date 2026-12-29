@@ -55,7 +55,6 @@ export async function POST(request: NextRequest) {
 
     const {
       entries,
-      transaction_date,
       transaction_type,
       voucher_type,
       selected_batch,
@@ -289,7 +288,7 @@ export async function POST(request: NextRequest) {
         )
       `, [
         session.branch, entry.account_number,
-        transaction_date || businessDate, voucher_type,
+        businessDate, voucher_type,
         entry.description, debitAmt, creditAmt,
         newBalance, null,
         batchId, voucherNo,
@@ -311,6 +310,7 @@ export async function POST(request: NextRequest) {
       success: true,
       voucher_no: voucherNo,
       batch_id: batchId,
+      transaction_date: businessDate,
       entries_count: processedEntries.length,
       total_amount: totalAmount,
       status: "PENDING_APPROVAL",

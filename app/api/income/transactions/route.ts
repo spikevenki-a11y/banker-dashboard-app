@@ -56,7 +56,6 @@ export async function POST(request: NextRequest) {
     // Support both old single account format and new multiple account format
     const {
       entries,
-      transaction_date,
       transaction_type,
       voucher_type,
       selected_batch,
@@ -96,7 +95,7 @@ export async function POST(request: NextRequest) {
       }))
     } else {
       // Old format - single account
-      if (!account_number || !transaction_date) {
+      if (!account_number) {
         await client.query("ROLLBACK")
         return NextResponse.json(
           { error: 'Missing required fields' },
@@ -314,7 +313,7 @@ export async function POST(request: NextRequest) {
         )
       `, [
         session.branch, entry.account_number,
-        transaction_date || businessDate, voucher_type,
+        businessDate, voucher_type,
         entry.description, debitAmt, creditAmt,
         newBalance, reference_no || null,
         voucherNo,
@@ -336,6 +335,7 @@ export async function POST(request: NextRequest) {
       success: true,
       voucher_no: voucherNo,
       batch_id: batchId,
+      transaction_date: businessDate,
       entries_count: processedEntries.length,
       total_amount: totalAmount,
       status: "PENDING_APPROVAL",
