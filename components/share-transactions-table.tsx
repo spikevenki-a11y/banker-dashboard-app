@@ -1,6 +1,5 @@
 "use client"
 
-import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { formatDate } from "@/lib/date-format"
 import { formatCurrency } from "@/lib/number-format"
@@ -17,6 +16,8 @@ export type ShareTxnRow = {
   credit_amount?: number | string | null
   debit_amount?: number | string | null
   status?: string | null
+  /** approved share balance after this row; null while it awaits verification or if rejected */
+  running_balance?: number | string | null
 }
 
 const num = (v: unknown) => {
@@ -24,15 +25,16 @@ const num = (v: unknown) => {
   return Number.isFinite(n) ? n : 0
 }
 
-function statusClass(s: string): string {
-  if ((VERIFIED_VOUCHER_STATUSES as readonly string[]).includes(s)) return "bg-green-100 text-green-800"
-  if (s === "REJECTED") return "bg-red-100 text-red-800"
-  return "bg-amber-100 text-amber-800"
+/** What the Balance cell says for a row that has no approved balance yet. */
+function noBalanceText(s: string): string {
+  if (s === "REJECTED") return "Rejected"
+  if ((VERIFIED_VOUCHER_STATUSES as readonly string[]).includes(s)) return "---"
+  return "Awaiting verification"
 }
 
 /**
  * Share transactions with Deposit and Withdrawal in separate columns, laid out like the
- * Savings Deposit screen's Recent Transactions. Verified rows show their status in green.
+ * Savings Deposit screen's Recent Transactions, with the approved share balance after each row.
  */
 export function ShareTransactionsTable({ transactions }: { transactions: ShareTxnRow[] }) {
   return (
@@ -46,7 +48,7 @@ export function ShareTransactionsTable({ transactions }: { transactions: ShareTx
             <TableHead>Description</TableHead>
             <TableHead className="text-right">Deposit</TableHead>
             <TableHead className="text-right">Withdrawal</TableHead>
-            <TableHead>Status</TableHead>
+            <TableHead className="text-right">Balance</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody className="[&_td]:py-3 [&_tr:last-child]:border-b">
@@ -70,8 +72,12 @@ export function ShareTransactionsTable({ transactions }: { transactions: ShareTx
                 <TableCell className="text-right font-semibold tabular-nums text-orange-700 dark:text-orange-400">
                   {debit > 0 ? formatCurrency(debit) : null}
                 </TableCell>
-                <TableCell>
-                  <Badge className={`border-transparent font-semibold ${statusClass(status)}`}>{status || "---"}</Badge>
+                <TableCell className="text-right tabular-nums">
+                  {txn.running_balance != null && txn.running_balance !== "" ? (
+                    <span className="font-semibold">{formatCurrency(num(txn.running_balance))}</span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">{noBalanceText(status)}</span>
+                  )}
                 </TableCell>
               </TableRow>
             )

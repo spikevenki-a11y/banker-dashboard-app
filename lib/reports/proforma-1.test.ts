@@ -283,3 +283,13 @@ describe("Share Capital Ledger — Excel", () => {
     expect(x).not.toMatch(/<Data ss:Type="String">[\d,]+\.\d\d<\/Data>/)
   })
 })
+
+describe("Proforma 1 — file name", () => {
+  it("names a whole run by its period, and one member's ledger by the membership number", async () => {
+    const { proforma1FileTitle } = await import("@/lib/print/proforma-1")
+    const base = { from: "2026-04-01", to: "2026-11-30" }
+    expect(proforma1FileTitle(base)).toBe("Proforma-1-Share-Capital-Ledger-01-04-2026-to-30-11-2026")
+    expect(proforma1FileTitle({ ...base, membershipNo: null })).toBe("Proforma-1-Share-Capital-Ledger-01-04-2026-to-30-11-2026")
+    expect(proforma1FileTitle({ ...base, membershipNo: "1203/A" })).toBe("Proforma-1-Share-Capital-Ledger-Member-1203-A-01-04-2026-to-30-11-2026")
+  })
+})

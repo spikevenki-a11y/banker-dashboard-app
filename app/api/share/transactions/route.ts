@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { getSession } from "@/lib/auth/session"
+import { buildShareHistory } from "@/lib/share-history"
 
 export async function GET(request: NextRequest) {
   const session = await getSession()
@@ -18,7 +19,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Membership number is required" }, { status: 400 })
     }
 
-    const conditions = ["mst.membership_no = $1", "mst.branch_id = $2"]
+    // Rejected entries were never posted: not listed
+    const conditions = ["mst.membership_no = $1", "mst.branch_id = $2", "UPPER(COALESCE(mst.status, '')) <> 'REJECTED'"]
     const params: any[] = [membershipNo, branchId]
 
     if (type === "DEPOSIT") {
@@ -29,14 +31,43 @@ export async function GET(request: NextRequest) {
 
     params.push(limit)
 
-    const { rows: transactions } = await pool.query(
-      `SELECT mst.*
-       FROM member_share_transactions mst
-       WHERE ${conditions.join(" AND ")}
-       ORDER BY mst.business_date DESC, mst.created_at DESC
-       LIMIT $${params.length}`,
-      params
+    const [{ rows }, { rows: all }] = await Promise.all([
+      pool.query(
+        `SELECT mst.*
+         FROM member_share_transactions mst
+         WHERE ${conditions.join(" AND ")}
+         ORDER BY mst.business_date DESC, mst.created_at DESC
+         LIMIT $${params.length}`,
+        params
+      ),
+      // The member's whole history in posting order, for the balance after each row
+      pool.query(
+        `SELECT mst.id, TO_CHAR(mst.business_date, 'YYYY-MM-DD') AS date, mst.voucher_no, mst.voucher_type,
+                mst.credit_amount, mst.debit_amount, mst.status, mst.narration
+         FROM member_share_transactions mst
+         WHERE mst.membership_no = $1 AND mst.branch_id = $2
+         ORDER BY mst.business_date ASC, mst.created_at ASC, mst.id ASC`,
+        [membershipNo, branchId]
+      ),
+    ])
+
+    // Approved share balance after each row (lib/share-history.ts): null while it awaits
+    // verification; rejected rows were never posted and have none.
+    const history = buildShareHistory(
+      all.map((r: any) => ({
+        id: r.id,
+        date: r.date,
+        voucherNo: r.voucher_no,
+        voucherType: r.voucher_type,
+        credit: r.credit_amount,
+        debit: r.debit_amount,
+        status: r.status,
+        narration: r.narration,
+      })),
+      null
     )
+    const balanceById = new Map(history.rows.map((h) => [h.id, h.runningBalance]))
+    const transactions = rows.map((r: any) => ({ ...r, running_balance: balanceById.get(String(r.id)) ?? null }))
 
     return NextResponse.json({ transactions })
   } catch (error) {

@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from "next/server"
 import pool from "@/lib/connection/db"
 import { getSession } from "@/lib/auth/session"
 import { buildProforma1, initialsOf, type P1Member, type P1Txn } from "@/lib/reports/proforma-1"
+import { membershipNoFilter } from "@/lib/reports/proforma-2"
 
 /**
- * GET /api/reports/shares/proforma-1?from=YYYY-MM-DD&to=YYYY-MM-DD
+ * GET /api/reports/shares/proforma-1?from=YYYY-MM-DD&to=YYYY-MM-DD[&member=<membership no>]
  *
  * Share Capital Ledger (Proforma 1) for the signed-in user's branch (the same branch rule as
  * every other report). Read-only: built by lib/reports/proforma-1.ts from the approved
@@ -28,8 +29,15 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Please select a valid From Date and To Date" }, { status: 400 })
   }
   if (to < from) return NextResponse.json({ error: "To Date must be on or after From Date" }, { status: 400 })
+  // Optional: the ledger of one member (blank = every member)
+  const member = membershipNoFilter(sp.get("member"))
+  if (member === undefined) return NextResponse.json({ error: "Invalid membership number" }, { status: 400 })
 
   try {
+    if (member) {
+      const { rows } = await pool.query(`SELECT 1 FROM memberships WHERE branch_id = $1 AND membership_no::text = $2 LIMIT 1`, [branchId, member])
+      if (!rows.length) return NextResponse.json({ error: `Membership No ${member} was not found in this branch.` }, { status: 404 })
+    }
     const [{ rows: txnRows }, { rows: memberRows }, { rows: [cfg] }, { rows: [branch] }, { rows: [user] }] = await Promise.all([
       // Approved share transactions up to the To date, in posting order, with the officer who
       // approved the voucher (for the Initials column)
@@ -44,8 +52,9 @@ export async function GET(req: NextRequest) {
            ) gb ON true
            LEFT JOIN users u ON u.id::text = gb.checker_id::text
           WHERE t.branch_id = $1 AND t.status = 'COMPLETED' AND t.business_date <= $2::date
+            AND ($3::text IS NULL OR t.membership_no::text = $3::text)
           ORDER BY t.membership_no, t.business_date, t.created_at, t.id`,
-        [branchId, to]
+        [branchId, to, member]
       ),
       // The members concerned: name and the board resolution that admitted them
       pool.query(
@@ -57,8 +66,9 @@ export async function GET(req: NextRequest) {
             AND m.membership_no IN (
               SELECT DISTINCT membership_no FROM member_share_transactions
                WHERE branch_id = $1 AND status = 'COMPLETED' AND business_date <= $2::date
+                 AND ($3::text IS NULL OR membership_no::text = $3::text)
             )`,
-        [branchId, to]
+        [branchId, to, member]
       ),
       // Value of one share: the active configuration in force at the To date (else the latest)
       pool.query(
@@ -95,6 +105,7 @@ export async function GET(req: NextRequest) {
       success: true,
       from,
       to,
+      membershipNo: member,
       // The society the ledger is for: the branch master's name (as on every printed register)
       societyName: String(branch?.branch_name || branch?.bank_name || "").trim(),
       generatedBy: String(user?.username || user?.full_name || "").trim(),

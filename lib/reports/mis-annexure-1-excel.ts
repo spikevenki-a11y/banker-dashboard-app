@@ -11,7 +11,7 @@
  * Counts are numbers with Indian grouping; categories that are not recorded are the text "N.A.".
  * A4 landscape, one page wide.
  */
-import { A1_NA, A1_SCHEME, a1Notes, a1PeriodLines, dateTime, type A1Data } from "@/lib/print/mis-annexure-1"
+import { A1_NA, a1Notes, a1SchemeText, a1PeriodLines, dateTime, type A1Data } from "@/lib/print/mis-annexure-1"
 import { A1_CELLS, annexure1Title } from "./mis-annexure-1"
 import { INDIAN_COUNT_FORMAT } from "./proforma-1-excel"
 
@@ -62,7 +62,7 @@ export function buildA1Workbook(d: A1Data): string {
     `<Row ss:Height="20">${str(d.societyName ?? "", "society", at(2) + across(LAST - 3))}</Row>`,
     `<Row ss:Height="18">${str(annexure1Title(d.from, d.to), "title", at(2) + across(LAST - 3))}</Row>`,
     ...a1PeriodLines(d).map((l) => `<Row>${str(l, "right", at(LAST))}</Row>`),
-    `<Row>${str("Scheme :", "lbl")}${str(A1_SCHEME, "sch", at(5))}</Row>`,
+    `<Row>${str("Scheme :", "lbl")}${str(a1SchemeText(d), "sch", at(5))}</Row>`,
     `<Row/>`,
     `<Row>${str("Sr.", "hdr", down(1))}${str("Particulars", "hdr", down(1))}${A1_CELLS.slice(0, 3).map((c) => str(c.label, "hdr", down(1))).join("")}${str("Of the Total", "hdr", across(4))}</Row>`,
     `<Row ss:Height="45">${A1_CELLS.slice(3).map((c, i) => str(c.label, "hdr", i === 0 ? at(6) : "")).join("")}</Row>`,

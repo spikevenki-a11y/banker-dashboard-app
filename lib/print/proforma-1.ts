@@ -34,6 +34,8 @@ export const PROFORMA1_TITLE = "Share Capital Ledger (Proforma 1)"
 export type Proforma1Data = P1Report & {
   from: string // YYYY-MM-DD
   to: string
+  /** The member the ledger was asked for (blank/null = every member) */
+  membershipNo?: string | null
   /** Society (branch master: branchparameters.branch_name) */
   societyName?: string
   generatedBy?: string
@@ -378,8 +380,9 @@ export function paginateProforma1(lines: PrintLine[], layout: Proforma1Layout): 
 
 // ── Documents ────────────────────────────────────────────────────────────────
 
-export function proforma1FileTitle(d: Pick<Proforma1Data, "from" | "to">): string {
-  return `Proforma-1-Share-Capital-Ledger-${dmy(d.from)}-to-${dmy(d.to)}`
+export function proforma1FileTitle(d: Pick<Proforma1Data, "from" | "to" | "membershipNo">): string {
+  const member = d.membershipNo ? `-Member-${String(d.membershipNo).replace(/[^A-Za-z0-9-]/g, "-")}` : ""
+  return `Proforma-1-Share-Capital-Ledger${member}-${dmy(d.from)}-to-${dmy(d.to)}`
 }
 
 /** The ledger as A4 landscape pages, each with the full header and column headings. */
