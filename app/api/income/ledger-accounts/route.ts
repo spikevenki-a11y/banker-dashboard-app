@@ -12,13 +12,28 @@ export async function GET(){
 
     
 
-    // Get ledger accounts for income (assuming parent account code for income is 32000000)
+    // Every ledger at any depth under Other Incomes (32000000), with the head it sits under.
+    // is_heading marks ledgers that have their own sub-ledgers: accounts belong to the sub-ledgers.
+    // UNION (not UNION ALL) also stops the recursion if the parent links ever form a loop.
     const ledger_accounts = await pool.query(
-      `SELECT accountcode,accountname FROM chart_of_accounts 
-        WHERE parentaccountcode = 32000000
-        and isledger = '1'
-        and branch_id = $1
-        ORDER BY accountcode DESC`,
+      `WITH RECURSIVE income_tree AS (
+         SELECT accountcode, accountname, isledger, parentaccountcode
+           FROM chart_of_accounts
+          WHERE branch_id = $1 AND parentaccountcode = 32000000
+         UNION
+         SELECT c.accountcode, c.accountname, c.isledger, c.parentaccountcode
+           FROM chart_of_accounts c
+           JOIN income_tree t ON c.parentaccountcode = t.accountcode
+          WHERE c.branch_id = $1
+       )
+       SELECT t.accountcode, t.accountname,
+              (SELECT MIN(p.accountname) FROM chart_of_accounts p
+                WHERE p.branch_id = $1 AND p.accountcode = t.parentaccountcode) AS groupname,
+              EXISTS (SELECT 1 FROM chart_of_accounts c
+                       WHERE c.branch_id = $1 AND c.parentaccountcode = t.accountcode) AS is_heading
+         FROM income_tree t
+        WHERE t.isledger = '1'
+        ORDER BY t.parentaccountcode, t.accountcode`,
         [branchId]
     )
 

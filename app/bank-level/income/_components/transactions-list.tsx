@@ -69,6 +69,15 @@ interface TransactionEntry {
   description: string
 }
 
+const newEntry = (account: IncomeAccount): TransactionEntry => ({
+  id: crypto.randomUUID(),
+  account_number: account.account_number,
+  account_name: account.account_name,
+  gl_account_code: account.gl_account_code,
+  amount: "",
+  description: ""
+})
+
 interface IncompleteBatch {
   batch_id: number
   voucher_id: number
@@ -77,14 +86,19 @@ interface IncompleteBatch {
   status: string
 }
 
-export default function TransactionsList() {
+interface TransactionsListProps {
+  /** Opens the form with this account already added */
+  initialAccountNumber?: string | null
+}
+
+export default function TransactionsList({ initialAccountNumber = null }: TransactionsListProps) {
   const { user } = useAuth()
   const [accounts, setAccounts] = useState<IncomeAccount[]>([])
   const [transactions, setTransactions] = useState<Transaction[]>([])
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [showForm, setShowForm] = useState(false)
+  const [showForm, setShowForm] = useState(initialAccountNumber !== null)
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null)
   
   // Success dialog state
@@ -100,7 +114,7 @@ export default function TransactionsList() {
   } | null>(null)
 
   // Selected account for viewing transactions
-  const [selectedAccount, setSelectedAccount] = useState<string>("")
+  const [selectedAccount, setSelectedAccount] = useState<string>(initialAccountNumber ?? "")
   const [loadingTxns, setLoadingTxns] = useState(false)
 
   // Transaction form state
@@ -124,6 +138,10 @@ export default function TransactionsList() {
         const data = await response.json()
         if (data.data) {
           setAccounts(data.data)
+          const initial = (data.data as IncomeAccount[]).find(a => a.account_number === initialAccountNumber)
+          if (initial) {
+            setEntries([newEntry(initial)])
+          }
         }
       } catch (err) {
         console.error("Error fetching accounts:", err)
@@ -133,7 +151,10 @@ export default function TransactionsList() {
       }
     }
     fetchAccounts()
-  }, [])
+    if (initialAccountNumber) {
+      fetchIncompleteBatches()
+    }
+  }, [initialAccountNumber])
 
   // Fetch transactions when account is selected
   useEffect(() => {
@@ -176,14 +197,7 @@ export default function TransactionsList() {
     if (entries.find(e => e.account_number === account.account_number)) {
       return
     }
-    setEntries(prev => [...prev, {
-      id: crypto.randomUUID(),
-      account_number: account.account_number,
-      account_name: account.account_name,
-      gl_account_code: account.gl_account_code,
-      amount: "",
-      description: ""
-    }])
+    setEntries(prev => [...prev, newEntry(account)])
     setShowAccountSelector(false)
     setAccountSearchTerm("")
   }
